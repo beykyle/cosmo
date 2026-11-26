@@ -122,25 +122,25 @@ def addition_amplitudes(
     jf2 = np.rint(2 * high.spins).astype(int)
     ji2 = np.rint(2 * low.spins).astype(int)
     out = np.zeros_like(C)
-    parity_ok = high.basis.parity == low.basis.parity * space.orbits[orbit].parity
-    if not parity_ok:
+    if high.basis.parity != low.basis.parity * space.orbits[orbit].parity:
         return out
     mf2, mi2 = high.basis.m2, low.basis.m2
+    uf, kf = np.unique(jf2, return_inverse=True)  # a few distinct J: a small table of 3j
+    ui, ki = np.unique(ji2, return_inverse=True)
+    w = np.array([[threej(int(a), j2, int(b), -mf2, m2, mi2) for b in ui] for a in uf])
+    tri = np.array([[abs(a - b) <= j2 <= a + b for b in ui] for a in uf])
+    phase = np.where(((uf - mf2) // 2) % 2 == 1, -1.0, 1.0)
+    W = (phase[:, None] * w)[np.ix_(kf, ki)]
+    ok = (tri & (np.abs(w) > THREEJ_MIN))[np.ix_(kf, ki)]
+    out[ok] = C[ok] / W[ok]
     cache = MatrixCache()
 
     def comp(q2: int, dst: MBasis, src: MBasis) -> sp.csr_matrix:
         return creation_matrix(space, orbit, q2, proton, dst, src)
 
-    for f in range(C.shape[0]):
-        for i in range(C.shape[1]):
-            if abs(jf2[f] - ji2[i]) > j2 or jf2[f] + ji2[i] < j2:
-                continue
-            w = threej(int(jf2[f]), j2, int(ji2[i]), -mf2, m2, mi2)
-            if abs(w) > THREEJ_MIN:
-                phase = -1.0 if ((jf2[f] - mf2) // 2) % 2 else 1.0
-                out[f, i] = C[f, i] / (phase * w)
-            else:  # the 3j vanishes at these M: raise M with J+ ladders for this pair
-                si = State(low.vectors[i], low.basis, int(ji2[i]))
-                sf = State(high.vectors[f], high.basis, int(jf2[f]))
-                out[f, i] = reduced_matrix_element(si, sf, comp, j2, cache)
+    ladder = tri[np.ix_(kf, ki)] & ~ok  # allowed, but the 3j vanishes at these M
+    for f, i in np.argwhere(ladder):
+        si = State(low.vectors[i], low.basis, int(ji2[i]))
+        sf = State(high.vectors[f], high.basis, int(jf2[f]))
+        out[f, i] = reduced_matrix_element(si, sf, comp, j2, cache)
     return out
