@@ -19,6 +19,7 @@ of one process for tests.
 
 from __future__ import annotations
 
+import heapq
 import os
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -171,12 +172,12 @@ def dealt_order(t: OperatorTables, n_ranks: int) -> tuple[NDArray[np.int64], NDA
     a rank the original order is kept.
     """
     cost = block_costs(t)
-    load = np.zeros(n_ranks)
     owner = np.empty(len(cost), np.int64)
+    heap = [(0.0, r) for r in range(n_ranks)]  # (load, rank): ties go to the lower rank
     for b in np.argsort(-cost, kind="stable"):
-        r = int(np.argmin(load))
+        load, r = heapq.heappop(heap)
         owner[b] = r
-        load[r] += cost[b]
+        heapq.heappush(heap, (load + float(cost[b]), r))
     order = np.argsort(owner, kind="stable")
     bounds = np.concatenate([[0], np.cumsum(np.bincount(owner, minlength=n_ranks))])
     return order.astype(np.int64), bounds.astype(np.int64)

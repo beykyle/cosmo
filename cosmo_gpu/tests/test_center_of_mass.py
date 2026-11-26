@@ -88,3 +88,15 @@ def test_cm_spectrum_in_complete_0_to_2hw_spaces():
 def test_incomplete_shells_warn():
     with pytest.warns(UserWarning, match="lacks"):
         cm_interaction(load_model_space("spsdpfg9"))
+
+
+def test_closed_form_radials_match_quadrature():
+    from cosmo_gpu.center_of_mass import radial_r1
+    from cosmo_gpu.operators import ho_radial
+
+    for n1 in range(3):
+        for l1 in range(4):
+            for n2 in range(3):
+                for l2 in range(4):
+                    want = ho_radial(n1, l1, n2, l2, 1) if abs(l1 - l2) == 1 else 0.0  # Y1
+                    assert abs(radial_r1(n1, l1, n2, l2) - want) < 1e-12

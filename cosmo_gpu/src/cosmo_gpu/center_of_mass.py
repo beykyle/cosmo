@@ -30,7 +30,22 @@ from numpy.typing import NDArray
 
 from cosmo_gpu.interaction import ZERO_TOL, MSchemeInteraction
 from cosmo_gpu.modelspace import ModelSpace
-from cosmo_gpu.operators import _ls_matrix, gaunt, ho_radial
+from cosmo_gpu.operators import _ls_matrix, gaunt
+
+
+def radial_r1(n1: int, l1: int, n2: int, l2: int) -> float:
+    """``<n1 l1| r |n2 l2>`` (b = 1, radial functions positive at the origin), closed form.
+
+    Non-zero only for ``l1 = l2 +- 1``: ``<n l+1|r|n l> = sqrt(n + l + 3/2)`` and
+    ``<n-1 l+1|r|n l> = -sqrt(n)``; the other cases follow from symmetry.
+    """
+    if l1 == l2 + 1:
+        if n1 == n2:
+            return sqrt(n2 + l2 + 1.5)
+        return -sqrt(n2) if n1 == n2 - 1 else 0.0
+    if l2 == l1 + 1:
+        return radial_r1(n2, l2, n1, l1)
+    return 0.0
 
 
 def position_matrices(space: ModelSpace) -> list[NDArray[np.float64]]:
@@ -38,9 +53,7 @@ def position_matrices(space: ModelSpace) -> list[NDArray[np.float64]]:
     orb = space.orbits
 
     def radial(a: int, b: int) -> float:
-        if (orb[a].l + orb[b].l) % 2 == 0:
-            return 0.0
-        return ho_radial(orb[a].n, orb[a].l, orb[b].n, orb[b].l, 1)
+        return radial_r1(orb[a].n, orb[a].l, orb[b].n, orb[b].l)
 
     def same_spin(sa: int, sb: int) -> float:
         return 1.0 if sa == sb else 0.0
