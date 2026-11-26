@@ -71,3 +71,20 @@ def test_levels_report_h_and_n_cm(spsdpf):
 def test_spaces_with_a_core_are_refused():
     with pytest.raises(NotImplementedError, match="core"):
         cm_interaction(load_model_space("sd"))
+
+
+def test_cm_spectrum_in_complete_0_to_2hw_spaces():
+    """In a complete 0-2hw window, O has exactly the eigenvalues 0, A and 2A (4He and 16O)."""
+    space = load_model_space("spsdpf")
+    O = cm_interaction(space)
+    for z, n, a in ((2, 2, 4), (8, 8, 16)):
+        b = build_basis(space, z, n, 0, 1, make_truncation(space, z, n, (0, 2), ()))
+        ev = sla.eigvalsh(expand_to_csr(hamiltonian_tables(b, O)).toarray())
+        np.testing.assert_allclose(ev, np.round(ev), atol=1e-9)
+        assert set(np.round(ev).astype(int).tolist()) <= {0, a, 2 * a}
+        assert 2 * a in np.round(ev)
+
+
+def test_incomplete_shells_warn():
+    with pytest.warns(UserWarning, match="lacks"):
+        cm_interaction(load_model_space("spsdpfg9"))
