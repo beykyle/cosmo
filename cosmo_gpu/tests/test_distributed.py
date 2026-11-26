@@ -239,3 +239,27 @@ def test_dealt_block_order_gives_the_same_operator_and_levels(al33, tmp_path):
     hv = OnTheFlyOperator(t).matvec(vecs)
     resid = np.linalg.norm(hv - res[0].eigenvalues[:, None] * vecs, axis=1)
     assert float(resid.max()) < 1e-6
+
+
+def test_random_start_is_the_same_vector_for_any_rank_count(al33):
+    """With dealt (renumbered) blocks, each rank draws its shard at the built positions of its
+    blocks: reassembled, the start block equals the one-rank draw for 2 and 3 ranks."""
+    from cosmo_gpu.distributed import Layout, dealt_order, permute_tables
+
+    s, t = al33
+    full = global_random(4, s.basis.dim, 0, s.basis.dim, seed=5)
+    for n in (2, 3):
+        order, bounds = dealt_order(t, n)
+        tp = permute_tables(t, order)
+        layout = Layout(bounds, tp.dst.block_offset)
+        sizes = np.diff(s.basis.block_offset)[order]
+        idx = np.repeat(s.basis.block_offset[order] - tp.dst.block_offset[:-1], sizes) + np.arange(
+            s.basis.dim
+        )
+
+        def draw(comm: ThreadComm, layout=layout, order=order):
+            be = DistributedBackend(NumpyBackend(), comm, layout, s.basis.block_offset, order)
+            return be.random(4, s.basis.dim, 5)
+
+        permuted = np.concatenate(run_ranks(n, draw), axis=1)
+        np.testing.assert_array_equal(permuted, full[:, idx])

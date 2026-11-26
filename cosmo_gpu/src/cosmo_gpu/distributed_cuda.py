@@ -359,6 +359,7 @@ def solve_distributed(
     t0 = time.perf_counter()
     fp, gens = _resume_point(basis, inter, nev, opts, run, comm)
     th = hamiltonian_tables(basis, inter)
+    built_offset = basis.block_offset
     order, bounds = dealt_order(th, comm.size)  # every ring step balanced (see dealt_order)
     th = permute_tables(th, order)
     basis = th.dst  # the blocks renumbered rank by rank: vectors live in this order
@@ -375,7 +376,7 @@ def solve_distributed(
     comm.barrier()
     t["build_tables"] = time.perf_counter() - t0
 
-    backend = DistributedBackend(CupyBackend(), comm, layout)
+    backend = DistributedBackend(CupyBackend(), comm, layout, built_offset, order)
     ncv = _plan_basis(nev, basis.dim, opts, layout, comm)
     meta: dict[str, object] = {
         "dim": basis.dim,
