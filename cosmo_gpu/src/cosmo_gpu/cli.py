@@ -216,17 +216,10 @@ def _diagonalize(
     start: NDArray[np.float64] | None = None,
 ) -> Solution:
     """Lowest ``nev`` pairs: dense for a small stored H, block Lanczos otherwise."""
-    if isinstance(H, sp.csr_matrix) and dim <= DENSE_LIMIT:
+    if isinstance(H, sp.csr_matrix):  # only built up to DENSE_LIMIT states
         w, v = sla.eigh(H.toarray())
         return w[:nev], np.ascontiguousarray(v[:, :nev].T), np.zeros(nev), True, 0
-    if isinstance(H, OnTheFlyOperator):
-        mv = H.matvec
-    else:
-
-        def mv(X: NDArray[np.float64]) -> NDArray[np.float64]:
-            return np.ascontiguousarray((H @ X.T).T)
-
-    res = block_lanczos(mv, dim, nev, NumpyBackend(), start=start, **opts.kwargs())  # type: ignore[arg-type]
+    res = block_lanczos(H.matvec, dim, nev, NumpyBackend(), start=start, **opts.kwargs())  # type: ignore[arg-type]
     return res.eigenvalues, res.eigenvectors, res.residuals, res.converged, res.n_matvec
 
 

@@ -1,7 +1,9 @@
 """Distributed operator and vector backend: one rank per GPU, vectors split by block.
 
-Rank ``r`` owns a contiguous range of destination blocks (``distribution.partition_blocks`` by
-exact task cost) and the matching slice of every vector, a *shard* of shape ``(nvec, D_r)``.
+Rank ``r`` owns a range of destination blocks and the matching slice of every vector, a
+*shard* of shape ``(nvec, D_r)``. A multi-GPU run deals the blocks to ranks by cost and renumbers
+them rank by rank (``dealt_order``, ``permute_tables``), so every rank's range is contiguous in
+the renumbered basis; ``cost_layout`` (contiguous ranges of the built order) is the simple case.
 The operator tables are replicated except the task list, which each rank keeps only for its
 own destination blocks (``restrict_tables``).
 
@@ -13,8 +15,8 @@ overlaps the exchange with the kernel. The order of the ring is fixed, so runs a
 reproducible for a given rank count.
 
 Everything here works on NumPy or CuPy arrays through the communicator and the local operator;
-``distributed_cuda`` provides the NCCL communicator, and ``ThreadComm`` runs ranks as threads
-of one process for tests.
+``distributed_cuda`` provides the NCCL communicator; the tests run ranks as threads of one
+process (``tests/threadcomm.py``).
 """
 
 from __future__ import annotations

@@ -17,7 +17,7 @@ nvidia-smi --query-gpu=name --format=csv,noheader | sort | uniq -c
 nvidia-smi topo -m 2>/dev/null | head -8
 export NCCL_DEBUG=${NCCL_DEBUG:-WARN}
 export UV_PROJECT_ENVIRONMENT=.venv-gpu NUMBA_NUM_THREADS=$SLURM_CPUS_PER_TASK
-export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK OPENBLAS_NUM_THREADS=$SLURM_CPUS_PER_TASK  # host-basis GEMMs
+export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK OPENBLAS_NUM_THREADS=$SLURM_CPUS_PER_TASK  # host-side Numba and BLAS
 echo "ranks $SLURM_NTASKS on $SLURM_JOB_NUM_NODES node(s)"
 srun --label --gpu-bind=none bash -c 'echo "task $SLURM_PROCID local $SLURM_LOCALID CVD=$CUDA_VISIBLE_DEVICES"; env -u CUDA_VISIBLE_DEVICES nvidia-smi -L'
 # -v names each test as it runs and --line-buffered shows it at once, so a hang is located;

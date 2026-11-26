@@ -1,8 +1,8 @@
 """Task and block costs, and block ownership across ranks.
 
-The vector is split by destination block: rank ``r`` owns a contiguous range of blocks of both
-``x`` and ``y``, of about equal cost (the stage-2 remote-fraction analysis built on these costs
-is ``tools/remote_fraction.py``).
+The vector is split by destination block, of about equal cost per rank (``distributed`` deals
+blocks to ranks by these costs; the stage-2 remote-fraction analysis built on them is
+``tools/remote_fraction.py``).
 
 Task cost is the exact number of multiply-adds of its gather: a pn task costs
 ``nnz(proton jumps) * nnz(neutron jumps)`` (rows factorize), with a spectator dimension in place
