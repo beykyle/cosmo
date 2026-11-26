@@ -28,8 +28,8 @@ from numpy.typing import NDArray
 from cosmo_gpu.backend_cupy import DeviceArray
 from cosmo_gpu.basis import MBasis
 from cosmo_gpu.interaction import MSchemeInteraction
+from cosmo_gpu.onthefly import j_from_jsq
 from cosmo_gpu.operator_tables import OperatorTables, hamiltonian_tables, jplus_tables
-from cosmo_gpu.reference_csr import j_from_jsq
 
 WARP = 32
 THREADS = 128

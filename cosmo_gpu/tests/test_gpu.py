@@ -87,7 +87,8 @@ def test_cuda_matches_cpu_kernel_and_is_deterministic(name: str):
 
 def test_cuda_jplus_matches_stored():
     from cosmo_gpu.onthefly_cuda import jplus_cuda
-    from cosmo_gpu.reference_csr import jplus_csr
+
+    from .reference import jplus_csr
 
     s = build_system("25Mg")
     X = np.random.default_rng(12).standard_normal((2, s.basis.dim))

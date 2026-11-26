@@ -27,9 +27,9 @@ from cosmo_gpu.interaction import (
 from cosmo_gpu.modelspace import ModelSpace, load_hamiltonian_spec, load_model_space, parse_nucleus
 from cosmo_gpu.onthefly import OnTheFlyOperator
 from cosmo_gpu.operator_tables import OperatorTables
-from cosmo_gpu.reference_csr import hamiltonian_csr
 from cosmo_gpu.truncation import make_truncation
 
+from .reference import hamiltonian_csr
 from .threadcomm import LockedOperator, ThreadComm, ThreadGroup
 
 DATA = Path(__file__).resolve().parent / "data"
@@ -59,7 +59,7 @@ class System:
 
     @cached_property
     def H(self) -> sp.csr_matrix:  # noqa: N802 (the physics name)
-        """Stored H (``reference_csr``), built on first use."""
+        """Stored H (``tests/reference.py``), built on first use."""
         return hamiltonian_csr(self.basis, self.inter)
 
 

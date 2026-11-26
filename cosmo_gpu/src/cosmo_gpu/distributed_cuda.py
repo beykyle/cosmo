@@ -47,10 +47,10 @@ from cosmo_gpu.lanczos import (
     cliff_warning,
     planned_basis,
 )
+from cosmo_gpu.onthefly import j_from_jsq
 from cosmo_gpu.onthefly_cuda import CudaOperator
 from cosmo_gpu.operator_tables import OperatorTables, hamiltonian_tables, jplus_tables
 from cosmo_gpu.progress import ProgressLog
-from cosmo_gpu.reference_csr import j_from_jsq
 from cosmo_gpu.start_vectors import embed_rows, window_start
 
 

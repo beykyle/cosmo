@@ -19,7 +19,7 @@ from cosmo_gpu.basis import MBasis, SpeciesBasis, build_basis
 from cosmo_gpu.interaction import MSchemeInteraction
 from cosmo_gpu.lanczos import block_lanczos
 from cosmo_gpu.onthefly import hamiltonian_operator
-from cosmo_gpu.reference_csr import hamiltonian_csr
+from cosmo_gpu.operator_tables import expand_to_csr, hamiltonian_tables
 from cosmo_gpu.truncation import make_truncation, parse_rejection
 
 SMALL_DENSE = 2000  # windows up to this dimension are solved densely
@@ -123,7 +123,7 @@ def window_start(
     small = smaller_basis(large, hw, rejections)
     nvec = min(nvec, small.dim)
     if small.dim <= SMALL_DENSE:
-        w, v = sla.eigh(hamiltonian_csr(small, inter).toarray())
+        w, v = sla.eigh(expand_to_csr(hamiltonian_tables(small, inter)).toarray())
         vecs = np.ascontiguousarray(v[:, :nvec].T)
     elif gpu:
         import cupy as cp

@@ -14,8 +14,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
-
-from cosmo_gpu.reference_csr import hamiltonian_csr
+from tests.reference import hamiltonian_csr
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))  # for the tests package

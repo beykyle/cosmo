@@ -68,6 +68,7 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["D", "ANN", "PLR2004"]
 "src/cosmo_gpu/*_kernels.py" = ["PERF", "PLR0912", "PLR0915"]
+"tests/*_kernels.py" = ["PERF", "PLR0912", "PLR0915"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "numpy"
@@ -89,7 +90,7 @@ ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 # Numba kernel modules (*_kernels.py): @njit is untyped; typed wrappers carry the public API
-module = ["cosmo_gpu.bits_kernels", "cosmo_gpu.reference_kernels", "cosmo_gpu.operator_tables_kernels", "cosmo_gpu.onthefly_kernels"]
+module = ["cosmo_gpu.bits_kernels", "cosmo_gpu.transfer_kernels", "cosmo_gpu.operator_tables_kernels", "cosmo_gpu.onthefly_kernels"]
 disallow_untyped_decorators = false
 warn_return_any = false
 

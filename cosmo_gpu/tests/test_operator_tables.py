@@ -12,8 +12,8 @@ from cosmo_gpu.operator_tables import (
     jplus_tables,
     make_moves,
 )
-from cosmo_gpu.reference_csr import hamiltonian_csr, jplus_csr
 
+from .reference import hamiltonian_csr, jplus_csr
 from .systems import SNT, build_system, system
 
 TOL = 1e-13  # relative to the largest matrix element (summation order differs)

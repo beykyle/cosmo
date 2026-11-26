@@ -12,6 +12,7 @@ import time
 
 import numba
 import numpy as np
+import scipy.sparse as sp
 from numpy.typing import NDArray
 
 from cosmo_gpu.basis import MBasis
@@ -19,9 +20,23 @@ from cosmo_gpu.distribution import block_costs, partition_blocks
 from cosmo_gpu.interaction import MSchemeInteraction
 from cosmo_gpu.onthefly_kernels import apply_tables
 from cosmo_gpu.operator_tables import OperatorTables, hamiltonian_tables, jplus_tables
-from cosmo_gpu.reference_csr import j_from_jsq
 
 CHUNKS_PER_THREAD = 8
+
+
+def j_from_jsq(jsq: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Invert ``<J^2> = J (J + 1)``."""
+    return 0.5 * (np.sqrt(1.0 + 4.0 * np.maximum(jsq, 0.0)) - 1.0)
+
+
+def j_expectation(
+    vectors: NDArray[np.float64], jplus: sp.csr_matrix, m2: int
+) -> NDArray[np.float64]:
+    """``J`` of each row of ``vectors`` from ``<J^2> = |J+ psi|^2 + M (M + 1)``."""
+    M = m2 / 2.0
+    jp = jplus @ vectors.T
+    jsq = np.einsum("ij,ij->j", jp, jp) / np.einsum("ij,ij->i", vectors, vectors) + M * (M + 1)
+    return j_from_jsq(np.asarray(jsq, dtype=np.float64))
 
 
 class OnTheFlyOperator:

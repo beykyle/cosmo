@@ -14,8 +14,9 @@ import scipy.linalg as sla
 
 from cosmo_gpu.cli import compute_levels
 from cosmo_gpu.lanczos import SolverOptions
-from cosmo_gpu.reference_csr import j_expectation, jplus_csr
 from tests.systems import build_system
+
+from .reference import j_expectation, jplus_csr
 
 REF = json.loads((Path(__file__).parent / "data" / "cosmo_usdb_reference.json").read_text())
 E_TOL = 6e-7  # CoSMo prints 6 decimals; inputs rounded to float32 as CoSMo reads them

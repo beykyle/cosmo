@@ -31,9 +31,11 @@ from cosmo_gpu.modelspace import (
 from cosmo_gpu.onthefly import (
     OnTheFlyOperator,
     hamiltonian_operator,
+    j_expectation,
     j_expectation_otf,
     jplus_operator,
 )
+from cosmo_gpu.operator_tables import expand_to_csr, hamiltonian_tables, jplus_tables
 from cosmo_gpu.operators import (
     MatrixCache,
     State,
@@ -44,7 +46,6 @@ from cosmo_gpu.operators import (
     tensor_matrix,
     transition_strength,
 )
-from cosmo_gpu.reference_csr import hamiltonian_csr, j_expectation, jplus_csr
 from cosmo_gpu.snt import read_snt, read_snt_space
 from cosmo_gpu.strength import lanczos_strength
 from cosmo_gpu.truncation import OccupationRule, make_truncation, parse_hw, parse_rejection
@@ -356,8 +357,8 @@ def _solve_levels(
         jop = jplus_operator(basis)
         t["build_tables"] = time.perf_counter() - t0
     else:
-        H = hamiltonian_csr(basis, inter)
-        jplus, _ = jplus_csr(basis)
+        H = expand_to_csr(hamiltonian_tables(basis, inter))  # small: dense solve
+        jplus = expand_to_csr(jplus_tables(basis)[0])
         t["build_H"] = time.perf_counter() - t0
 
     t0 = time.perf_counter()
