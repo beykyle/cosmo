@@ -38,6 +38,7 @@ from cosmo_gpu.operator_tables_kernels import (
     build_tasks,
     expand_tasks,
     jump_entries,
+    order_ties,
     species_entries,
 )
 from cosmo_gpu.reference_csr import _max_bucket, _two_body
@@ -99,6 +100,31 @@ class JumpTables:
     op: NDArray[np.int16]
 
 
+def _pair_order(
+    dst_sub: NDArray[np.int32],
+    dst_local: NDArray[np.int32],
+    src_sub: NDArray[np.int32],
+    src_local: NDArray[np.int32],
+    extra: NDArray[np.int64],
+    dst_dims: NDArray[np.int64],
+) -> NDArray[np.int64]:
+    """Order entries by (dst_sub, src_sub, dst_local, src_local, extra) in one stable sort.
+
+    Entries come in source-determinant order (``jump_entries``, ``species_entries``), so a
+    stable sort on (dst_sub, src_sub, dst_local) keeps ``src_local`` ascending; entries that
+    also share the source determinant come from one source's moves in generation order, which
+    is then made ``extra``-ascending by a short second pass over those ties only.
+    """
+    if len(dst_sub) == 0:
+        return np.zeros(0, np.int64)
+    n_src = int(src_sub.max()) + 1
+    width = int(dst_dims.max())
+    key = (dst_sub.astype(np.int64) * n_src + src_sub) * width + dst_local
+    order = np.argsort(key, kind="stable")
+    order_ties(order, key, src_local, extra)
+    return order
+
+
 def _group_by_pair(
     dst_sub: NDArray[np.int32],
     dst_local: NDArray[np.int32],
@@ -114,7 +140,7 @@ def _group_by_pair(
     Returns the sort order, each table's (dst_sub, src_sub), each table's first row and the
     shared row pointer.
     """
-    order = np.lexsort((extra, src_local, dst_local, src_sub, dst_sub))
+    order = _pair_order(dst_sub, dst_local, src_sub, src_local, extra, dst_dims)
     ds, ss = dst_sub[order], src_sub[order]
     new = np.ones(len(order), dtype=bool)
     new[1:] = (ds[1:] != ds[:-1]) | (ss[1:] != ss[:-1])
@@ -368,17 +394,7 @@ def assemble(
         nss_src,
         max_opts,
     )
-    nb = dst.n_blocks
-    dummy64 = np.zeros(nb + 1, np.int64)
-    d32 = np.zeros(0, np.int32)
-    n_tasks = build_tasks(*args, True, dummy64, d32, d32, d32, d32, np.zeros(0, np.int8))
-    t_ptr = np.zeros(nb + 1, np.int64)
-    t_src = np.empty(n_tasks, np.int32)
-    t_pj = np.empty(n_tasks, np.int32)
-    t_nj = np.empty(n_tasks, np.int32)
-    t_coup = np.empty(n_tasks, np.int32)
-    t_kind = np.empty(n_tasks, np.int8)
-    build_tasks(*args, False, t_ptr, t_src, t_pj, t_nj, t_coup, t_kind)
+    t_ptr, t_src, t_pj, t_nj, t_coup, t_kind = build_tasks(*args)
     return OperatorTables(
         dst=dst,
         src=src,

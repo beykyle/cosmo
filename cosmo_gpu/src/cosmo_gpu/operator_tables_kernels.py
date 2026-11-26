@@ -362,6 +362,35 @@ def expand_tasks(
 
 
 @njit(cache=True)
+def order_ties(
+    order: NDArray[np.int64],
+    key: NDArray[np.int64],
+    src_local: NDArray[np.int32],
+    extra: NDArray[np.int64],
+) -> None:
+    """Sort, in place, each run of ``order`` with equal ``key`` and ``src_local`` by ``extra``.
+
+    The runs are a source determinant's moves to one destination determinant: a few at most.
+    """
+    n = order.shape[0]
+    i = 0
+    while i < n:
+        j = i + 1
+        while (
+            j < n and key[order[j]] == key[order[i]] and src_local[order[j]] == src_local[order[i]]
+        ):
+            j += 1
+        for a in range(i + 1, j):  # insertion sort of the run by extra
+            v = order[a]
+            b = a - 1
+            while b >= i and extra[order[b]] > extra[v]:
+                order[b + 1] = order[b]
+                b -= 1
+            order[b + 1] = v
+        i = j
+
+
+@njit(cache=True)
 def _options(
     sub: int,
     ptr: NDArray[np.int64],
@@ -391,6 +420,95 @@ def _options(
 
 
 @njit(cache=True)
+def _block_tasks(
+    B: int,
+    dst_block_psub: NDArray[np.int32],
+    dst_block_nsub: NDArray[np.int32],
+    src_block_of: NDArray[np.int32],
+    pj_ptr: NDArray[np.int64],
+    pj_ids: NDArray[np.int32],
+    pj_src: NDArray[np.int32],
+    pj_class: NDArray[np.int32],
+    nj_ptr: NDArray[np.int64],
+    nj_ids: NDArray[np.int32],
+    nj_src: NDArray[np.int32],
+    nj_class: NDArray[np.int32],
+    coup_lookup: NDArray[np.int32],
+    pss_ptr: NDArray[np.int64],
+    pss_ids: NDArray[np.int32],
+    pss_src: NDArray[np.int32],
+    nss_ptr: NDArray[np.int64],
+    nss_ids: NDArray[np.int32],
+    nss_src: NDArray[np.int32],
+    use_id_p: bool,
+    use_id_n: bool,
+    max_opts: int,
+    write: bool,
+    k: int,
+    t_src: NDArray[np.int32],
+    t_pj: NDArray[np.int32],
+    t_nj: NDArray[np.int32],
+    t_coup: NDArray[np.int32],
+    t_kind: NDArray[np.int8],
+) -> int:
+    """Tasks of destination block ``B``: pp, then nn, then pn, written from ``k`` if ``write``.
+
+    Returns the number of tasks.
+    """
+    n_pc = coup_lookup.shape[0] - 1
+    n_nc = coup_lookup.shape[1] - 1
+    p_tab = np.empty(max_opts, dtype=np.int32)
+    p_src = np.empty(max_opts, dtype=np.int32)
+    p_cls = np.empty(max_opts, dtype=np.int32)
+    n_tab = np.empty(max_opts, dtype=np.int32)
+    n_src = np.empty(max_opts, dtype=np.int32)
+    n_cls = np.empty(max_opts, dtype=np.int32)
+    k0 = k
+    ps = dst_block_psub[B]
+    ns = dst_block_nsub[B]
+    for e in range(pss_ptr[ps], pss_ptr[ps + 1]):
+        S = src_block_of[pss_src[pss_ids[e]], ns]
+        if S >= 0:
+            if write:
+                t_src[k] = S
+                t_pj[k] = -1
+                t_nj[k] = -1
+                t_coup[k] = pss_ids[e]
+                t_kind[k] = 1
+            k += 1
+    for e in range(nss_ptr[ns], nss_ptr[ns + 1]):
+        S = src_block_of[ps, nss_src[nss_ids[e]]]
+        if S >= 0:
+            if write:
+                t_src[k] = S
+                t_pj[k] = -1
+                t_nj[k] = -1
+                t_coup[k] = nss_ids[e]
+                t_kind[k] = 2
+            k += 1
+    npo = _options(ps, pj_ptr, pj_ids, pj_src, pj_class, n_pc, use_id_p, p_tab, p_src, p_cls)
+    nno = _options(ns, nj_ptr, nj_ids, nj_src, nj_class, n_nc, use_id_n, n_tab, n_src, n_cls)
+    for a in range(npo):
+        for b in range(nno):
+            if p_tab[a] < 0 and n_tab[b] < 0:
+                continue
+            cid = coup_lookup[p_cls[a], n_cls[b]]
+            if cid < 0:
+                continue
+            S = src_block_of[p_src[a], n_src[b]]
+            if S < 0:
+                continue
+            if write:
+                t_src[k] = S
+                t_pj[k] = p_tab[a]
+                t_nj[k] = n_tab[b]
+                t_coup[k] = cid
+                t_kind[k] = 0
+            k += 1
+    return k - k0
+
+
+@njit(cache=True, parallel=True)
 def build_tasks(
     dst_block_psub: NDArray[np.int32],
     dst_block_nsub: NDArray[np.int32],
@@ -411,18 +529,20 @@ def build_tasks(
     nss_ids: NDArray[np.int32],
     nss_src: NDArray[np.int32],
     max_opts: int,
-    count_only: bool,
-    t_ptr: NDArray[np.int64],
-    t_src: NDArray[np.int32],
-    t_pj: NDArray[np.int32],
-    t_nj: NDArray[np.int32],
-    t_coup: NDArray[np.int32],
-    t_kind: NDArray[np.int8],
-) -> int:
+) -> tuple[
+    NDArray[np.int64],
+    NDArray[np.int32],
+    NDArray[np.int32],
+    NDArray[np.int32],
+    NDArray[np.int32],
+    NDArray[np.int8],
+]:
     """Task list over destination blocks: pp, then nn, then pn tasks, in table order.
 
     ``coup_lookup[pc, nc]`` is the coupling-table id of proton class ``pc`` with neutron class
     ``nc`` (-1 if none); the last row and column stand for the identity on that species.
+    Blocks are counted in parallel, then filled in parallel at their prefix-sum offsets, so
+    the result is the same as a serial build. Returns ``task_ptr`` and the task arrays.
     """
     n_pc = coup_lookup.shape[0] - 1
     n_nc = coup_lookup.shape[1] - 1
@@ -434,57 +554,28 @@ def build_tasks(
     for c in range(n_pc):
         if coup_lookup[c, n_nc] >= 0:
             use_id_n = True
-    p_tab = np.empty(max_opts, dtype=np.int32)
-    p_src = np.empty(max_opts, dtype=np.int32)
-    p_cls = np.empty(max_opts, dtype=np.int32)
-    n_tab = np.empty(max_opts, dtype=np.int32)
-    n_src = np.empty(max_opts, dtype=np.int32)
-    n_cls = np.empty(max_opts, dtype=np.int32)
-    k = 0
-    for B in range(dst_block_psub.shape[0]):
-        ps = dst_block_psub[B]
-        ns = dst_block_nsub[B]
-        if not count_only:
-            t_ptr[B] = k
-        for e in range(pss_ptr[ps], pss_ptr[ps + 1]):
-            S = src_block_of[pss_src[pss_ids[e]], ns]
-            if S >= 0:
-                if not count_only:
-                    t_src[k] = S
-                    t_pj[k] = -1
-                    t_nj[k] = -1
-                    t_coup[k] = pss_ids[e]
-                    t_kind[k] = 1
-                k += 1
-        for e in range(nss_ptr[ns], nss_ptr[ns + 1]):
-            S = src_block_of[ps, nss_src[nss_ids[e]]]
-            if S >= 0:
-                if not count_only:
-                    t_src[k] = S
-                    t_pj[k] = -1
-                    t_nj[k] = -1
-                    t_coup[k] = nss_ids[e]
-                    t_kind[k] = 2
-                k += 1
-        npo = _options(ps, pj_ptr, pj_ids, pj_src, pj_class, n_pc, use_id_p, p_tab, p_src, p_cls)
-        nno = _options(ns, nj_ptr, nj_ids, nj_src, nj_class, n_nc, use_id_n, n_tab, n_src, n_cls)
-        for a in range(npo):
-            for b in range(nno):
-                if p_tab[a] < 0 and n_tab[b] < 0:
-                    continue
-                cid = coup_lookup[p_cls[a], n_cls[b]]
-                if cid < 0:
-                    continue
-                S = src_block_of[p_src[a], n_src[b]]
-                if S < 0:
-                    continue
-                if not count_only:
-                    t_src[k] = S
-                    t_pj[k] = p_tab[a]
-                    t_nj[k] = n_tab[b]
-                    t_coup[k] = cid
-                    t_kind[k] = 0
-                k += 1
-    if not count_only:
-        t_ptr[dst_block_psub.shape[0]] = k
-    return k
+    nb = dst_block_psub.shape[0]
+    d32 = np.zeros(0, np.int32)
+    d8 = np.zeros(0, np.int8)
+    counts = np.zeros(nb + 1, np.int64)
+    for B in prange(nb):
+        counts[B + 1] = _block_tasks(
+            B, dst_block_psub, dst_block_nsub, src_block_of, pj_ptr, pj_ids, pj_src, pj_class,
+            nj_ptr, nj_ids, nj_src, nj_class, coup_lookup, pss_ptr, pss_ids, pss_src, nss_ptr,
+            nss_ids, nss_src, use_id_p, use_id_n, max_opts, False, 0, d32, d32, d32, d32, d8,
+        )  # fmt: skip
+    t_ptr = np.cumsum(counts)
+    n = t_ptr[nb]
+    t_src = np.empty(n, np.int32)
+    t_pj = np.empty(n, np.int32)
+    t_nj = np.empty(n, np.int32)
+    t_coup = np.empty(n, np.int32)
+    t_kind = np.empty(n, np.int8)
+    for B in prange(nb):
+        _block_tasks(
+            B, dst_block_psub, dst_block_nsub, src_block_of, pj_ptr, pj_ids, pj_src, pj_class,
+            nj_ptr, nj_ids, nj_src, nj_class, coup_lookup, pss_ptr, pss_ids, pss_src, nss_ptr,
+            nss_ids, nss_src, use_id_p, use_id_n, max_opts, True, t_ptr[B], t_src, t_pj, t_nj,
+            t_coup, t_kind,
+        )  # fmt: skip
+    return t_ptr, t_src, t_pj, t_nj, t_coup, t_kind
