@@ -77,6 +77,8 @@ class LanczosState:
 
 def _slices(dim: int, k: int, block: int) -> list[tuple[int, int]]:
     """Column ranges whose ``(k, width)`` temporaries hold about ``block / 2`` vectors."""
+    if dim == 0:  # a rank that owns no blocks holds empty shards
+        return []
     n_slices = max(1, -(-2 * k // block))
     width = -(-dim // n_slices)
     return [(a, min(dim, a + width)) for a in range(0, dim, width)]

@@ -22,6 +22,7 @@ the core nucleons enters as well, which this code does not model.
 
 from __future__ import annotations
 
+import warnings
 from math import pi, sqrt
 
 import numpy as np
@@ -65,6 +66,19 @@ def _pair_operator(space: ModelSpace) -> NDArray[np.float64]:
     return F * (1.0 - de[:, None, :, None] * de[None, :, None, :])
 
 
+def _missing_orbits(space: ModelSpace) -> list[str]:
+    """Return the orbits of occupied oscillator shells (up to the highest) the space lacks."""
+    have = {(o.n, o.l, o.j2) for o in space.orbits}
+    top = max(2 * o.n + o.l for o in space.orbits)
+    return [
+        f"{(big_n - l) // 2}{'spdfghi'[l]}{j2}/2"
+        for big_n in range(top + 1)
+        for l in range(big_n % 2, big_n + 1, 2)
+        for j2 in (2 * l - 1, 2 * l + 1)
+        if j2 > 0 and ((big_n - l) // 2, l, j2) not in have
+    ]
+
+
 def cm_interaction(space: ModelSpace) -> MSchemeInteraction:
     """``O = A H_cm / hbar omega - 3A/2`` as a pn m-scheme operator (no core)."""
     if space.core_z or space.core_n:
@@ -73,6 +87,13 @@ def cm_interaction(space: ModelSpace) -> MSchemeInteraction:
             f"Z={space.core_z}, N={space.core_n})"
         )
         raise NotImplementedError(msg)
+    missing = _missing_orbits(space)
+    if missing:
+        warnings.warn(
+            f"{space.name} lacks {', '.join(missing)} of its oscillator shells: the "
+            "center-of-mass motion is not separable there, and N_cm is only approximate",
+            stacklevel=2,
+        )
     nm = space.n_morbits
     e = np.array([2 * o.n + o.l for o in space.orbits])[space.morb_orbit].astype(np.float64)
     F = _pair_operator(space)

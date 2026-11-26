@@ -313,8 +313,18 @@ def compute_levels(
         basis, inter, nev, matvec, solver or SolverOptions(), run or RunOptions(), t
     )
     if beta_cm and lev.vectors is not None:
-        o = hamiltonian_operator(basis, cm_interaction(space))
-        expect = np.einsum("ij,ij->i", lev.vectors, o.matvec(lev.vectors))
+        if matvec == "gpu" and basis.dim > DENSE_LIMIT:  # on the device, as the solve was
+            import cupy as cp
+
+            from cosmo_gpu.onthefly_cuda import hamiltonian_cuda
+
+            v = cp.asarray(lev.vectors)
+            ov = hamiltonian_cuda(basis, cm_interaction(space)).matvec(v)
+            expect = cp.asnumpy(cp.einsum("ij,ij->i", v, ov))
+            del v, ov
+        else:
+            o = hamiltonian_operator(basis, cm_interaction(space))
+            expect = np.einsum("ij,ij->i", lev.vectors, o.matvec(lev.vectors))
         lev.energies = lev.energies - beta_cm * expect
         lev.n_cm = expect / (zv + nv)
     return lev
@@ -481,14 +491,22 @@ def _operator_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--b", type=float, default=1.0, help="oscillator length in fm (E2 units)")
 
 
-def _levels_for(args: argparse.Namespace, nucleus: str, parity: int | None = None) -> Levels:
+def _levels_for(
+    args: argparse.Namespace, nucleus: str, parity: int | None = None, final: bool = False
+) -> Levels:
+    """Return the levels of ``nucleus`` with the command's options.
+
+    ``final`` marks the A+1 nucleus of sf, whose 2M is ``--m2`` + 1, so that one nucleon
+    connects the two bases.
+    """
+    m2 = args.m2 + 1 if (final and args.m2 is not None) else args.m2
     return compute_levels(
         nucleus,
         args.space,
         args.hamiltonian,
         args.nev,
         args.parity if parity is None else parity,
-        args.m2,
+        m2,
         hw=args.hw,
         rejections=tuple(args.rejection),
         snt=args.snt,
@@ -563,7 +581,7 @@ def _cmd_sf(args: argparse.Namespace) -> int:
     finals: list[tuple[Levels, list[State]]] = []
     for par in _final_parities(args, li):
         try:
-            lf = _levels_for(args, args.final, par)
+            lf = _levels_for(args, args.final, par, final=True)
         except ValueError as err:  # empty basis for this parity
             print(f"# final parity {par:+d}: {err}")
             continue
@@ -627,9 +645,9 @@ def _cmd_strength(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     """Entry point of the ``cosmo-gpu`` command."""
-    parser = argparse.ArgumentParser(prog="cosmo-gpu")
+    parser = argparse.ArgumentParser(prog="cosmo-gpu", allow_abbrev=False)
     sub = parser.add_subparsers(dest="command", required=True)
-    lv = sub.add_parser("levels", help="lowest levels of a nucleus")
+    lv = sub.add_parser("levels", allow_abbrev=False, help="lowest levels of a nucleus")
     lv.add_argument("nucleus", help="e.g. 24Mg, or a CoSMo system file ending in .xml")
     lv.set_defaults(func=lambda a: _cmd_levels(a, parser))
     _system_args(lv)
@@ -658,14 +676,18 @@ def main(argv: list[str] | None = None) -> int:
         help="multi-GPU: save at the first restart after this many seconds (default 3600)",
     )
 
-    tr = sub.add_parser("transitions", help="B(E2) or B(M1) among the lowest levels")
+    tr = sub.add_parser(
+        "transitions", allow_abbrev=False, help="B(E2) or B(M1) among the lowest levels"
+    )
     tr.add_argument("nucleus")
     _system_args(tr)
     _solver_args(tr)
     _operator_args(tr)
     tr.set_defaults(func=_cmd_transitions)
 
-    sf = sub.add_parser("sf", help="spectroscopic factors for adding one nucleon")
+    sf = sub.add_parser(
+        "sf", allow_abbrev=False, help="spectroscopic factors for adding one nucleon"
+    )
     sf.add_argument("nucleus", help="initial nucleus (A)")
     sf.add_argument("final", help="final nucleus (A + 1)")
     _system_args(sf)
@@ -679,7 +701,9 @@ def main(argv: list[str] | None = None) -> int:
         help="parity of the A+1 states (default: both in mixed-parity spaces, else --parity)",
     )
 
-    stp = sub.add_parser("strength", help="Lanczos strength function from the ground state")
+    stp = sub.add_parser(
+        "strength", allow_abbrev=False, help="Lanczos strength function from the ground state"
+    )
     stp.add_argument("nucleus")
     _system_args(stp)
     _solver_args(stp)

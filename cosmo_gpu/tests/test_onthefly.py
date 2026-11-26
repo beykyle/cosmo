@@ -73,6 +73,12 @@ def test_compute_levels_otf_equals_stored(nucleus, space, ham, parity, hw):
         lambda X: np.ascontiguousarray((H @ X.T).T), b.basis.dim, 6, NumpyBackend(), tol=1e-10
     )
     np.testing.assert_allclose(b.energies, a.eigenvalues, atol=1e-10)
+    from cosmo_gpu.reference_csr import j_expectation, jplus_csr
+
+    jp, _ = jplus_csr(b.basis)
+    np.testing.assert_allclose(
+        b.spins, j_expectation(np.asarray(a.eigenvectors), jp, b.basis.m2), atol=1e-8
+    )
     X = np.random.default_rng(8).standard_normal((2, b.basis.dim))
     assert _rel(b.matvec(X), np.ascontiguousarray((H @ X.T).T)) < 1e-13
 

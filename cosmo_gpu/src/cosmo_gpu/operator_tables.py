@@ -119,6 +119,10 @@ def _pair_order(
         return np.zeros(0, np.int64)
     n_src = int(src_sub.max()) + 1
     width = int(dst_dims.max())
+    src = src_sub.astype(np.int64) * (int(src_local.max()) + 1) + src_local
+    if np.any(src[1:] < src[:-1]):  # the stable sort relies on it (see the entry kernels)
+        msg = "table entries must come in source order (src_sub, src_local)"
+        raise ValueError(msg)
     key = (dst_sub.astype(np.int64) * n_src + src_sub) * width + dst_local
     order = np.argsort(key, kind="stable")
     order_ties(order, key, src_local, extra)

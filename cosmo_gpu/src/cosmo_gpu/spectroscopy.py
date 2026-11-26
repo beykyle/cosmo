@@ -184,6 +184,10 @@ def addition_amplitudes(
     out: NDArray[np.float64] = high.vectors @ (a @ low.vectors.T)  # <f M_f| a+_(j,m) |i M_i>
     jf2 = np.rint(2 * high.spins).astype(int)
     ji2 = np.rint(2 * low.spins).astype(int)
+    for spec, j2s in ((high, jf2), (low, ji2)):
+        if np.abs(2 * spec.spins - j2s).max() > 1e-6:
+            msg = "a state has no good J: the reduced amplitudes need J-pure states"
+            raise ValueError(msg)
     mf2, mi2 = high.basis.m2, low.basis.m2
     uf, kf = np.unique(jf2, return_inverse=True)  # a few distinct J: a small table of 3j
     ui, ki = np.unique(ji2, return_inverse=True)
