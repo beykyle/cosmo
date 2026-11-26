@@ -13,6 +13,7 @@ import pytest
 import scipy.linalg as sla
 
 from cosmo_gpu.cli import compute_levels
+from cosmo_gpu.lanczos import SolverOptions
 from cosmo_gpu.reference_csr import j_expectation, jplus_csr
 from tests.systems import build_system
 
@@ -46,7 +47,9 @@ def test_full_spectrum_matches_cosmo(nucleus):
 )
 def test_lowest_levels_match_cosmo(nucleus):
     ref = REF[nucleus]
-    lev = compute_levels(nucleus, "sd", "usdb", nev=10, tol=1e-9, cosmo_float32=True)
+    lev = compute_levels(
+        nucleus, "sd", "usdb", nev=10, solver=SolverOptions(tol=1e-9), cosmo_float32=True
+    )
     assert lev.converged
     assert lev.basis.dim == ref["dim"]
     ok = np.array(ref["vector_error"]) < 1e-6  # skip states CoSMo did not converge
@@ -57,11 +60,11 @@ def test_lowest_levels_match_cosmo(nucleus):
 
 def test_25mg_matches_bigstick():
     """BIGSTICK examples/sd/output/mg25ref.res: ground state -94.40128 MeV."""
-    lev = compute_levels("25Mg", "sd", "usdb", nev=1, tol=1e-9)
+    lev = compute_levels("25Mg", "sd", "usdb", nev=1, solver=SolverOptions(tol=1e-9))
     assert lev.energies[0] == pytest.approx(-94.40128, abs=1e-5)
     assert round(2 * lev.spins[0]) == 5
 
 
 def test_double_precision_inputs_close_to_cosmo():
-    lev = compute_levels("24Mg", "sd", "usdb", nev=4, tol=1e-9)
+    lev = compute_levels("24Mg", "sd", "usdb", nev=4, solver=SolverOptions(tol=1e-9))
     np.testing.assert_allclose(lev.energies, REF["24Mg"]["energies"][:4], atol=E_TOL_DOUBLE, rtol=0)

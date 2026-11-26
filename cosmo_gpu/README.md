@@ -21,8 +21,8 @@ Stages 1 (CPU reference), 0b (GPU smoke test), 2 (operator layer), 3 (on-the-fly
 - operator tables for H and J+ (jump, coupling, same-species and task tables) and the
   remote-fraction count for multi-GPU planning;
 - an on-the-fly matvec (Numba) that applies H and J+ from those tables without storing H, with
-  the kernel ABI's source/destination ranges and accumulate flag (`--matvec otf`, automatic above
-  2 x 10^5 states); 48Cr in the pf shell (D = 1,963,461) matches KSHELL to 1e-8 MeV;
+  the kernel ABI's source/destination ranges and accumulate flag (`--matvec otf`, the default above
+  2,000 states, below which H is diagonalized densely); 48Cr in the pf shell (D = 1,963,461) matches KSHELL to 1e-8 MeV;
 - the same matvec as one CUDA kernel with the Lanczos solve on the GPU (`--matvec gpu`, needs the
   `gpu` extra): 28Si spsdpf 1ħω (D = 3.8 x 10^6, 10 states) in 21 s on one A100, 31x faster
   than KSHELL on 16 cores and 7.9x faster than KSHELL on a 192-core node, with both codes on
@@ -58,7 +58,7 @@ The package is a [uv](https://docs.astral.sh/uv/) project. Python ≥ 3.12 is re
 uv sync                                     # creates .venv with the package and dev tools
 uv run cosmo-gpu levels 24Mg sd usdb -n 10  # or: uv run python -m cosmo_gpu levels ...
 uv run cosmo-gpu levels 33Al spsdpf fsu9 --parity -1 --hw 1:1 -n 10
-uv run cosmo-gpu levels 48Cr fp kb3g --matvec otf -n 10   # H never stored (use a Slurm job)
+uv run cosmo-gpu levels 48Cr fp kb3g -n 10   # H on the fly, never stored (use a Slurm job)
 uv run cosmo-gpu levels 48Cr fp kb3g --matvec gpu -n 10   # on a GPU node, with the gpu extra
 uv sync --extra gpu                         # add CuPy (also: mpi, io)
 uv run cosmo-gpu levels 24Mg --snt tests/data/kshell/snt/usdb_from_int.snt  # a KSHELL file

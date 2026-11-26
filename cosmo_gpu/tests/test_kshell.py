@@ -21,7 +21,7 @@ from cosmo_gpu.backend import NumpyBackend
 from cosmo_gpu.basis import build_basis
 from cosmo_gpu.cli import compute_levels, load_interaction
 from cosmo_gpu.interaction import PNCoupledInteraction
-from cosmo_gpu.lanczos import block_lanczos
+from cosmo_gpu.lanczos import SolverOptions, block_lanczos
 from cosmo_gpu.modelspace import parse_nucleus
 from cosmo_gpu.operators import MatrixCache, State, e2, expectation, m1, number, transition_strength
 from cosmo_gpu.reference_csr import hamiltonian_csr, j_expectation, jplus_csr
@@ -81,7 +81,7 @@ def test_levels_match_kshell(rec):
         nev=len(rec["energies"]),
         parity=rec["parity"],
         m2=rec["m2"],
-        tol=1e-10,
+        solver=SolverOptions(tol=1e-10),
         hw=hw,
         snt=SNT / rec["snt"],
     )

@@ -106,7 +106,6 @@ def bench(b: Bench) -> dict[str, object]:
             nev=10,
             parity=b.parity,
             hw=b.hw,
-            tol=1e-8,
             snt=SNT / b.snt,
             matvec="gpu",
         )

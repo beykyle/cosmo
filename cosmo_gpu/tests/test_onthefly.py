@@ -3,6 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from cosmo_gpu.lanczos import SolverOptions
 from cosmo_gpu.onthefly import hamiltonian_operator, j_expectation_otf, jplus_operator
 from cosmo_gpu.reference_csr import j_expectation, jplus_csr
 
@@ -64,18 +65,25 @@ def test_otf_shape_errors():
     [("24Mg", "sd", "usdb", 1, None), ("20Ne", "spsdpf", "fsu9", -1, (1, 1))],
 )
 def test_compute_levels_otf_equals_stored(nucleus, space, ham, parity, hw):
-    from cosmo_gpu.cli import compute_levels
+    """The on-the-fly path gives the levels of the stored reference H, solved directly."""
+    from cosmo_gpu.backend import NumpyBackend
+    from cosmo_gpu.cli import compute_levels, load_interaction
+    from cosmo_gpu.lanczos import block_lanczos
     from cosmo_gpu.onthefly import OnTheFlyOperator
+    from cosmo_gpu.reference_csr import hamiltonian_csr
 
-    kw = {"nev": 6, "parity": parity, "hw": hw, "tol": 1e-10}
-    a = compute_levels(nucleus, space, ham, matvec="stored", **kw)
-    b = compute_levels(nucleus, space, ham, matvec="otf", **kw)
+    b = compute_levels(
+        nucleus, space, ham, 6, parity, hw=hw, matvec="otf", solver=SolverOptions(tol=1e-10)
+    )
     assert isinstance(b.H, OnTheFlyOperator)
     assert "build_tables" in b.timings
-    np.testing.assert_allclose(b.energies, a.energies, atol=1e-10)
-    np.testing.assert_allclose(b.spins, a.spins, atol=1e-8)
-    X = np.random.default_rng(8).standard_normal((2, a.basis.dim))
-    assert _rel(b.matvec(X), a.matvec(X)) < 1e-13
+    H = hamiltonian_csr(b.basis, load_interaction(nucleus, space, ham, None, False)[3])
+    a = block_lanczos(
+        lambda X: np.ascontiguousarray((H @ X.T).T), b.basis.dim, 6, NumpyBackend(), tol=1e-10
+    )
+    np.testing.assert_allclose(b.energies, a.eigenvalues, atol=1e-10)
+    X = np.random.default_rng(8).standard_normal((2, b.basis.dim))
+    assert _rel(b.matvec(X), np.ascontiguousarray((H @ X.T).T)) < 1e-13
 
 
 def test_lanczos_keep_and_history():
