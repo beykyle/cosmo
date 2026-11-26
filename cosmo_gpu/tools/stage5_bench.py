@@ -23,7 +23,7 @@ import cupy as cp
 import numpy as np
 
 from cosmo_gpu.basis import build_basis
-from cosmo_gpu.distributed import Layout, cost_layout
+from cosmo_gpu.distributed import Layout, cost_layout, dealt_order, permute_tables
 from cosmo_gpu.distributed_cuda import (
     NcclComm,
     distributed_cuda_operator,
@@ -137,8 +137,13 @@ def bench(comm: NcclComm, name: str, solve: bool, ncv: int | None) -> dict[str, 
         "madds_per_vector": madds,
         "x_gb_per_vector": round(basis.dim * 8 / 1e9, 3),
     }
-    rec |= matvec_timings(comm, tables, layout)
+    rec |= {f"contiguous_{k}": v for k, v in matvec_timings(comm, tables, layout).items()}
+    cp.get_default_memory_pool().free_all_blocks()
+    order, bounds = dealt_order(tables, comm.size)  # the layout solve_distributed uses
+    dealt = permute_tables(tables, order)
     del tables
+    rec |= matvec_timings(comm, dealt, Layout(bounds, dealt.dst.block_offset))
+    del dealt
     cp.get_default_memory_pool().free_all_blocks()
     rec["gmadds_per_s"] = round(NVEC * madds / (float(rec["matvec_ms"]) * 1e-3) / 1e9, 1)  # type: ignore[arg-type]
     if solve:
