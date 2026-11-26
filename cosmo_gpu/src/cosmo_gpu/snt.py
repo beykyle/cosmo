@@ -1,4 +1,4 @@
-"""KSHELL ``.snt`` interaction files: proton-neutron form, read and write.
+"""KSHELL ``.snt`` interaction files in proton-neutron form.
 
 Layout (comments start with ``!`` or ``#``)::
 
@@ -23,11 +23,16 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 
-from cosmo_gpu.interaction import PNCoupledInteraction, TBMEKey, _exchange_phase
+from cosmo_gpu.interaction import (
+    PNCoupledInteraction,
+    TBMEKey,
+    _exchange_phase,
+    canonical,
+    store_once,
+)
 from cosmo_gpu.modelspace import ModelSpace, Orbit
 
 L_NAMES = "spdfghijklmno"
-SYMMETRY_TOL = 1e-6
 
 
 def _data_lines(path: Path) -> list[list[str]]:
@@ -167,12 +172,11 @@ def _read_two_body(
         J, v = int(tok[4]), float(tok[5]) * factor
         species = tuple(p for p, _a in idx)
         a, b, c, d = (o for _p, o in idx)
-        if species == (True, True, True, True):
-            _store(pp, *_canonical_like(space, a, b, c, d, J, v), rows.path)
-        elif species == (False, False, False, False):
-            _store(nn, *_canonical_like(space, a, b, c, d, J, v), rows.path)
+        if species in ((True,) * 4, (False,) * 4):
+            key, phase = canonical(space.orbits, a, b, c, d, J, 1)
+            store_once(pp if species[0] else nn, (*key, J), phase * v, rows.path)
         elif species[0] != species[1] and species[2] != species[3]:
-            _store(pn, *_canonical_pn(space, species, a, b, c, d, J, v), rows.path)
+            store_once(pn, *_canonical_pn(space, species, a, b, c, d, J, v), rows.path)
         else:
             msg = f"{rows.path.name}: TBME {tok[:5]} does not conserve charge"
             raise ValueError(msg)
@@ -200,53 +204,3 @@ def _canonical_pn(
     if (a, b) > (c, d):
         a, b, c, d = c, d, a, b
     return (a, b, c, d, J), v
-
-
-def _canonical_like(
-    space: ModelSpace, a: int, b: int, c: int, d: int, J: int, v: float
-) -> tuple[TBMEKey, float]:
-    orb = space.orbits
-    if a > b:
-        a, b = b, a
-        v *= _exchange_phase(orb[a].j2, orb[b].j2, J, 1)
-    if c > d:
-        c, d = d, c
-        v *= _exchange_phase(orb[c].j2, orb[d].j2, J, 1)
-    if (a, b) > (c, d):
-        a, b, c, d = c, d, a, b
-    return (a, b, c, d, J), v
-
-
-def _store(table: dict[TBMEKey, float], key: TBMEKey, v: float, path: Path) -> None:
-    if key in table:
-        if abs(table[key] - v) > SYMMETRY_TOL * max(1.0, abs(v)):
-            msg = f"{path.name}: inconsistent duplicate matrix element {key}"
-            raise ValueError(msg)
-        return
-    table[key] = v
-
-
-def write_snt(path: Path, inter: PNCoupledInteraction, comment: str = "") -> None:
-    """Write ``inter`` as a ``.snt`` file with no mass dependence (method 0).
-
-    Values are written with 17 significant digits, so reading the file back is exact.
-    """
-    space = inter.space
-    no = space.n_orbits
-    out = [f"! {line}" for line in comment.splitlines()]
-    out.append(f" {no:3d} {no:3d}   {space.core_z:3d} {space.core_n:3d}")
-    for tz, shift in ((-1, 0), (1, no)):
-        for i, o in enumerate(space.orbits):
-            out.append(f"{i + 1 + shift:5d}   {o.n:3d} {o.l:3d} {o.j2:3d} {tz:3d}")
-    out.append(f" {2 * no:3d} {0:3d}")
-    for shift, spe in ((0, inter.spe_p), (no, inter.spe_n)):
-        out.extend(f"{i + 1 + shift:3d} {i + 1 + shift:3d} {spe[i]:.17g}" for i in range(no))
-    lines = []
-    for table, sa, sb in ((inter.pp, 0, 0), (inter.nn, no, no), (inter.pn, 0, no)):
-        for (a, b, c, d, J), v in sorted(table.items()):
-            lines.append(
-                f"{a + 1 + sa:3d} {b + 1 + sb:3d} {c + 1 + sa:3d} {d + 1 + sb:3d} {J:3d} {v:.17g}"
-            )
-    out.append(f" {len(lines):10d} {0:3d}")
-    out.extend(lines)
-    path.write_text("\n".join(out) + "\n")

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import os
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from fractions import Fraction
 from functools import cached_property
 from pathlib import Path
@@ -60,7 +60,6 @@ class ModelSpace:
     orbits: tuple[Orbit, ...]
     core_z: int
     core_n: int
-    interactions_dir: Path | None = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
         if self.n_morbits > MAX_MORBITS:
@@ -166,14 +165,10 @@ def _catalogue(interactions_dir: Path | None) -> ET.Element:
 
 def spin2(text: str) -> int:
     """Doubled angular momentum of a spin string such as ``7/2`` or ``0``."""
-    return _j2(text)
-
-
-def _j2(text: str) -> int:
     return int(2 * Fraction(text))
 
 
-def parse_valence_space(vs: ET.Element, interactions_dir: Path | None = None) -> ModelSpace:
+def parse_valence_space(vs: ET.Element) -> ModelSpace:
     """Build a ``ModelSpace`` from a ``<valencespace>`` element (``int.xml`` or a system XML)."""
     name = vs.get("name", "")
     core = vs.find("core")
@@ -190,7 +185,7 @@ def parse_valence_space(vs: ET.Element, interactions_dir: Path | None = None) ->
                 name=o.get("name", ""),
                 n=int(o.get("n", "0")),
                 l=int(o.get("l", "0")),
-                j2=_j2(o.get("j", "0")),
+                j2=spin2(o.get("j", "0")),
                 index=int(o.get("index", "0")),
             )
         )
@@ -199,7 +194,6 @@ def parse_valence_space(vs: ET.Element, interactions_dir: Path | None = None) ->
         orbits=tuple(orbits),
         core_z=int(core.get("Z", "0")),
         core_n=int(core.get("N", "0")),
-        interactions_dir=interactions_dir,
     )
 
 
@@ -208,7 +202,7 @@ def load_model_space(name: str, interactions_dir: Path | None = None) -> ModelSp
     root = _catalogue(interactions_dir)
     for vs in root.iter("valencespace"):
         if vs.get("name") == name:
-            return parse_valence_space(vs, interactions_dir)
+            return parse_valence_space(vs)
     msg = f"valence space {name!r} not found in int.xml"
     raise KeyError(msg)
 

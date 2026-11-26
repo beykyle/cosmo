@@ -29,9 +29,10 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 
-from cosmo_gpu.modelspace import HamiltonianSpec, ModelSpace
+from cosmo_gpu.modelspace import HamiltonianSpec, ModelSpace, Orbit
 
 ZERO_TOL = 1e-13
+SYMMETRY_TOL = 1e-6
 
 
 def clebsch_gordan(j1: int, m1: int, j2: int, m2: int, j: int, m: int) -> float:
@@ -90,17 +91,8 @@ class CoupledInteraction:
 
     def get(self, a: int, b: int, c: int, d: int, J: int, T: int) -> float:
         """Return ``V_JT(ab, cd)`` for any ordering of the orbits (``J`` not doubled)."""
-        phase = 1
-        orb = self.space.orbits
-        if a > b:
-            a, b = b, a
-            phase *= _exchange_phase(orb[a].j2, orb[b].j2, J, T)
-        if c > d:
-            c, d = d, c
-            phase *= _exchange_phase(orb[c].j2, orb[d].j2, J, T)
-        if (a, b) > (c, d):
-            a, b, c, d = c, d, a, b
-        return phase * self.tbme.get((a, b, c, d, J, T), 0.0)
+        key, phase = canonical(self.space.orbits, a, b, c, d, J, T)
+        return phase * self.tbme.get((*key, J, T), 0.0)
 
     def to_pn(self) -> PNCoupledInteraction:
         """Return the same interaction in proton-neutron form.
@@ -118,10 +110,8 @@ class CoupledInteraction:
                     for d in range(norb):
                         if (a, b) > (c, d):
                             continue
-                        jlo = max(abs(orb[a].j2 - orb[b].j2), abs(orb[c].j2 - orb[d].j2)) // 2
-                        jhi = min(orb[a].j2 + orb[b].j2, orb[c].j2 + orb[d].j2) // 2
                         norm = 0.5 * sqrt((1 + (a == b)) * (1 + (c == d)))
-                        for J in range(jlo, jhi + 1):
+                        for J in _j_range(orb, a, b, c, d):
                             v = self.get(a, b, c, d, J, 1) + self.get(a, b, c, d, J, 0)
                             if v != 0.0:
                                 pn[(a, b, c, d, J)] = norm * v
@@ -137,6 +127,42 @@ class CoupledInteraction:
 
 def _exchange_phase(ja2: int, jb2: int, J: int, T: int) -> int:
     return -1 if ((ja2 + jb2) // 2 - J - T) % 2 else 1
+
+
+def canonical(
+    orbits: tuple[Orbit, ...], a: int, b: int, c: int, d: int, J: int, T: int
+) -> tuple[tuple[int, int, int, int], int]:
+    """Return the canonical orbits ``a <= b``, ``c <= d``, ``(a, b) <= (c, d)`` and the phase.
+
+    ``V_JT(ab, cd) = phase * V_JT(canonical)``: each pair swap brings the exchange phase
+    ``(-1)^(ja + jb - J - T)``; swapping bra and ket brings none (real symmetric TBMEs).
+    """
+    phase = 1
+    if a > b:
+        a, b = b, a
+        phase *= _exchange_phase(orbits[a].j2, orbits[b].j2, J, T)
+    if c > d:
+        c, d = d, c
+        phase *= _exchange_phase(orbits[c].j2, orbits[d].j2, J, T)
+    if (a, b) > (c, d):
+        a, b, c, d = c, d, a, b
+    return (a, b, c, d), phase
+
+
+def _j_range(orbits: tuple[Orbit, ...], a: int, b: int, c: int, d: int) -> range:
+    """Values of ``J`` (not doubled) allowed by both pairs ``ab`` and ``cd``."""
+    ja, jb, jc, jd = (orbits[x].j2 for x in (a, b, c, d))
+    return range(max(abs(ja - jb), abs(jc - jd)) // 2, min(ja + jb, jc + jd) // 2 + 1)
+
+
+def store_once[K](table: dict[K, float], key: K, v: float, path: Path) -> None:
+    """Store ``table[key] = v``; skip a consistent duplicate and raise on an inconsistent one."""
+    if key in table:
+        if abs(table[key] - v) > SYMMETRY_TOL * max(1.0, abs(v)):
+            msg = f"{path.name}: inconsistent duplicate matrix element {key}"
+            raise ValueError(msg)
+        return
+    table[key] = v
 
 
 TBMEKey = tuple[int, int, int, int, int]
@@ -164,18 +190,9 @@ class PNCoupledInteraction:
 
     def get_like(self, proton: bool, a: int, b: int, c: int, d: int, J: int) -> float:
         """Return ``<ab; J|V|cd; J>`` for protons or neutrons, any orbit order."""
-        orb = self.space.orbits
-        phase = 1
-        if a > b:
-            a, b = b, a
-            phase *= _exchange_phase(orb[a].j2, orb[b].j2, J, 1)
-        if c > d:
-            c, d = d, c
-            phase *= _exchange_phase(orb[c].j2, orb[d].j2, J, 1)
-        if (a, b) > (c, d):
-            a, b, c, d = c, d, a, b
+        key, phase = canonical(self.space.orbits, a, b, c, d, J, 1)
         table = self.pp if proton else self.nn
-        return phase * table.get((a, b, c, d, J), 0.0)
+        return phase * table.get((*key, J), 0.0)
 
     def get_pn(self, a: int, b: int, c: int, d: int, J: int) -> float:
         """Return ``<a_p b_n; J|V|c_p d_n; J>``."""
@@ -213,7 +230,6 @@ def _read_oxbash(
         spe[space.orbit_position(i + 1)] = e * spe_scale
     tbme: dict[tuple[int, int, int, int, int, int], float] = {}
     scale = tbme_scale * mass_factor
-    orb = space.orbits
     for ln in lines[first_tbme:]:
         tok = ln.split()
         if len(tok) < 7:
@@ -221,22 +237,8 @@ def _read_oxbash(
             raise ValueError(msg)
         a, b, c, d = (space.orbit_position(int(x)) for x in tok[:4])
         J, T = int(tok[4]), int(tok[5])
-        v = num(tok[6]) * scale
-        if a > b:
-            a, b = b, a
-            v *= _exchange_phase(orb[a].j2, orb[b].j2, J, T)
-        if c > d:
-            c, d = d, c
-            v *= _exchange_phase(orb[c].j2, orb[d].j2, J, T)
-        if (a, b) > (c, d):
-            a, b, c, d = c, d, a, b
-        key = (a, b, c, d, J, T)
-        if key in tbme:
-            if abs(tbme[key] - v) > 1e-6 * max(1.0, abs(v)):
-                msg = f"{path.name}: inconsistent duplicate matrix element {key}"
-                raise ValueError(msg)
-            continue
-        tbme[key] = v
+        key, phase = canonical(space.orbits, a, b, c, d, J, T)
+        store_once(tbme, (*key, J, T), phase * num(tok[6]) * scale, path)
     return spe, tbme
 
 
@@ -322,10 +324,8 @@ def _pairs_to_m(space: ModelSpace, get: PairGetter, like: bool) -> NDArray[np.fl
         for b in range(norb):
             for c in range(norb):
                 for d in range(norb):
-                    jlo = max(abs(orb[a].j2 - orb[b].j2), abs(orb[c].j2 - orb[d].j2)) // 2
-                    jhi = min(orb[a].j2 + orb[b].j2, orb[c].j2 + orb[d].j2) // 2
                     block = None
-                    for J in range(jlo, jhi + 1):
+                    for J in _j_range(orb, a, b, c, d):
                         v = get(a, b, c, d, J)
                         if v == 0.0:
                             continue

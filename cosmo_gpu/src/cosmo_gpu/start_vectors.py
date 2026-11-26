@@ -53,7 +53,7 @@ def embed_positions(small: MBasis, large: MBasis) -> NDArray[np.int64]:
         if len(lps) != 1 or len(lns) != 1:
             msg = "a sub-block of the smaller basis spans several sub-blocks of the larger"
             raise ValueError(msg)
-        lb = int(large.block_of[lps[0], lns[0]])
+        lb = large.block_id(int(lps[0]), int(lns[0]))
         if lb < 0:
             msg = "a block of the smaller basis is missing from the larger"
             raise ValueError(msg)

@@ -43,3 +43,11 @@ def test_mbasis_dimensions(sd_space):
     assert dims[0] == 28503  # 24Mg USDB M=0, as in CoSMo
     assert sum(dims.values()) == comb(12, 4) ** 2
     assert dims[2] == dims[-2]
+
+
+def test_block_id_matches_dense_block_of(sd_space):
+    P, N = build_species_basis(sd_space, 3), build_species_basis(sd_space, 5)
+    b = build_mbasis(sd_space, P, N, 1)
+    for ps in range(P.n_sub):
+        for ns in range(N.n_sub):
+            assert b.block_id(ps, ns) == b.block_of[ps, ns]

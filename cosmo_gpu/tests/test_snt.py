@@ -6,10 +6,36 @@ import numpy as np
 import pytest
 
 from cosmo_gpu.cli import compute_levels
-from cosmo_gpu.interaction import _exchange_phase, to_mscheme
-from cosmo_gpu.snt import read_snt, write_snt
+from cosmo_gpu.interaction import PNCoupledInteraction, _exchange_phase, to_mscheme
+from cosmo_gpu.snt import read_snt
 
 from .systems import build_system
+
+
+def write_snt(path: Path, inter: PNCoupledInteraction, comment: str = "") -> None:
+    """Write ``inter`` as a ``.snt`` file with no mass dependence (method 0).
+
+    Values are written with 17 significant digits, so reading the file back is exact.
+    """
+    space = inter.space
+    no = space.n_orbits
+    out = [f"! {line}" for line in comment.splitlines()]
+    out.append(f" {no:3d} {no:3d}   {space.core_z:3d} {space.core_n:3d}")
+    for tz, shift in ((-1, 0), (1, no)):
+        for i, o in enumerate(space.orbits):
+            out.append(f"{i + 1 + shift:5d}   {o.n:3d} {o.l:3d} {o.j2:3d} {tz:3d}")
+    out.append(f" {2 * no:3d} {0:3d}")
+    for shift, spe in ((0, inter.spe_p), (no, inter.spe_n)):
+        out.extend(f"{i + 1 + shift:3d} {i + 1 + shift:3d} {spe[i]:.17g}" for i in range(no))
+    lines = []
+    for table, sa, sb in ((inter.pp, 0, 0), (inter.nn, no, no), (inter.pn, 0, no)):
+        for (a, b, c, d, J), v in sorted(table.items()):
+            lines.append(
+                f"{a + 1 + sa:3d} {b + 1 + sb:3d} {c + 1 + sa:3d} {d + 1 + sb:3d} {J:3d} {v:.17g}"
+            )
+    out.append(f" {len(lines):10d} {0:3d}")
+    out.extend(lines)
+    path.write_text("\n".join(out) + "\n")
 
 
 def _assert_same_mscheme(a, b):

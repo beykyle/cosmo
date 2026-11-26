@@ -44,21 +44,6 @@ class Truncation:
     min_quanta_p: int = 0
     min_quanta_n: int = 0
 
-    def keeps(self, part_p: NDArray[np.int16], part_n: NDArray[np.int16]) -> bool:
-        """Return True if the block (proton partition, neutron partition) is in the space."""
-        if self.hw is not None:
-            q = orbit_quanta(self.space)
-            excess = int(part_p @ q) + int(part_n @ q) - self.min_quanta_p - self.min_quanta_n
-            if not self.hw[0] <= excess <= self.hw[1]:
-                return False
-        for rule in self.occupation:
-            occ = int(part_p[list(rule.proton_orbits)].sum()) + int(
-                part_n[list(rule.neutron_orbits)].sum()
-            )
-            if not rule.nmin <= occ <= rule.nmax:
-                return False
-        return True
-
     def species_quanta_cap(self, proton: bool) -> int | None:
         """Largest quanta one species can carry in any kept block, or None if unbounded."""
         if self.hw is None:
