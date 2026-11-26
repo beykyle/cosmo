@@ -357,8 +357,10 @@ def ladder_up(state: State, cache: MatrixCache | None = None) -> State:
 
 
 def _raise(state: State, steps: int, cache: MatrixCache | None = None) -> State:
+    if cache is not None:
+        return cache.raised(state, steps)
     for _ in range(steps):
-        state = ladder_up(state, cache)
+        state = ladder_up(state)
     return state
 
 
@@ -399,6 +401,29 @@ class MatrixCache:
     def __init__(self) -> None:
         self._ops: dict[tuple[int, ...], tuple[MBasis, MBasis, Operator]] = {}
         self._jp: dict[BasisKey, tuple[MBasis, OnTheFlyOperator, MBasis]] = {}
+        # raised states and T|i>, by the id of the vector they came from (kept alive here)
+        self._up: dict[tuple[int, int], tuple[State, State]] = {}
+        self._applied: dict[tuple[int, int, BasisKey], tuple[State, NDArray[np.float64]]] = {}
+
+    def raised(self, state: State, steps: int) -> State:
+        """``state`` raised by ``steps`` J+ ladders, computed once."""
+        if steps == 0:
+            return state
+        key = (id(state.vector), steps)
+        hit = self._up.get(key)
+        if hit is None:
+            hit = (state, ladder_up(self.raised(state, steps - 1), self))
+            self._up[key] = hit
+        return hit[1]
+
+    def applied(self, q2: int, dst: MBasis, state: State, op: Operator) -> NDArray[np.float64]:
+        """``T_q |state>`` into ``dst``, computed once per (state, q2, dst)."""
+        key = (id(state.vector), q2, _basis_key(dst))
+        hit = self._applied.get(key)
+        if hit is None:
+            hit = (state, np.asarray(op @ state.vector))
+            self._applied[key] = hit
+        return hit[1]
 
     def operator(
         self,
@@ -441,10 +466,10 @@ def reduced_matrix_element(
     di, df, q2, w = _choose_components(k2, i, f)
     ii, ff = _raise(i, di, cache), _raise(f, df, cache)
     if cache is None:
-        mat = component(q2, ff.basis, ii.basis)
+        me = float(ff.vector @ (component(q2, ff.basis, ii.basis) @ ii.vector))
     else:
         mat = cache.operator(q2, ff.basis, ii.basis, component)
-    me = float(ff.vector @ (mat @ ii.vector))
+        me = float(ff.vector @ cache.applied(q2, ff.basis, ii, mat))
     phase = -1.0 if ((f.j2 - ff.basis.m2) // 2) % 2 else 1.0
     return me / (phase * w)
 
