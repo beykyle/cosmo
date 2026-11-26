@@ -270,5 +270,14 @@ def checkpointing(
             errors.append(str(e))
             if comm.rank == 0:
                 print(f"# checkpoint generation {gen} not usable, trying older: {e}", flush=True)
+    if all("metadata check" in e for e in errors):  # another layout or code version: not ours
+        if comm.rank == 0:
+            print(
+                "# the checkpoints in this directory were written with another block layout "
+                "or code version and cannot be resumed: removing them and starting cold",
+                flush=True,
+            )
+        _prune(run.checkpoint, comm.rank, fp, set())
+        return saver, None
     msg = "no checkpoint generation could be loaded: " + "; ".join(errors)
     raise RuntimeError(msg)
