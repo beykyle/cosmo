@@ -81,6 +81,7 @@ def test_levels_match_kshell(rec):
         solver=SolverOptions(tol=1e-10),
         hw=hw,
         snt=SNT / rec["snt"],
+        beta_cm=rec.get("beta_cm", 0.0),  # both codes report <H> = E - beta_cm <O>
     )
     assert lev.basis.dim == rec["dimension"]
     np.testing.assert_allclose(lev.energies, rec["energies"], atol=KSHELL_TOL, rtol=0)

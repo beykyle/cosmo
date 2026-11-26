@@ -45,6 +45,7 @@ class Case:
     slow: bool = False
     transit: bool = False
     max_lanc_vec: int = 200  # KSHELL keeps these in memory: 8 D bytes each
+    beta_cm: float = 0.0  # Lawson term, MeV (KSHELL reports <H> = E - beta_cm <H_cm>)
 
 
 CASES = [
@@ -61,6 +62,7 @@ CASES = [
     Case("33Al_1hw-", "33Al", "fsu9_A33.snt", 13, 20, -1, (1, 1)),
     Case("20Ne_1hw-", "20Ne", "fsu9_A20.snt", 10, 10, -1, (1, 1)),
     Case("22Na_1hw-", "22Na", "fsu9_A22.snt", 11, 11, -1, (1, 1), slow=True),
+    Case("20Ne_1hw-_cm10", "20Ne", "fsu9_A20.snt", 10, 10, -1, (1, 1), beta_cm=10.0),
     # stage-5 checks at scale (several GPUs); a full CPU node each: tools/kshell/kshell_case.sb
     Case("24Mg_1-3hw-", "24Mg", "fsu9_A24.snt", 12, 12, -1, (1, 3), slow=True, max_lanc_vec=80),
     # stage-5 pf ladder below the 56Ni gate (full pf, KB3G): D = 1.1e8 and 3.5e8
@@ -99,13 +101,13 @@ def write_partition(kshell_bin: Path, snt: Path, case: Case, out: Path) -> None:
 def write_input(
     case: Case, path: Path, ptn: Path, wav: Path, settings: dict[str, object] | None = None
 ) -> None:
-    """KSHELL namelist: thick-restart Lanczos, tight tolerance, no Lawson term of its own.
+    """KSHELL namelist: thick-restart Lanczos, tight tolerance, the case's Lawson term.
 
     ``settings`` overrides namelist entries (e.g. ``n_block``, ``max_lanc_vec``).
     """
     mtot = (case.z_val + case.n_val) % 2
     entries: dict[str, object] = {
-        "beta_cm": 0.0,
+        "beta_cm": case.beta_cm,
         "fn_int": f'"{SNT / case.snt}"',
         "fn_ptn": f'"{ptn.name}"',
         "fn_save_wave": f'"{wav.name}"',
