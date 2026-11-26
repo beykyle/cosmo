@@ -14,6 +14,7 @@ single-GPU path on its vector shards (``DistributedBackend``).
 from __future__ import annotations
 
 import faulthandler
+import hashlib
 import os
 import signal
 import time
@@ -34,6 +35,8 @@ from cosmo_gpu.distributed import (
     Layout,
     RunOptions,
     cost_layout,
+    dealt_order,
+    permute_tables,
     restrict_tables,
     slurm_world,
 )
@@ -259,6 +262,7 @@ def _write_vectors(
     energies: NDArray[np.float64],
     spins: NDArray[np.float64],
     converged: bool,
+    order: NDArray[np.int64],
 ) -> None:
     """Write each rank's eigenvector shard and (rank 0) the layout and levels to reassemble them.
 
@@ -279,6 +283,7 @@ def _write_vectors(
                     fh,
                     bounds=layout.bounds,
                     block_offset=layout.block_offset,
+                    block_order=order,  # distributed.read_vectors restores the built order
                     energies=energies,
                     spins=spins,
                     converged=converged,
@@ -353,13 +358,16 @@ def solve_distributed(
     t: dict[str, float] = {}
     t0 = time.perf_counter()
     fp, gens = _resume_point(basis, inter, nev, opts, run, comm)
+    th = hamiltonian_tables(basis, inter)
+    order, bounds = dealt_order(th, comm.size)  # every ring step balanced (see dealt_order)
+    th = permute_tables(th, order)
+    basis = th.dst  # the blocks renumbered rank by rank: vectors live in this order
+    layout = Layout(bounds, basis.block_offset)
     window = (  # a resumed run starts from its saved basis instead
         window_start(basis, inter, opts.start_hw, opts.block, True, opts.start_rejections)
         if opts.warm_start and not gens
         else None
     )
-    th = hamiltonian_tables(basis, inter)
-    layout = cost_layout(th, comm.size)
     H, hop = distributed_cuda_operator(th, comm, layout, layout)
     del th
     h_table_bytes = hop.device_bytes
@@ -377,6 +385,7 @@ def solve_distributed(
         "ncv": ncv,
         "fingerprint": fp,
         "bounds": [int(x) for x in layout.bounds],  # the shard layout of the saved vectors
+        "order": hashlib.sha1(order.tobytes()).hexdigest()[:12],  # and their block order
     }
     saver, state = checkpointing(run, comm, fp, meta, gens, layout.width(comm.rank))
     del hop
@@ -408,7 +417,14 @@ def solve_distributed(
     t["spins"] = time.perf_counter() - t0
     if run.vectors is not None:
         _write_vectors(
-            run.vectors, res.eigenvectors, layout, comm, res.eigenvalues, spins, res.converged
+            run.vectors,
+            res.eigenvectors,
+            layout,
+            comm,
+            res.eigenvalues,
+            spins,
+            res.converged,
+            order,
         )
     pool = cp.get_default_memory_pool()
     info = {

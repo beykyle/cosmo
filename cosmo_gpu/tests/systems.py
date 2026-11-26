@@ -17,7 +17,7 @@ import scipy.sparse as sp
 
 from cosmo_gpu.basis import MBasis, build_basis
 from cosmo_gpu.cli import load_interaction
-from cosmo_gpu.distributed import DistributedOperator, cost_layout, restrict_tables
+from cosmo_gpu.distributed import DistributedOperator, Layout, cost_layout, restrict_tables
 from cosmo_gpu.interaction import (
     CoupledInteraction,
     MSchemeInteraction,
@@ -176,10 +176,16 @@ def run_ranks(n: int, fn: Callable[[ThreadComm], Any]) -> list[Any]:
 
 
 def dist_h(
-    tables: OperatorTables, comm: ThreadComm, group_lock: threading.Lock
+    tables: OperatorTables,
+    comm: ThreadComm,
+    group_lock: threading.Lock,
+    layout: Layout | None = None,
 ) -> DistributedOperator:
-    """This thread rank's share of the H tables as a distributed operator (CPU kernel)."""
-    layout = cost_layout(tables, comm.size)
+    """This thread rank's share of the H tables as a distributed operator (CPU kernel).
+
+    ``layout`` defaults to contiguous ranges of equal cost (``cost_layout``).
+    """
+    layout = layout or cost_layout(tables, comm.size)
     d0, d1 = layout.blocks(comm.rank)
     op = LockedOperator(OnTheFlyOperator(restrict_tables(tables, d0, d1)), group_lock)
     return DistributedOperator(op, comm, layout, layout)

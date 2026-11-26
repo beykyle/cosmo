@@ -159,6 +159,71 @@ def cost_layout(t: OperatorTables, n_ranks: int) -> Layout:
     return Layout(partition_blocks(block_costs(t), n_ranks), t.dst.block_offset)
 
 
+def dealt_order(t: OperatorTables, n_ranks: int) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
+    """Deal blocks to ranks by cost; return the block order (rank by rank) and the bounds.
+
+    Contiguous ranges of equal cost leave each ring step unbalanced: a rank's own chunk is
+    40-77% of its work, and the edge ranks are much more local than the middle ones, so every
+    step waits for the slowest rank (8 ranks: the matvec 23-30% over its kernels). Dealing
+    the blocks heaviest first to the least loaded rank (LPT) mixes every rank's blocks, so
+    each rank's cost on every source chunk is about equal too. Renumbering the blocks rank by
+    rank (``MBasis.permuted``, ``permute_tables``) keeps every rank's share contiguous; within
+    a rank the original order is kept.
+    """
+    cost = block_costs(t)
+    load = np.zeros(n_ranks)
+    owner = np.empty(len(cost), np.int64)
+    for b in np.argsort(-cost, kind="stable"):
+        r = int(np.argmin(load))
+        owner[b] = r
+        load[r] += cost[b]
+    order = np.argsort(owner, kind="stable")
+    bounds = np.concatenate([[0], np.cumsum(np.bincount(owner, minlength=n_ranks))])
+    return order.astype(np.int64), bounds.astype(np.int64)
+
+
+def permute_tables(t: OperatorTables, order: NDArray[np.int64]) -> OperatorTables:
+    """Tables of a square operator on ``t.dst.permuted(order)``: tasks follow their blocks."""
+    if t.dst is not t.src:
+        msg = "permute_tables needs an operator from a basis to itself"
+        raise ValueError(msg)
+    basis = t.dst.permuted(order)
+    counts = np.diff(t.task_ptr)[order]
+    ptr = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
+    take = np.repeat(t.task_ptr[order] - ptr[:-1], counts) + np.arange(int(ptr[-1]))
+    new_id = np.empty_like(order)
+    new_id[order] = np.arange(len(order))
+    return replace(
+        t,
+        dst=basis,
+        src=basis,
+        task_ptr=ptr,
+        task_src_block=new_id[t.task_src_block[take]].astype(np.int32),
+        task_pjump=t.task_pjump[take],
+        task_njump=t.task_njump[take],
+        task_coupling=t.task_coupling[take],
+        task_kind=t.task_kind[take],
+    )
+
+
+def read_vectors(directory: Path, block_offset: NDArray[np.int64]) -> NDArray[np.float64]:
+    """Eigenvectors written by a multi-GPU run (``--vectors``), in the unpermuted basis order.
+
+    ``block_offset`` is that of the basis as built (``build_basis``); the run stored its
+    block order and the layout of its shards in ``layout.npz``.
+    """
+    lay = np.load(directory / "layout.npz")
+    bounds, offset = lay["bounds"], lay["block_offset"]
+    order = lay["block_order"] if "block_order" in lay else np.arange(len(offset) - 1)
+    shards = [np.load(directory / f"vectors_rank{r}.npy") for r in range(len(bounds) - 1)]
+    permuted = np.concatenate(shards, axis=1)
+    sizes = np.diff(block_offset)[order]
+    idx = np.repeat(block_offset[order] - offset[:-1], sizes) + np.arange(int(offset[-1]))
+    out = np.empty_like(permuted)
+    out[:, idx] = permuted
+    return out
+
+
 class DistributedOperator:
     """``Y_r = (O X)_r`` on shards, by a ring pass of source chunks.
 

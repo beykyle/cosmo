@@ -196,3 +196,46 @@ def test_ring_receive_waits_for_last_reader(n: int, k: int):
     for _ in range(2):  # a second call reuses the buffers of the first
         op.matvec(np.ones((2, 7)))
     assert comm.violations == []
+
+
+def test_dealt_block_order_gives_the_same_operator_and_levels(al33, tmp_path):
+    """Blocks dealt by cost and renumbered rank by rank: same H (up to the permutation), same
+    levels on 3 ranks, and eigenvector shards read back in the original order."""
+    from cosmo_gpu.distributed import Layout, dealt_order, permute_tables, read_vectors
+
+    s, t = al33
+    order, bounds = dealt_order(t, 3)
+    tp = permute_tables(t, order)
+    assert sorted(order.tolist()) == list(range(s.basis.n_blocks))
+    sizes = np.diff(s.basis.block_offset)[order]
+    idx = np.repeat(s.basis.block_offset[order] - tp.dst.block_offset[:-1], sizes) + np.arange(
+        s.basis.dim
+    )  # new position -> old position
+    x = np.random.default_rng(4).standard_normal((2, s.basis.dim))
+    y = OnTheFlyOperator(t).matvec(x)
+    yp = OnTheFlyOperator(tp).matvec(x[:, idx])
+    np.testing.assert_allclose(yp, y[:, idx], rtol=1e-13, atol=1e-12)
+
+    layout = Layout(bounds, tp.dst.block_offset)
+    lock = threading.Lock()
+
+    def solve(comm: ThreadComm):
+        op = dist_h(tp, comm, lock, layout)
+        backend = DistributedBackend(NumpyBackend(), comm, layout)
+        return block_lanczos(op, s.basis.dim, nev=6, backend=backend, block=4, tol=1e-9)
+
+    res = run_ranks(3, solve)
+    single = block_lanczos(
+        OnTheFlyOperator(t).matvec, s.basis.dim, nev=6, backend=NumpyBackend(), tol=1e-9
+    )
+    np.testing.assert_allclose(res[0].eigenvalues, single.eigenvalues, atol=1e-9)
+
+    for r, rr in enumerate(res):  # write the shards as a run would, then read them back
+        np.save(tmp_path / f"vectors_rank{r}.npy", np.asarray(rr.eigenvectors))
+    np.savez(
+        tmp_path / "layout.npz", bounds=bounds, block_offset=tp.dst.block_offset, block_order=order
+    )
+    vecs = read_vectors(tmp_path, s.basis.block_offset)
+    hv = OnTheFlyOperator(t).matvec(vecs)
+    resid = np.linalg.norm(hv - res[0].eigenvalues[:, None] * vecs, axis=1)
+    assert float(resid.max()) < 1e-6

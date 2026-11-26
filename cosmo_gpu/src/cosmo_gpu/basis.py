@@ -13,7 +13,7 @@ whose parity product equals the target parity. Its amplitudes form a dense row-m
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache, cached_property
 from itertools import accumulate, combinations
 
@@ -186,7 +186,7 @@ class MBasis:
     neutrons: SpeciesBasis
     m2: int
     parity: int
-    block_psub: NDArray[np.int32]  # blocks are sorted by (psub, nsub)
+    block_psub: NDArray[np.int32]  # built sorted by (psub, nsub); a multi-GPU run permutes them
     block_nsub: NDArray[np.int32]
     block_offset: NDArray[np.int64]
     truncation: Truncation | None = None
@@ -202,15 +202,28 @@ class MBasis:
         return int(self.block_psub.shape[0])
 
     @cached_property
-    def _block_keys(self) -> NDArray[np.int64]:
-        """Sorted keys ``psub * n_sub_n + nsub`` of the blocks."""
-        return self.block_psub.astype(np.int64) * self.neutrons.n_sub + self.block_nsub
+    def _block_keys(self) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
+        """Keys ``psub * n_sub_n + nsub`` of the blocks, sorted, and the block of each."""
+        keys = self.block_psub.astype(np.int64) * self.neutrons.n_sub + self.block_nsub
+        order = np.argsort(keys, kind="stable")
+        return keys[order], order
 
     def block_id(self, psub: int, nsub: int) -> int:
         """Return the block of (proton sub-block, neutron sub-block), or -1 if absent."""
+        keys, order = self._block_keys
         key = int(psub) * self.neutrons.n_sub + int(nsub)
-        i = int(np.searchsorted(self._block_keys, key))
-        return i if i < self.n_blocks and self._block_keys[i] == key else -1
+        i = int(np.searchsorted(keys, key))
+        return int(order[i]) if i < self.n_blocks and keys[i] == key else -1
+
+    def permuted(self, order: NDArray[np.int64]) -> MBasis:
+        """Return this basis with its blocks in ``order`` (new block ``i`` is old ``order[i]``)."""
+        sizes = np.diff(self.block_offset)[order]
+        return replace(
+            self,
+            block_psub=self.block_psub[order],
+            block_nsub=self.block_nsub[order],
+            block_offset=np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64),
+        )
 
     @cached_property
     def block_of(self) -> NDArray[np.int32]:
