@@ -77,18 +77,19 @@ Inside an `srun` step with several tasks, `--matvec gpu` distributes the solve o
 task. `tools/gpu/levels.sb` wraps this with checkpoints; resubmitting the same command resumes:
 
 ```bash
-sbatch --nodes=1 --ntasks-per-node=4 --gpus-per-node=h200:4 tools/gpu/levels.sb CKPT_DIR \
-  56Ni fp gx1a -n 10 --host-basis auto --start-rejection 0f5,1p3,1p1:pn:0:5 --max-restarts 20000
+sbatch --nodes=1 --ntasks-per-node=8 --gpus-per-node=h200:8 tools/gpu/levels.sb CKPT_DIR \
+  56Ni fp gx1a -n 10 --start-rejection 0f5,1p3,1p1:pn:0:5 --max-restarts 20000
 ```
 
 Solver options (all paths): `--ncv` (Lanczos basis size), `--n-keep` (Ritz vectors kept at a
 restart), `--block`, `--tol`, `--criterion residual|eigenvalue` (`eigenvalue` is KSHELL's
 stopping rule, for like-for-like comparisons), `--start-hw MIN:MAX` and `--start-rejection ...`
 (start from the lowest states of a smaller truncation), `--max-restarts`, `--vectors DIR`.
-Multi-GPU only: `--checkpoint DIR`, `--resume`, `--checkpoint-every SECONDS` (default 3600), `--host-basis N|auto` (Lanczos basis rows in
-host RAM, sized from free device memory with `auto`), `--ring-buffers 2|3`. The solver warns
-when the basis is too small for the number of states (fewer than two new blocks per restart
-cycle), which can stall convergence. Multi-GPU tests: `tools/gpu/dist_tests.sb`.
+Multi-GPU only: `--checkpoint DIR`, `--resume`, `--checkpoint-every SECONDS` (default 3600).
+The Lanczos basis and working blocks must fit on the GPUs: a run that does not fit stops before
+the solve and says how many GPUs it needs (56Ni, D = 1.09 x 10^9, 10 states: one 8x H200 node).
+The solver warns when the basis is too small for the number of states (fewer than two new blocks
+per restart cycle), which can stall convergence. Multi-GPU tests: `tools/gpu/dist_tests.sb`.
 
 For scale: 56Ni in the full pf shell (GXPF1A, D = 1.09 x 10^9, 10 states) takes 11 minutes on
 one 8x H200 node. A checkpoint at that size is about 25 GB per rank and takes 6 to 8 minutes to

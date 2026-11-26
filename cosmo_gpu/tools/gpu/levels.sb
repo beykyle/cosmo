@@ -1,10 +1,10 @@
 #!/bin/bash
 # Multi-GPU levels run (one task per GPU) with checkpoints; resubmit the same command to
 # continue after a time limit (it resumes from CKPT_DIR when a state is there). From cosmo_gpu/:
-#   sbatch --nodes=1 --ntasks-per-node=4 --gpus-per-node=h200:4 tools/gpu/levels.sb CKPT_DIR \
-#     56Ni fp gxpf1a -n 10 --host-basis auto --start-rejection 0f5,1p3,1p1:pn:0:4 --max-restarts 20000
-# Useful options: --ncv, --n-keep, --criterion {residual,eigenvalue}, --host-basis N|auto,
-# --ring-buffers {2,3}, --start-hw MIN:MAX, --start-rejection ..., --vectors DIR.
+#   sbatch --nodes=1 --ntasks-per-node=8 --gpus-per-node=h200:8 tools/gpu/levels.sb CKPT_DIR \
+#     56Ni fp gxpf1a -n 10 --start-rejection 0f5,1p3,1p1:pn:0:4 --max-restarts 20000
+# Useful options: --ncv, --n-keep, --criterion {residual,eigenvalue}, --start-hw MIN:MAX,
+# --start-rejection ..., --vectors DIR, --checkpoint-every SECONDS.
 #SBATCH --job-name=levels-mgpu
 #SBATCH --partition=general-short
 #SBATCH --nodes=1

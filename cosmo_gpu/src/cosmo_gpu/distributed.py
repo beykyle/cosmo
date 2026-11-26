@@ -114,17 +114,14 @@ def restrict_tables(t: OperatorTables, d0: int, d1: int) -> OperatorTables:
 class RunOptions:
     """How a multi-GPU solve runs (``SolverOptions`` says what it solves).
 
-    ``host_basis``: Lanczos basis rows kept in host memory, an int or "auto" (sized from free
-    device memory after the tables are uploaded); None reads ``$COSMO_GPU_HOST_BASIS`` (0).
-    ``ring_buffers``: receive buffers of the exchange (2 or 3); None reads
-    ``$COSMO_GPU_RING_BUFFERS`` (3). ``vectors``: directory for the eigenvector shards.
+    ``checkpoint``: directory of the solver checkpoints, saved at the first restart after every
+    ``checkpoint_every`` seconds; ``resume``: continue from the newest one. ``vectors``:
+    directory for the eigenvector shards.
     """
 
     checkpoint: Path | None = None
     resume: bool = False
     checkpoint_every: float = 3600.0
-    host_basis: int | str | None = None
-    ring_buffers: int | None = None
     vectors: Path | None = None
 
 

@@ -23,6 +23,8 @@ DeviceArray = Any
 #: product runs over row groups whose span stays below 2^31, with the group's base address
 #: computed here in 64 bits, and over column chunks of 2^26.
 COL_CHUNK = 1 << 26
+# a strided fallback would allocate block-sized temporaries (out of memory at D = 10^9)
+_LAYOUT = "blocks must be float64 with unit column stride (rows may be strided)"
 MAX_SPAN = (1 << 31) - 1
 
 
@@ -139,7 +141,9 @@ class CupyBackend:
         if a.shape[0] == 0 or b.shape[0] == 0 or a.shape[1] == 0:
             return np.zeros((a.shape[0], b.shape[0]))
         out = _inner(a, b)
-        return np.asarray(cp.asnumpy(out if out is not None else a @ b.T), dtype=np.float64)
+        if out is None:
+            raise ValueError(_LAYOUT)
+        return np.asarray(cp.asnumpy(out), dtype=np.float64)
 
     def combine(self, coeffs: NDArray[np.float64], a: DeviceArray) -> DeviceArray:
         """Return the new block ``coeffs @ a``."""
@@ -153,7 +157,7 @@ class CupyBackend:
             return
         c = cp.asarray(np.ascontiguousarray(coeffs, dtype=np.float64))
         if not _gemm(w, c, a, -1.0, 1.0):
-            w -= c @ a
+            raise ValueError(_LAYOUT)
 
     def combine_into(self, out: DeviceArray, coeffs: NDArray[np.float64], a: DeviceArray) -> None:
         """``out[...] = coeffs @ a`` (one GEMM into ``out``)."""
@@ -162,7 +166,7 @@ class CupyBackend:
             return
         c = cp.asarray(np.ascontiguousarray(coeffs, dtype=np.float64))
         if not _gemm(out, c, a, 1.0, 0.0):
-            out[...] = c @ a
+            raise ValueError(_LAYOUT)
 
     def to_host(self, a: DeviceArray) -> NDArray[np.float64]:
         """Copy to a host NumPy array."""

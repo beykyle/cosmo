@@ -17,7 +17,6 @@ import faulthandler
 import os
 import signal
 import time
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -39,7 +38,6 @@ from cosmo_gpu.distributed import (
     slurm_world,
 )
 from cosmo_gpu.interaction import MSchemeInteraction
-from cosmo_gpu.krylov_basis import SplitBasis
 from cosmo_gpu.lanczos import (
     SolverOptions,
     block_lanczos,
@@ -52,13 +50,6 @@ from cosmo_gpu.progress import ProgressLog
 from cosmo_gpu.reference_csr import j_from_jsq
 from cosmo_gpu.start_vectors import embed_rows, window_start
 
-HANG_SECONDS = 900  # no solver progress for this long: dump every thread's stack
-
-
-def world() -> tuple[int, int]:
-    """``(rank, size)`` of this process within an ``srun`` step (see ``slurm_world``)."""
-    return slurm_world()
-
 
 class NcclComm:
     """Ring shift and all-reduce over NCCL; the shift runs on its own stream."""
@@ -70,7 +61,6 @@ class NcclComm:
         # matvec kernel to leave the SMs, serializing the exchange (seen over InfiniBand)
         # (CUDA clamps an out-of-range priority to the highest one the device supports)
         self.stream = cp.cuda.Stream(non_blocking=True, priority=-1000)
-        self.shift_seconds = 0.0
 
     def allreduce(self, a: NDArray[np.float64]) -> NDArray[np.float64]:
         """Sum of a small host array over ranks (through the device)."""
@@ -118,7 +108,7 @@ class NcclComm:
 
 def init_nccl(id_dir: Path | None = None) -> NcclComm:
     """Select this rank's GPU and create the communicator (NCCL id shared through a file)."""
-    rank, size = world()
+    rank, size = slurm_world()
     n_dev = cp.cuda.runtime.getDeviceCount()
     local = int(os.environ.get("SLURM_LOCALID", "0"))
     per_node = int(os.environ.get("SLURM_NTASKS_PER_NODE", "1").split("(")[0])
@@ -181,25 +171,17 @@ def distributed_cuda_operator(
     comm: NcclComm,
     src: Layout,
     dst: Layout,
-    n_buffers: int | None = None,
 ) -> tuple[DistributedOperator, CudaOperator]:
-    """Upload this rank's share of ``tables_full`` and wrap it in the ring operator.
-
-    ``n_buffers`` receive buffers of ``nvec`` vector shards each (default
-    ``$COSMO_GPU_RING_BUFFERS`` or 3): 3 lets a rank run a step ahead of a slow neighbour
-    (about 7% faster on 4 H200), 2 saves one block of device memory for the Lanczos basis.
-    """
+    """Upload this rank's share of ``tables_full`` and wrap it in the ring operator."""
     d0, d1 = dst.blocks(comm.rank)
     op = CudaOperator(
         restrict_tables(tables_full, d0, d1), dst_blocks=(d0, d1), src_bounds=src.bounds
     )
-    if n_buffers is None:
-        n_buffers = int(os.environ.get("COSMO_GPU_RING_BUFFERS", "3"))
-    return DistributedOperator(op, comm, src, dst, xp=cp, n_buffers=n_buffers), op
+    return DistributedOperator(op, comm, src, dst, xp=cp, n_buffers=RING_BUFFERS), op
 
 
 def _spins(
-    basis: MBasis, vecs: DeviceArray, comm: NcclComm, layout: Layout, block: int, n_buffers: int = 3
+    basis: MBasis, vecs: DeviceArray, comm: NcclComm, layout: Layout, block: int
 ) -> tuple[NDArray[np.float64], int]:
     """J of sharded eigenvectors from ``<J^2> = |J+ psi|^2 + M(M+1)``; also J+ table bytes.
 
@@ -207,7 +189,7 @@ def _spins(
     device memory beyond the solve.
     """
     tj, _ = jplus_tables(basis)
-    J, jop = distributed_cuda_operator(tj, comm, layout, cost_layout(tj, comm.size), n_buffers)
+    J, jop = distributed_cuda_operator(tj, comm, layout, cost_layout(tj, comm.size))
     del tj
     sq = np.zeros((2, vecs.shape[0]))
     for a in range(0, vecs.shape[0], block):
@@ -220,62 +202,38 @@ def _spins(
     return j_from_jsq(sums[0] / sums[1] + M * (M + 1)), jop.device_bytes
 
 
-def _host_rows(
-    spec: int | str | None,
-    ncv: int,
-    kept: int,
-    block: int,
-    layout: Layout,
-    n_buffers: int,
-    comm: NcclComm,
-) -> int:
-    """Lanczos basis rows to keep in host memory (the same on every rank).
+RING_BUFFERS = 3  # a rank can run one ring step ahead of a slower neighbour (~7% on 4 H200)
+WORK_BLOCKS = 6  # matvec output, scratch, the warm-start block, orthonormalization temporaries
 
-    "auto" counts the device memory left after the tables: the basis rows that fit next to
-    the working blocks (the matvec output, scratch, the device copy of a host block, the
-    host-row correction, two blocks of orthonormalization temporaries, the ring buffers) and
-    a margin of 4 GB plus 4% stay on the device, the rest go to the host. Host
-    rows are capped at the Ritz vectors kept at a planned restart, so after a restart the
-    block being multiplied normally sits on the device (``SplitBasis.get`` copies it over
-    when it does not, as in the first cycle).
+
+def _check_memory(ncv: int, block: int, layout: Layout, comm: NcclComm) -> None:
+    """Raise on every rank if the Lanczos basis and working blocks do not fit on the GPUs.
+
+    Counts, after the tables are uploaded, the basis shard (``ncv`` rows), the working blocks
+    and the ring's receive buffers, plus a margin of 4 GB and 4% of the device; there is no
+    host-memory fallback. The message gives the GPU count that would fit.
     """
-    if spec is None:
-        spec = os.environ.get("COSMO_GPU_HOST_BASIS", "0")
-    if spec != "auto":
-        n = int(spec)
-    else:
-        pool = cp.get_default_memory_pool()
-        free, total = cp.cuda.runtime.memGetInfo()
-        avail = free + pool.total_bytes() - pool.used_bytes()
-        row = 8 * layout.width(comm.rank)
-        max_row = 8 * max(layout.width(r) for r in range(layout.size))
-        work = 6 * block * row + n_buffers * block * max_row
-        spare = avail - work - 4e9 - 0.04 * total
-        fit = ncv if row == 0 else int(spare // row)  # a rank without blocks holds no rows
-        need = np.zeros(comm.size)
-        need[comm.rank] = max(0, ncv - fit)
-        n = int(comm.allreduce(need).max())
-    if n > kept:
+    pool = cp.get_default_memory_pool()
+    free, total = cp.cuda.runtime.memGetInfo()
+    avail = free + pool.total_bytes() - pool.used_bytes()
+    row = 8.0 * layout.width(comm.rank)
+    max_row = 8.0 * max(layout.width(r) for r in range(layout.size))
+    vectors = (ncv + WORK_BLOCKS * block) * row + RING_BUFFERS * block * max_row
+    room = avail - 4e9 - 0.04 * total
+    table = np.zeros((comm.size, 2))
+    table[comm.rank] = (vectors, room)
+    table = comm.allreduce(table)
+    short = table[:, 0] > table[:, 1]
+    if np.any(short):
+        worst = int(np.argmax(table[:, 0] / np.maximum(table[:, 1], 1.0)))
+        need = int(np.ceil(comm.size * table[worst, 0] / max(table[worst, 1], 1.0)))
         msg = (
-            f"the Lanczos basis needs {n} host rows but at most {kept} (the Ritz vectors kept "
-            "at a restart) can live on the host: use more GPUs or a smaller --ncv"
+            f"the Lanczos basis ({ncv} vectors) and working blocks need "
+            f"{table[worst, 0] / 1e9:.0f} GB on rank {worst}, which has "
+            f"{table[worst, 1] / 1e9:.0f} GB to spare: use at least {need} GPUs, or a "
+            "smaller --ncv"
         )
         raise RuntimeError(msg)
-    return max(0, n)
-
-
-def _basis_factory(
-    n_host: int, backend: DistributedBackend, comm: NcclComm, layout: Layout
-) -> Callable[[int], SplitBasis] | None:
-    """Return a ``SplitBasis`` factory with ``n_host`` rows on the host, or None (all device)."""
-    if n_host <= 0:
-        return None
-    width = layout.width(comm.rank)
-
-    def make(nrows: int) -> SplitBasis:
-        return SplitBasis(nrows, width, n_host, backend.local, comm.allreduce)
-
-    return make
 
 
 def _start_shard(
@@ -337,26 +295,16 @@ def _write_vectors(
         )
 
 
-def _plan_basis(
-    nev: int,
-    dim: int,
-    opts: SolverOptions,
-    run: RunOptions,
-    backend: DistributedBackend,
-    layout: Layout,
-    n_buffers: int,
-) -> tuple[int, int, Callable[[int], SplitBasis] | None]:
-    """Return the basis size, its host rows and storage factory; rank 0 reports and warns."""
-    comm = backend.comm
-    assert isinstance(comm, NcclComm)
+def _plan_basis(nev: int, dim: int, opts: SolverOptions, layout: Layout, comm: NcclComm) -> int:
+    """Return the basis size after checking that it fits; rank 0 reports and warns."""
     ncv, kept = planned_basis(nev, opts.block, dim, opts.ncv, opts.n_keep)
-    n_host = _host_rows(run.host_basis, ncv, kept, opts.block, layout, n_buffers, comm)
+    _check_memory(ncv, opts.block, layout, comm)
     warn = cliff_warning(nev, opts.block, dim, ncv, opts.n_keep)
     if comm.rank == 0:
-        print(f"# Lanczos basis {ncv} vectors ({n_host} in host memory), {kept} kept at restart")
+        print(f"# Lanczos basis {ncv} vectors, {kept} kept at restart")
         if warn:
             print(f"# WARNING: {warn}", flush=True)
-    return ncv, n_host, _basis_factory(n_host, backend, comm, layout)
+    return ncv
 
 
 def _resume_point(
@@ -392,8 +340,8 @@ def solve_distributed(
 ) -> DistributedResult:
     """Lowest ``nev`` levels on all ranks of the job, one GPU each.
 
-    ``opts`` sets the solver (``SolverOptions``), ``run`` the checkpoints, host basis, ring
-    buffers and eigenvector output (``RunOptions``). With a checkpoint the solver state is
+    ``opts`` sets the solver (``SolverOptions``), ``run`` the checkpoints and eigenvector
+    output (``RunOptions``). With a checkpoint the solver state is
     saved at the first thick restart after every ``run.checkpoint_every`` seconds (rank 0
     decides, so all ranks save the same restart).
     """
@@ -412,8 +360,7 @@ def solve_distributed(
     )
     th = hamiltonian_tables(basis, inter)
     layout = cost_layout(th, comm.size)
-    n_buffers = run.ring_buffers or int(os.environ.get("COSMO_GPU_RING_BUFFERS", "3"))
-    H, hop = distributed_cuda_operator(th, comm, layout, layout, n_buffers)
+    H, hop = distributed_cuda_operator(th, comm, layout, layout)
     del th
     h_table_bytes = hop.device_bytes
     cp.cuda.Device().synchronize()
@@ -421,7 +368,7 @@ def solve_distributed(
     t["build_tables"] = time.perf_counter() - t0
 
     backend = DistributedBackend(CupyBackend(), comm, layout)
-    ncv, n_host, storage = _plan_basis(nev, basis.dim, opts, run, backend, layout, n_buffers)
+    ncv = _plan_basis(nev, basis.dim, opts, layout, comm)
     meta: dict[str, object] = {
         "dim": basis.dim,
         "ranks": comm.size,
@@ -432,44 +379,32 @@ def solve_distributed(
         "bounds": [int(x) for x in layout.bounds],  # the shard layout of the saved vectors
     }
     saver, state = checkpointing(run, comm, fp, meta, gens, layout.width(comm.rank))
-    log = ProgressLog(opts.tol, comm.rank == 0)
-
-    def progress(n_matvec: int, ritz: NDArray[np.float64], resid: NDArray[np.float64]) -> None:
-        faulthandler.dump_traceback_later(HANG_SECONDS, repeat=True)  # progress: re-arm
-        log(n_matvec, ritz, resid)
-
-    n_calls = [0]
-    ops = {"H": H}  # dropped after the solve to free the device tables
-    del H, hop
-
-    def matvec(X: DeviceArray) -> DeviceArray:
-        n_calls[0] += 1
-        return ops["H"].matvec(X)
-
+    del hop
     t0 = time.perf_counter()
-    faulthandler.dump_traceback_later(HANG_SECONDS, repeat=True)  # stacks if no progress
-    kw = opts.kwargs() | {"ncv": ncv}
     res = block_lanczos(
-        matvec,
+        H.matvec,
         basis.dim,
         nev,
         backend,
+        block=opts.block,
+        ncv=ncv,
+        tol=opts.tol,
+        max_restarts=opts.max_restarts,
+        n_keep=opts.n_keep,
+        criterion=opts.criterion,
         checkpoint=saver,
         resume=state,
-        history=progress,
-        basis=storage,
+        history=ProgressLog(opts.tol, comm.rank == 0),
         start=_start_shard(window, layout, comm.rank, opts.block),
-        **kw,  # type: ignore[arg-type]
     )
-    faulthandler.cancel_dump_traceback_later()
     cp.cuda.Device().synchronize()
     t["solve"] = time.perf_counter() - t0
     peak_solve = cp.get_default_memory_pool().total_bytes()
 
     t0 = time.perf_counter()
-    ops.clear()
+    del H  # free the device tables before J+ is uploaded
     cp.get_default_memory_pool().free_all_blocks()
-    spins, jplus_bytes = _spins(basis, res.eigenvectors, comm, layout, opts.block, n_buffers)
+    spins, jplus_bytes = _spins(basis, res.eigenvectors, comm, layout, opts.block)
     t["spins"] = time.perf_counter() - t0
     if run.vectors is not None:
         _write_vectors(
@@ -482,9 +417,8 @@ def solve_distributed(
         "device_table_mb": h_table_bytes / 1e6,
         "jplus_table_mb": jplus_bytes / 1e6,
         "peak_device_gb": max(peak_solve, pool.total_bytes()) / 1e9,
-        "matvec_calls": float(n_calls[0]),
+        "matvec_calls": float(res.n_matvec // opts.block),
         "ncv": float(ncv),
-        "host_rows": float(n_host),
     }
     return DistributedResult(
         res.eigenvalues, spins, res.residuals, res.converged, res.n_matvec, t, info

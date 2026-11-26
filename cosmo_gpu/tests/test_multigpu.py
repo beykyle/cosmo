@@ -215,12 +215,13 @@ def test_warm_start_from_truncation_and_vectors(comm, tmp_path_factory):
     np.testing.assert_allclose(np.linalg.norm(full, axis=1), 1.0, atol=1e-10)
 
 
-def test_host_basis_auto_keeps_small_case_on_device(comm):
+def test_basis_that_does_not_fit_fails_early_on_every_rank(comm):
+    """A Lanczos basis larger than the GPUs hold is refused before the solve, with a GPU count."""
     from cosmo_gpu.distributed_cuda import solve_distributed
 
     basis, inter = _system(*MG24)
-    res = solve_distributed(
-        basis, inter, 10, SolverOptions(ncv=40), RunOptions(host_basis="auto"), comm
-    )
-    assert res.converged
-    assert res.info["host_rows"] == 0
+    ncv = int(2e11 // (8 * basis.dim / comm.size))  # about 200 GB per rank
+    if ncv + 8 >= basis.dim:
+        pytest.skip("the case is too small to overfill a GPU")
+    with pytest.raises(RuntimeError, match="use at least"):
+        solve_distributed(basis, inter, 10, SolverOptions(ncv=ncv), RunOptions(), comm)

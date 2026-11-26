@@ -26,8 +26,8 @@ F72 = "0f5,1p3,1p1:pn:0:1"  # at most one nucleon outside 0f7/2
 
 
 def test_planned_basis_and_cycle_blocks():
-    # restarts after the first see k < ncv and keep 34, not 35 (the host rows' limit)
-    assert planned_basis(10, 4, 10**6, None, None) == (60, 34)
+    # every restart keeps (ncv + nev) // 2 = 35 Ritz vectors by default
+    assert planned_basis(10, 4, 10**6, None, None) == (60, 35)
     assert new_blocks_per_cycle(60, 4, 10, None) == 5
     assert new_blocks_per_cycle(30, 4, 10, None) == 1
     assert new_blocks_per_cycle(40, 4, 10, None) == 2
