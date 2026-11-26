@@ -23,7 +23,7 @@ def test_all_states_have_good_j_and_match_lanczos(nucleus: str):
     H = expand_to_csr(hamiltonian_tables(s.basis, s.inter))
     np.testing.assert_allclose(sp.energies.sum(), H.diagonal().sum(), atol=1e-8)  # the trace
     resid = H @ sp.vectors.T - sp.vectors.T * sp.energies
-    assert float(np.abs(resid).max()) < 1e-7  # LAPACK on a dense spectrum: ~1e-10 of |H|
+    assert float(np.abs(resid).max()) < 1e-9 * float(np.abs(H).max()) * s.basis.dim**0.5
     if s.basis.dim > 60:  # Lanczos for the lowest 10
         op = hamiltonian_operator(s.basis, s.inter)
         low = block_lanczos(op.matvec, s.basis.dim, 10, NumpyBackend(), tol=1e-11)
