@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from pathlib import Path
-
 import numpy as np
 import pytest
 import scipy.sparse as sp
@@ -16,9 +14,8 @@ from cosmo_gpu.operator_tables import (
 )
 from cosmo_gpu.reference_csr import hamiltonian_csr, jplus_csr
 
-from .systems import build_system
+from .systems import SNT, build_system, system
 
-SNT = Path(__file__).parent / "data" / "kshell" / "snt"
 TOL = 1e-13  # relative to the largest matrix element (summation order differs)
 
 
@@ -30,23 +27,12 @@ def _max_diff(a: sp.spmatrix, b: sp.spmatrix) -> float:
     return float(d.max()) / scale if d.nnz else 0.0
 
 
-def _systems():
-    yield "20Ne", build_system("20Ne")
-    yield "25Mg", build_system("25Mg")
-    yield "20Ne_1hw-", build_system("20Ne", "spsdpf", "fsu9", parity=-1, hw=(1, 1))
-    yield "33Al_1hw-", build_system("33Al", "spsdpf", "fsu9", parity=-1, hw=(1, 1))
-
-
 CASES = ["20Ne", "25Mg", "20Ne_1hw-", "33Al_1hw-"]
-
-
-def _system(name: str):
-    return dict(_systems())[name]
 
 
 @pytest.mark.parametrize("name", CASES)
 def test_hamiltonian_tables_reproduce_stored_h(name: str):
-    s = _system(name)
+    s = system(name)
     tables = hamiltonian_tables(s.basis, s.inter)
     assert _max_diff(expand_to_csr(tables), s.H) < TOL
 
@@ -60,7 +46,7 @@ def test_hamiltonian_tables_from_snt_44ti():
 
 @pytest.mark.parametrize("name", ["20Ne", "25Mg", "33Al_1hw-"])
 def test_jplus_tables_reproduce_stored_jplus(name: str):
-    s = _system(name)
+    s = system(name)
     tables, up = jplus_tables(s.basis)
     ref, up_ref = jplus_csr(s.basis)
     assert up.dim == up_ref.dim

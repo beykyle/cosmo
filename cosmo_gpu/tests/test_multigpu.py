@@ -26,19 +26,23 @@ pytestmark = pytest.mark.skipif(
 from cosmo_gpu.distributed import RunOptions  # noqa: E402
 from cosmo_gpu.lanczos import SolverOptions  # noqa: E402
 
-from .test_matvec_refs import CASES as REF_CASES  # noqa: E402
-from .test_matvec_refs import TOL, _case, _scale, rel_error  # noqa: E402
+from .systems import (  # noqa: E402
+    KSHELL_REF,
+    REF_CASES,
+    SNT,
+    Spec,
+    ref_case,
+    ref_scale,
+    rel_error,
+    spec_system,
+)
+from .systems import REF_TOL as TOL  # noqa: E402
 
 
-def _system(nucleus: str, space: str, ham: str, parity: int | None, hw: tuple[int, int] | None):
+def _system(spec: Spec):
     """Basis and m-scheme interaction (no stored H)."""
-    from cosmo_gpu.basis import build_basis
-    from cosmo_gpu.cli import load_interaction
-    from cosmo_gpu.truncation import make_truncation
-
-    sp, zv, nv, inter = load_interaction(nucleus, space, ham)
-    trunc = make_truncation(sp, zv, nv, hw) if hw else None
-    return build_basis(sp, zv, nv, parity=parity, truncation=trunc), inter
+    s = spec_system(spec)
+    return s.basis, s.inter
 
 
 @pytest.fixture(scope="module")
@@ -69,11 +73,11 @@ def _dist_h(comm, basis, inter):
 
 @pytest.mark.parametrize("name", REF_CASES)
 def test_distributed_matches_frozen_references(comm, name: str):
-    basis, inter, ref = _case(name)
+    basis, inter, ref = ref_case(name)
     op, layout = _dist_h(comm, basis, inter)
     a, w = layout.start(comm.rank), layout.width(comm.rank)
     y = op.matvec(cp.ascontiguousarray(cp.asarray(ref["X"][:, a : a + w])))
-    assert rel_error(_gather(comm, layout, y), ref["Y"], _scale(name)) < TOL
+    assert rel_error(_gather(comm, layout, y), ref["Y"], ref_scale(name)) < TOL
 
 
 MG24 = ("24Mg", "spsdpf", "fsu9", -1, (1, 1))
@@ -88,7 +92,7 @@ MG24 = ("24Mg", "spsdpf", "fsu9", -1, (1, 1))
 def test_distributed_matches_single_gpu(comm, spec, nvec: int):
     from cosmo_gpu.onthefly_cuda import hamiltonian_cuda
 
-    basis, inter = _system(*spec)
+    basis, inter = _system(spec)
     X = np.random.default_rng(11).standard_normal((nvec, basis.dim))
     ref = cp.asnumpy(hamiltonian_cuda(basis, inter).matvec(cp.asarray(X)))
     op, layout = _dist_h(comm, basis, inter)
@@ -105,7 +109,7 @@ def test_distributed_solve_matches_single_gpu_and_is_deterministic(comm):
     from cosmo_gpu.distributed_cuda import solve_distributed
     from cosmo_gpu.lanczos import SolverOptions
 
-    basis, inter = _system(*MG24)
+    basis, inter = _system(MG24)
     single = _levels_gpu(basis, inter, 10, SolverOptions(), {})
     a = solve_distributed(basis, inter, 10, comm=comm)
     b = solve_distributed(basis, inter, 10, comm=comm)
@@ -125,7 +129,7 @@ def test_checkpoint_resume(comm, tmp_path_factory):
     from cosmo_gpu.distributed_cuda import solve_distributed
 
     shared = _shared_dir(comm, tmp_path_factory, "ckpt")
-    basis, inter = _system(*MG24)
+    basis, inter = _system(MG24)
     full = solve_distributed(
         basis, inter, 10, SolverOptions(ncv=40), RunOptions(shared, checkpoint_every=0), comm
     )
@@ -138,9 +142,6 @@ def test_checkpoint_resume(comm, tmp_path_factory):
     np.testing.assert_allclose(again.energies, full.energies, atol=1e-10)
     assert again.converged
     assert again.n_matvec <= full.n_matvec + 40  # it did not start over
-
-
-KSHELL = Path(__file__).parent / "data" / "kshell"
 
 
 KSHELL_LARGE = ["24Mg_1-3hw-", "52Fe_kb3g", "54Fe_kb3g"]  # too large for the CPU tests
@@ -157,10 +158,10 @@ def test_large_case_matches_kshell(comm, name: str):
     from cosmo_gpu.distributed_cuda import solve_distributed
     from cosmo_gpu.truncation import make_truncation
 
-    rec = json.loads((KSHELL / "kshell_reference.json").read_text()).get(name)
+    rec = json.loads(KSHELL_REF.read_text()).get(name)
     if rec is None:
         pytest.skip(f"no KSHELL record for {name} (tests/data/kshell/run_kshell.py)")
-    sp, zv, nv, inter = load_interaction(rec["nucleus"], None, None, KSHELL / "snt" / rec["snt"])
+    sp, zv, nv, inter = load_interaction(rec["nucleus"], None, None, SNT / rec["snt"])
     hw = tuple(rec["hw"]) if rec["hw"] is not None else None
     trunc = make_truncation(sp, zv, nv, hw) if hw else None
     basis = build_basis(sp, zv, nv, parity=rec["parity"], truncation=trunc)
@@ -189,7 +190,7 @@ def test_warm_start_from_truncation_and_vectors(comm, tmp_path_factory):
     from cosmo_gpu.distributed_cuda import solve_distributed
     from cosmo_gpu.onthefly_cuda import hamiltonian_cuda
 
-    basis, inter = _system(*CR48)
+    basis, inter = _system(CR48)
     out = _shared_dir(comm, tmp_path_factory, "vectors")
     cold = solve_distributed(basis, inter, 6, SolverOptions(tol=1e-9), comm=comm)
     warm = solve_distributed(
@@ -219,7 +220,7 @@ def test_basis_that_does_not_fit_fails_early_on_every_rank(comm):
     """A Lanczos basis larger than the GPUs hold is refused before the solve, with a GPU count."""
     from cosmo_gpu.distributed_cuda import solve_distributed
 
-    basis, inter = _system(*MG24)
+    basis, inter = _system(MG24)
     ncv = int(2e11 // (8 * basis.dim / comm.size))  # about 200 GB per rank
     if ncv + 8 >= basis.dim:
         pytest.skip("the case is too small to overfill a GPU")

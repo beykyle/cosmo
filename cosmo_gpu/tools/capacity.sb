@@ -7,7 +7,7 @@
 #SBATCH --cpus-per-task=32
 #SBATCH --mem=240G
 #SBATCH --time=3:59:00
-#SBATCH --output=capacity-%j.out
+#SBATCH --output=logs/%x-%j.out
 set -uo pipefail
 export NUMBA_NUM_THREADS=${SLURM_CPUS_PER_TASK:-96}
 free -g | head -2

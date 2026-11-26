@@ -7,27 +7,18 @@ from cosmo_gpu.lanczos import SolverOptions
 from cosmo_gpu.onthefly import hamiltonian_operator, j_expectation_otf, jplus_operator
 from cosmo_gpu.reference_csr import j_expectation, jplus_csr
 
-from .systems import build_system
+from .systems import system
 
-CASES = {
-    "25Mg": ("25Mg", "sd", "usdb", None, None),
-    "20Ne_1hw-": ("20Ne", "spsdpf", "fsu9", -1, (1, 1)),
-    "33Al_1hw-": ("33Al", "spsdpf", "fsu9", -1, (1, 1)),
-}
-
-
-def _system(name: str):
-    nucleus, space, ham, parity, hw = CASES[name]
-    return build_system(nucleus, space, ham, parity=parity, hw=hw)
+CASES = ["25Mg", "20Ne_1hw-", "33Al_1hw-"]
 
 
 def _rel(Y: np.ndarray, Yref: np.ndarray) -> float:
     return float(np.max(np.abs(Y - Yref)) / np.max(np.abs(Yref)))
 
 
-@pytest.mark.parametrize("name", list(CASES))
+@pytest.mark.parametrize("name", CASES)
 def test_otf_matches_stored_h(name: str):
-    s = _system(name)
+    s = system(name)
     X = np.random.default_rng(5).standard_normal((4, s.basis.dim))
     Y = hamiltonian_operator(s.basis, s.inter).matvec(X)
     assert _rel(Y, np.asarray((s.H @ X.T).T)) < 1e-13
@@ -35,7 +26,7 @@ def test_otf_matches_stored_h(name: str):
 
 @pytest.mark.parametrize("name", ["25Mg", "33Al_1hw-"])
 def test_otf_jplus_matches_stored(name: str):
-    s = _system(name)
+    s = system(name)
     X = np.random.default_rng(6).standard_normal((2, s.basis.dim))
     ref, _ = jplus_csr(s.basis)
     op = jplus_operator(s.basis)
@@ -47,14 +38,14 @@ def test_otf_jplus_matches_stored(name: str):
 
 
 def test_otf_is_deterministic():
-    s = _system("33Al_1hw-")
+    s = system("33Al_1hw-")
     op = hamiltonian_operator(s.basis, s.inter)
     X = np.random.default_rng(7).standard_normal((3, s.basis.dim))
     assert np.array_equal(op.matvec(X), op.matvec(X))
 
 
 def test_otf_shape_errors():
-    s = _system("25Mg")
+    s = system("25Mg")
     op = hamiltonian_operator(s.basis, s.inter)
     with pytest.raises(ValueError, match="must be"):
         op.apply(np.zeros((2, 5)), np.zeros((2, s.basis.dim)))
@@ -90,7 +81,7 @@ def test_lanczos_keep_and_history():
     from cosmo_gpu.backend import NumpyBackend
     from cosmo_gpu.lanczos import block_lanczos
 
-    s = _system("25Mg")
+    s = system("25Mg")
     calls: list[tuple[int, np.ndarray, np.ndarray]] = []
     res = block_lanczos(
         lambda X: np.ascontiguousarray((s.H @ X.T).T),

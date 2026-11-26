@@ -14,6 +14,8 @@ from cosmo_gpu.onthefly import hamiltonian_operator
 from cosmo_gpu.start_vectors import embed_positions, embed_rows, smaller_basis
 from cosmo_gpu.truncation import make_truncation
 
+F72 = "0f5,1p3,1p1:pn:0:1"  # 46Ti: at most one nucleon outside 0f7/2
+
 
 @pytest.fixture(scope="module")
 def c12():
@@ -55,22 +57,41 @@ def test_embedding_rejects_other_parity(c12):
         embed_positions(other, big)
 
 
-def test_window_start_converges_faster(c12):
+@pytest.mark.parametrize(
+    ("system", "hw", "rejections", "nev", "tol", "fewer"),
+    [("c12", (0, 0), (), 4, 1e-8, True), ("ti46", None, (F72,), 6, 1e-9, False)],
+    ids=["12C_hw_window", "46Ti_occupation_window"],
+)
+def test_window_start_same_levels_fewer_matvecs(
+    request: pytest.FixtureRequest,
+    system: str,
+    hw: tuple[int, int] | None,
+    rejections: tuple[str, ...],
+    nev: int,
+    tol: float,
+    fewer: bool,
+):
+    """Warm start from a smaller ħω (12C) or occupation (46Ti) window: same levels.
+
+    Fewer matvecs is asserted for 12C only; for 46Ti at 6 states it is not (the CLI test in
+    test_solver_options checks it at 4 states)."""
     from cosmo_gpu.backend import NumpyBackend
     from cosmo_gpu.lanczos import block_lanczos
     from cosmo_gpu.start_vectors import window_start
 
-    _, inter, big, _ = c12
+    sys_ = request.getfixturevalue(system)
+    inter, big = (sys_[1], sys_[2]) if system == "c12" else sys_
     op = hamiltonian_operator(big, inter)
-    vecs, pos = window_start(big, inter, (0, 0), 4)
+    vecs, pos = window_start(big, inter, hw, 4, rejections=rejections)
     start = np.zeros((4, big.dim))
-    start[:, pos] = vecs
+    start[: len(vecs), pos] = vecs
     be = NumpyBackend()
-    cold = block_lanczos(op.matvec, big.dim, 4, be, block=4, ncv=40, tol=1e-8)
-    warm = block_lanczos(op.matvec, big.dim, 4, be, block=4, ncv=40, tol=1e-8, start=start)
+    cold = block_lanczos(op.matvec, big.dim, nev, be, block=4, ncv=40, tol=tol)
+    warm = block_lanczos(op.matvec, big.dim, nev, be, block=4, ncv=40, tol=tol, start=start)
     assert warm.converged
-    np.testing.assert_allclose(warm.eigenvalues, cold.eigenvalues, atol=1e-8)
-    assert warm.n_matvec < cold.n_matvec
+    np.testing.assert_allclose(warm.eigenvalues, cold.eigenvalues, atol=tol)
+    if fewer:
+        assert warm.n_matvec < cold.n_matvec
 
 
 def test_warm_start_finds_levels_of_other_j(c12):

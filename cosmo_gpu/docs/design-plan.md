@@ -215,6 +215,8 @@ The first psdpf targets are much smaller than these ceilings. The 1ħω negative
 
 **Measured table sizes (host, Nov 24, 2026)**
 
+From `tools/capacity.py` (records in `tools/capacity_1-3hw.json`; the 52Fe and 54Fe rows came from a since-archived per-phase script and are reproduced by `tools/capacity.py 52Fe 54Fe`).
+
 | Case | D | Tables | Of which task list | Build (CPU) | Peak host RSS |
 | --- | --- | --- | --- | --- | --- |
 | 20Ne spsdpf 1-3ħω⁻ | 7.0 x 10^6 | 1.6 GB | 0.69 GB | 40 s (incl. JIT) | 3.7 GB |

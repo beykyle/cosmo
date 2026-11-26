@@ -10,7 +10,7 @@ from cosmo_gpu import checkpoint as ck
 from cosmo_gpu.distributed import RunOptions, ThreadComm
 from cosmo_gpu.lanczos import LanczosState
 
-from .test_distributed import run_ranks
+from .systems import run_ranks
 
 META: dict[str, object] = {"dim": 20, "ranks": 2, "fingerprint": "A"}
 

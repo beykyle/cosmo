@@ -90,6 +90,7 @@ The Lanczos basis and working blocks must fit on the GPUs: a run that does not f
 the solve and says how many GPUs it needs (56Ni, D = 1.09 x 10^9, 10 states: one 8x H200 node).
 The solver warns when the basis is too small for the number of states (fewer than two new blocks
 per restart cycle), which can stall convergence. Multi-GPU tests: `tools/gpu/dist_tests.sb`.
+Job scripts in `tools/` write their logs to `logs/<job-name>-<job-id>.out`.
 
 For scale: 56Ni in the full pf shell (GXPF1A, D = 1.09 x 10^9, 10 states) takes 11 minutes on
 one 8x H200 node. A checkpoint at that size is about 25 GB per rank and takes 6 to 8 minutes to

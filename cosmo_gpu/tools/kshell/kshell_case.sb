@@ -9,7 +9,7 @@
 #SBATCH --cpus-per-task=192
 #SBATCH --mem=0
 #SBATCH --time=16:00:00
-#SBATCH --output=kshell-case-%j.out
+#SBATCH --output=logs/%x-%j.out
 set -uo pipefail
 export OMP_NUM_THREADS=192 OMP_STACKSIZE=1g OPENBLAS_NUM_THREADS=1
 ulimit -s unlimited
