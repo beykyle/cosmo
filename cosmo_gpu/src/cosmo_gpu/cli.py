@@ -687,6 +687,11 @@ def main(argv: list[str] | None = None) -> int:
     stp.set_defaults(func=_cmd_strength)
     stp.add_argument("--steps", type=int, default=100)
     args = parser.parse_args(argv)
+    if slurm_world()[1] > 1:  # every rank would run the whole command otherwise
+        if args.command != "levels":
+            parser.error(f"{args.command} runs as one task; only levels runs on several GPUs")
+        if args.matvec != "gpu":
+            parser.error("several tasks in this srun step: use --matvec gpu (one per GPU)")
     try:  # bad input (space, Hamiltonian, parity, truncation, file) is a usage error: exit 2
         return int(args.func(args))
     except (ValueError, FileNotFoundError, NotImplementedError) as e:
@@ -697,10 +702,6 @@ def _levels_system(args: argparse.Namespace, parser: argparse.ArgumentParser) ->
     """Check the option combinations of ``levels``; return the CoSMo system file's contents."""
     if args.resume and args.checkpoint is None:
         parser.error("--resume needs --checkpoint DIR")
-    if slurm_world()[1] > 1 and args.matvec != "gpu":
-        parser.error(
-            "several tasks in this srun step: use --matvec gpu (one task per GPU) or run one task"
-        )
     if args.nucleus.endswith(".xml"):
         return read_cosmo_xml(Path(args.nucleus), args.system)
     if args.system is not None:
