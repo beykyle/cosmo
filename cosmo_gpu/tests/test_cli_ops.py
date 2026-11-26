@@ -38,7 +38,6 @@ def test_strength_command(capsys: pytest.CaptureFixture[str]):
     [
         ["levels", "24Mg", "sd"],  # no Hamiltonian
         ["levels", "24Mg", "spsdpf", "fsu9"],  # mixed parity without --parity
-        ["levels", "24Mg", "sd", "usdb", "--host-basis", "lots"],
         ["levels", "24Mg", "sd", "usdb", "--resume"],  # --resume without --checkpoint
     ],
 )

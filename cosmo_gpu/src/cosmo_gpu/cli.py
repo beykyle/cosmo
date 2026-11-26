@@ -191,20 +191,6 @@ def _levels_multi_gpu(
     return Levels(basis, r.energies, r.spins, r.residuals, r.converged, r.n_matvec, t, info=r.info)
 
 
-def _host_basis_arg(text: str) -> int | str:
-    """``--host-basis``: a non-negative integer or "auto"."""
-    if text == "auto":
-        return text
-    try:
-        n = int(text)
-    except ValueError:
-        n = -1
-    if n < 0:
-        msg = f"expected a non-negative integer or 'auto', got {text!r}"
-        raise argparse.ArgumentTypeError(msg)
-    return n
-
-
 def _window_start(
     basis: MBasis, inter: MSchemeInteraction, opts: SolverOptions, gpu: bool
 ) -> NDArray[np.float64] | None:
@@ -336,7 +322,7 @@ def _solve_levels(
         return _levels_multi_gpu(basis, inter, nev, opts, t, run)
     if run != RunOptions(vectors=run.vectors, checkpoint_every=run.checkpoint_every):
         print(
-            "# WARNING: --checkpoint, --resume, --host-basis and --ring-buffers apply to "
+            "# WARNING: --checkpoint and --resume apply to "
             "multi-GPU runs only (inside an srun step of several tasks); ignored here",
             file=sys.stderr,
         )
@@ -601,22 +587,6 @@ def main(argv: list[str] | None = None) -> int:
         "with or without --start-hw)",
     )
     lv.add_argument(
-        "--host-basis",
-        type=_host_basis_arg,
-        default=None,
-        metavar="N|auto",
-        help="multi-GPU: keep N Lanczos basis rows in host memory, or size them from free "
-        "device memory (default 0)",
-    )
-    lv.add_argument(
-        "--ring-buffers",
-        type=int,
-        choices=(2, 3),
-        default=None,
-        help="multi-GPU exchange buffers: 3 is ~7%% faster, 2 frees one block of device memory "
-        "(default $COSMO_GPU_RING_BUFFERS or 3)",
-    )
-    lv.add_argument(
         "--vectors",
         type=Path,
         default=None,
@@ -727,8 +697,6 @@ def _cmd_levels(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
             checkpoint=args.checkpoint,
             resume=args.resume,
             checkpoint_every=args.checkpoint_every,
-            host_basis=args.host_basis,
-            ring_buffers=args.ring_buffers,
             vectors=args.vectors,
         ),
     )
