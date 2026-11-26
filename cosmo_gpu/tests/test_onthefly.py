@@ -5,8 +5,8 @@ import pytest
 
 from cosmo_gpu.lanczos import SolverOptions
 from cosmo_gpu.onthefly import hamiltonian_operator, j_expectation_otf, jplus_operator
-from cosmo_gpu.reference_csr import j_expectation, jplus_csr
 
+from .reference import j_expectation, jplus_csr
 from .systems import system
 
 CASES = ["25Mg", "20Ne_1hw-", "33Al_1hw-"]
@@ -61,7 +61,8 @@ def test_compute_levels_otf_equals_stored(nucleus, space, ham, parity, hw):
     from cosmo_gpu.cli import compute_levels, load_interaction
     from cosmo_gpu.lanczos import block_lanczos
     from cosmo_gpu.onthefly import OnTheFlyOperator
-    from cosmo_gpu.reference_csr import hamiltonian_csr
+
+    from .reference import hamiltonian_csr
 
     b = compute_levels(
         nucleus, space, ham, 6, parity, hw=hw, matvec="otf", solver=SolverOptions(tol=1e-10)
@@ -73,7 +74,7 @@ def test_compute_levels_otf_equals_stored(nucleus, space, ham, parity, hw):
         lambda X: np.ascontiguousarray((H @ X.T).T), b.basis.dim, 6, NumpyBackend(), tol=1e-10
     )
     np.testing.assert_allclose(b.energies, a.eigenvalues, atol=1e-10)
-    from cosmo_gpu.reference_csr import j_expectation, jplus_csr
+    from .reference import j_expectation, jplus_csr
 
     jp, _ = jplus_csr(b.basis)
     np.testing.assert_allclose(

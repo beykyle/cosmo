@@ -29,7 +29,8 @@ from cosmo_gpu.operators import (
     total_strength,
     transition_strength,
 )
-from cosmo_gpu.reference_csr import hamiltonian_csr, j_expectation, jplus_csr
+
+from .reference import hamiltonian_csr, j_expectation, jplus_csr
 
 SUM_TOL = 1e-10
 

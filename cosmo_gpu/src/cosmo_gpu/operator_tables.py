@@ -19,7 +19,7 @@ Layout (see ``docs/design-plan.md``, "Data layouts" and "Kernel ABI"):
   (0 = pn product, 1 = pp with neutron spectators, 2 = nn with proton spectators).
 
 ``expand_to_csr`` turns the tables back into a stored matrix; it exists to test the tables
-against ``reference_csr``, not to be fast.
+against the test-side oracle (``tests/reference.py``), not to be fast.
 """
 
 from __future__ import annotations
@@ -41,7 +41,35 @@ from cosmo_gpu.operator_tables_kernels import (
     order_ties,
     species_entries,
 )
-from cosmo_gpu.reference_csr import _max_bucket, _two_body
+
+IndexedTerms = tuple[NDArray[np.int64], NDArray[np.int32], NDArray[np.float64]]
+
+
+def _index_terms(
+    keys: NDArray[np.int64], created: NDArray[np.int32], vals: NDArray[np.float64], n_keys: int
+) -> IndexedTerms:
+    """Group terms into CSR over their annihilator key: ``(ptr, created, values)``."""
+    order = np.argsort(keys, kind="stable")
+    ptr = np.zeros(n_keys + 1, dtype=np.int64)
+    np.add.at(ptr, keys + 1, 1)
+    return (
+        np.cumsum(ptr),
+        np.ascontiguousarray(created[order], dtype=np.int32),
+        np.ascontiguousarray(vals[order], dtype=np.float64),
+    )
+
+
+def _two_body(rows: NDArray[np.int32], vals: NDArray[np.float64], nm: int) -> IndexedTerms:
+    """Like-particle rows ``(c1, c2, a1, a2)`` or pn rows ``(cp, ap, cn, an)`` -> indexed."""
+    rows = rows.reshape(-1, 4)
+    return _index_terms(
+        rows[:, 2].astype(np.int64) * nm + rows[:, 3], rows[:, [0, 1]], vals, nm * nm
+    )
+
+
+def _max_bucket(t: IndexedTerms) -> int:
+    return int(np.diff(t[0]).max(initial=0))
+
 
 LABEL_MAX = 0x7FFF
 SIGN_BIT = 0x8000

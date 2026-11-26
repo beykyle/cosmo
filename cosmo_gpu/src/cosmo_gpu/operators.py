@@ -32,7 +32,7 @@ from cosmo_gpu.interaction import clebsch_gordan
 from cosmo_gpu.modelspace import ModelSpace
 from cosmo_gpu.onthefly import OnTheFlyOperator
 from cosmo_gpu.operator_tables import jplus_tables, one_body_tables
-from cosmo_gpu.reference_csr import (
+from cosmo_gpu.transfer import (
     CREATE_N,
     CREATE_P,
     CX_NP,

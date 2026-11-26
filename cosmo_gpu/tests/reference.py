@@ -1,6 +1,8 @@
-"""Stored sparse H and J+ built directly from bitstrings: the stage-1 reference path.
+"""Stored sparse H and J+ built directly from bitstrings: the stage-1 oracle, for tests only.
 
-Never used at scale. Its role is to be the oracle for the factorized on-the-fly kernels.
+It builds every matrix element with no factorization, and must stay obviously correct; the
+operator tables and on-the-fly kernels are checked against it (``expand_to_csr`` gives the
+production path's matrices).
 """
 
 from __future__ import annotations
@@ -15,7 +17,18 @@ from numpy.typing import NDArray
 
 from cosmo_gpu.basis import MBasis, build_mbasis
 from cosmo_gpu.interaction import MSchemeInteraction
-from cosmo_gpu.reference_kernels import build_csc, build_csc_transfer
+from cosmo_gpu.onthefly import j_expectation, j_from_jsq
+
+from .reference_kernels import build_csc
+
+__all__ = [
+    "OperatorTerms",
+    "build_operator",
+    "hamiltonian_csr",
+    "j_expectation",
+    "j_from_jsq",
+    "jplus_csr",
+]
 
 _EMPTY4 = np.zeros((0, 4), dtype=np.int32)
 _EMPTY2 = np.zeros((0, 2), dtype=np.int32)
@@ -190,95 +203,3 @@ def jplus_csr(basis: MBasis) -> tuple[sp.csr_matrix, MBasis]:
         basis.space, basis.protons, basis.neutrons, basis.m2 + 2, basis.parity, basis.truncation
     )
     return build_operator(up, basis, jplus_terms(basis)), up
-
-
-def j_from_jsq(jsq: NDArray[np.float64]) -> NDArray[np.float64]:
-    """Invert ``<J^2> = J (J + 1)``."""
-    return 0.5 * (np.sqrt(1.0 + 4.0 * np.maximum(jsq, 0.0)) - 1.0)
-
-
-def j_expectation(
-    vectors: NDArray[np.float64], jplus: sp.csr_matrix, m2: int
-) -> NDArray[np.float64]:
-    """``J`` of each row of ``vectors`` from ``<J^2> = |J+ psi|^2 + M (M + 1)``."""
-    M = m2 / 2.0
-    jp = jplus @ vectors.T
-    jsq = np.einsum("ij,ij->j", jp, jp) / np.einsum("ij,ij->i", vectors, vectors) + M * (M + 1)
-    return j_from_jsq(np.asarray(jsq, dtype=np.float64))
-
-
-#: Kinds of single-nucleon and charge-exchange terms (``transfer_operator``).
-CREATE_P, ANNIHILATE_P, CREATE_N, ANNIHILATE_N, CX_PN, CX_NP = range(6)
-_DELTA = {
-    CREATE_P: (1, 0),
-    ANNIHILATE_P: (-1, 0),
-    CREATE_N: (0, 1),
-    ANNIHILATE_N: (0, -1),
-    CX_PN: (1, -1),
-    CX_NP: (-1, 1),
-}
-
-
-@dataclass(frozen=True)
-class TransferTerms:
-    """Terms that change particle numbers, all of one kind.
-
-    * ``CREATE_P`` / ``CREATE_N``: ``v a+_c`` (``a`` unused).
-    * ``ANNIHILATE_P`` / ``ANNIHILATE_N``: ``v a_a`` (``c`` unused).
-    * ``CX_PN``: ``v a+_(p,c) a_(n,a)``; ``CX_NP``: ``v a+_(n,c) a_(p,a)``.
-    """
-
-    kind: int
-    c: NDArray[np.int32]
-    a: NDArray[np.int32]
-    v: NDArray[np.float64]
-
-
-def transfer_operator(dst: MBasis, src: MBasis, terms: TransferTerms) -> sp.csr_matrix:
-    """Assemble the stored matrix of a particle-number-changing operator from ``src`` to ``dst``.
-
-    States are ``a+_(protons) a+_(neutrons) |0>``, so a single neutron operator passes the
-    proton string and picks up ``(-1)^Z`` with ``Z`` the proton number it meets.
-    """
-    dz, dn = _DELTA[terms.kind]
-    if (
-        dst.protons.n_particles - src.protons.n_particles,
-        dst.neutrons.n_particles - src.neutrons.n_particles,
-    ) != (dz, dn):
-        msg = f"term kind {terms.kind} changes (Z, N) by {(dz, dn)}; the bases do not"
-        raise ValueError(msg)
-    P, N = src.protons, src.neutrons
-    Pd, Nd = dst.protons, dst.neutrons
-    src_t = (
-        src.block_offset,
-        src.block_psub,
-        src.block_nsub,
-        P.sub_start,
-        N.sub_start,
-        P.dets,
-        N.dets,
-    )
-    dst_t = (dst.block_of, dst.block_offset)
-    lookup = (
-        Pd.sorted_dets,
-        Pd.det_sub,
-        Pd.det_local,
-        Nd.sorted_dets,
-        Nd.det_sub,
-        Nd.det_local,
-        Nd.sub_start,
-    )
-    n_chunks = max(1, min(src.dim, 64 * numba.get_num_threads()))
-    indptr, indices, data = build_csc_transfer(
-        src.dim,
-        n_chunks,
-        src_t,
-        dst_t,
-        lookup,
-        terms.kind,
-        np.ascontiguousarray(terms.c, dtype=np.int32),
-        np.ascontiguousarray(terms.a, dtype=np.int32),
-        np.ascontiguousarray(terms.v, dtype=np.float64),
-    )
-    mat = sp.csc_matrix((data, indices, indptr), shape=(dst.dim, src.dim))
-    return sp.csr_matrix(mat)

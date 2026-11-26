@@ -8,8 +8,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from cosmo_gpu.reference_csr import hamiltonian_csr
-
+from .reference import hamiltonian_csr
 from .systems import REF_CASES as CASES
 from .systems import REF_TOL as TOL
 from .systems import layout_hash, ref_case, ref_scale, rel_error

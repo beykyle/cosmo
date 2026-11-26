@@ -23,10 +23,10 @@ from cosmo_gpu.interaction import PNCoupledInteraction
 from cosmo_gpu.lanczos import SolverOptions, block_lanczos
 from cosmo_gpu.modelspace import parse_nucleus
 from cosmo_gpu.operators import MatrixCache, State, e2, expectation, m1, number, transition_strength
-from cosmo_gpu.reference_csr import hamiltonian_csr, j_expectation, jplus_csr
 from cosmo_gpu.snt import read_snt, read_snt_space
 from cosmo_gpu.truncation import make_truncation
 
+from .reference import hamiltonian_csr, j_expectation, jplus_csr
 from .systems import KSHELL_REF as REFERENCE
 from .systems import SNT, build_system
 

@@ -3,8 +3,9 @@ import pytest
 import scipy.linalg as sla
 
 from cosmo_gpu.basis import build_mbasis
-from cosmo_gpu.reference_csr import hamiltonian_csr, j_expectation, jplus_csr
 from tests.systems import build_system
+
+from .reference import hamiltonian_csr, j_expectation, jplus_csr
 
 
 def test_h_symmetric():
