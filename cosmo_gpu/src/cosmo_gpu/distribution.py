@@ -1,9 +1,8 @@
-"""Block ownership across ranks and the source data each rank needs from the others.
+"""Task and block costs, and block ownership across ranks.
 
 The vector is split by destination block: rank ``r`` owns a contiguous range of blocks of both
-``x`` and ``y``. A matvec on rank ``r`` needs every source block that a task of its destination
-blocks reads; the ones owned elsewhere must be received. That count, the *remote fraction*, is
-computed here from the task list before any GPU code exists.
+``x`` and ``y``, of about equal cost (the stage-2 remote-fraction analysis built on these costs
+is ``tools/remote_fraction.py``).
 
 Task cost is the exact number of multiply-adds of its gather: a pn task costs
 ``nnz(proton jumps) * nnz(neutron jumps)`` (rows factorize), with a spectator dimension in place
@@ -11,8 +10,6 @@ of an identity; a pp (nn) task costs ``nnz(table) * dn`` (``* dp``).
 """
 
 from __future__ import annotations
-
-from dataclasses import dataclass
 
 import numpy as np
 from numpy.typing import NDArray
@@ -69,46 +66,3 @@ def partition_blocks(cost: NDArray[np.float64], n_ranks: int) -> NDArray[np.int6
     targets = cum[-1] * np.arange(1, n_ranks) / n_ranks
     cuts = np.searchsorted(cum, targets, side="left")
     return np.concatenate([[0], cuts, [len(cost)]]).astype(np.int64)
-
-
-@dataclass(frozen=True)
-class RemoteReport:
-    """Source data each rank receives in one matvec (per vector, FP64)."""
-
-    n_ranks: int
-    bounds: NDArray[np.int64]
-    owned_states: NDArray[np.int64]
-    remote_states: NDArray[np.int64]
-    cost_share: NDArray[np.float64]
-
-    @property
-    def remote_fraction(self) -> NDArray[np.float64]:
-        """Received states over the full dimension, per rank."""
-        return self.remote_states / max(1, int(self.owned_states.sum()))
-
-    @property
-    def remote_bytes(self) -> NDArray[np.int64]:
-        """Received bytes per rank per vector."""
-        return self.remote_states * 8
-
-
-def remote_fraction(t: OperatorTables, n_ranks: int) -> RemoteReport:
-    """Partition ``t``'s destination blocks over ``n_ranks`` and count remote source states."""
-    if t.dst is not t.src:
-        msg = "remote fraction is defined for square operators (x and y split alike)"
-        raise ValueError(msg)
-    cost = block_costs(t)
-    bounds = partition_blocks(cost, n_ranks)
-    owner = np.searchsorted(bounds, np.arange(t.dst.n_blocks), side="right") - 1
-    sizes = np.diff(t.dst.block_offset)
-    owned = np.array([sizes[bounds[r] : bounds[r + 1]].sum() for r in range(n_ranks)], np.int64)
-    remote = np.zeros(n_ranks, np.int64)
-    share = np.zeros(n_ranks)
-    total = max(float(cost.sum()), 1.0)
-    for r in range(n_ranks):
-        lo, hi = t.task_ptr[bounds[r]], t.task_ptr[bounds[r + 1]]
-        need = np.unique(t.task_src_block[lo:hi])
-        foreign = need[owner[need] != r]
-        remote[r] = int(sizes[foreign].sum())
-        share[r] = float(cost[bounds[r] : bounds[r + 1]].sum()) / total
-    return RemoteReport(n_ranks, bounds, owned, remote, share)

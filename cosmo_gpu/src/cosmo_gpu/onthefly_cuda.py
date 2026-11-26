@@ -6,17 +6,14 @@ list, so branches on the task kind are uniform across the warp; each lane sums i
 in registers over all tasks (pn, pp, nn) and writes it once. This is gather only: no atomics,
 a fixed summation order (task, proton entry, neutron entry), so reruns are bitwise equal.
 
-The default "lean" pn path computes per-vector base pointers once per task, uses 32-bit offsets
-inside a block, hoists the identity cases out of the inner loops and applies signs by flipping
-the sign bit; jump entries are packed into one 64-bit load on the device; and the launch caps
-registers (``default_launch``) to raise occupancy. Nsight Compute showed the original kernel
+The pn path computes per-vector base pointers once per task, uses 32-bit offsets inside a
+block, hoists the identity cases out of the inner loops and applies signs by flipping the sign
+bit; jump entries are packed into one 64-bit load on the device; and the launch caps registers
+(``default_launch``) to raise occupancy. Nsight Compute showed the first version of the kernel
 issue-bound (about 110 warp instructions per pn entry step, 6% of DRAM bandwidth, 41%
-occupancy); these changes are 1.4 to 1.6x faster on H200 and A100. ``lean=False,
-packed=False, threads=128, min_blocks=1`` is the original kernel, kept as a reference.
+occupancy); these changes made it 1.4 to 1.6x faster on H200 and A100.
 
-The vector layout is a compile-time choice: ``"rows"`` is the ABI's ``(nvec, D)``;
-``"interleaved"`` is ``(D, nvec)`` (measured slower on H200; kept for experiments; the lean
-path applies to "rows" only).
+Vectors are rows: ``x`` and ``y`` are ``(nvec, D)``, as in the ABI.
 """
 
 from __future__ import annotations
@@ -39,12 +36,6 @@ THREADS = 128
 CAP_MAX_NVEC = 4  # the register cap of default_launch applies up to this many vectors
 
 KERNEL = r"""
-#ifndef PACKED
-#define PACKED 0
-#endif
-#ifndef LEAN
-#define LEAN 0
-#endif
 #ifndef MINBLOCKS
 #define MINBLOCKS 1
 #endif
@@ -57,21 +48,12 @@ __device__ __forceinline__ double signed_by(double v, int o) {
     return __longlong_as_double(__double_as_longlong(v) ^ ((long long)(o & 0x8000) << 48));
 }
 
-// Jump entry e: source local index and label (sign in bit 15).
-#if PACKED
+// Jump entry e (packed as src << 16 | label): source local index and label (sign in bit 15).
 #define JGET(e, s, o) { \
     const unsigned long long w_ = jump_pk[e]; s = (int)(w_ >> 16); o = (int)(w_ & 0xFFFFull); }
-#else
-#define JGET(e, s, o) { s = jump_src[e]; o = (int)(unsigned short)jump_op[e]; }
-#endif
 
-#if INTERLEAVED
-#define XAT(v, pos) x[(long long)(pos) * NVEC + (v)]
-#define YAT(v, pos) y[(long long)(pos) * NVEC + (v)]
-#else
 #define XAT(v, pos) x[(long long)(v) * x_len + (pos)]
 #define YAT(v, pos) y[(long long)(v) * y_len + (pos)]
-#endif
 
 extern "C" __global__ void __launch_bounds__(TPB, MINBLOCKS) apply_tables(
     const int* __restrict__ item_block, const int* __restrict__ item_k0, const long long n_items,
@@ -83,7 +65,6 @@ extern "C" __global__ void __launch_bounds__(TPB, MINBLOCKS) apply_tables(
     const int* __restrict__ task_pjump, const int* __restrict__ task_njump,
     const int* __restrict__ task_coupling, const signed char* __restrict__ task_kind,
     const long long* __restrict__ jump_table_start, const long long* __restrict__ jump_row_ptr,
-    const int* __restrict__ jump_src, const short* __restrict__ jump_op,
     const unsigned long long* __restrict__ jump_pk,
     const long long* __restrict__ coup_start, const int* __restrict__ coup_ncol,
     const double* __restrict__ coup_data,
@@ -147,9 +128,9 @@ extern "C" __global__ void __launch_bounds__(TPB, MINBLOCKS) apply_tables(
                     n_lo = jump_row_ptr[nb];
                     n_hi = jump_row_ptr[nb + 1];
                 }
-#if LEAN && !INTERLEAVED
-                // lean path: per-vector base pointers once per task, 32-bit offsets inside the
-                // block, identity cases hoisted out of the loops, signs applied by bit flips
+                // per-vector base pointers once per task, 32-bit offsets inside the block,
+                // identity cases hoisted out of the loops, signs applied by bit flips; a task
+                // with both jumps identity never occurs (CudaOperator checks)
                 const double* xb[NVEC];
                 #pragma unroll
                 for (int v = 0; v < NVEC; ++v) xb[v] = x + (long long)v * x_len + off_s;
@@ -192,34 +173,6 @@ extern "C" __global__ void __launch_bounds__(TPB, MINBLOCKS) apply_tables(
                         for (int v = 0; v < NVEC; ++v) acc[v] = fma(val, xb[v][xs], acc[v]);
                     }
                 }
-#else
-                for (long long pe = p_lo; pe < p_hi; ++pe) {
-                    long long i_src = ip, vrow = cs;
-                    double sp = 1.0;
-                    if (pj >= 0) {
-                        int s_, o;
-                        JGET(pe, s_, o);
-                        i_src = s_;
-                        vrow = cs + (long long)(o & 0x7FFF) * ncol;
-                        if (o & 0x8000) sp = -1.0;
-                    }
-                    const long long xrow = off_s + i_src * dns;
-                    for (long long ne = n_lo; ne < n_hi; ++ne) {
-                        long long j_src = jn;
-                        double val = sp * coup_data[vrow];
-                        if (nj >= 0) {
-                            int s_, o;
-                            JGET(ne, s_, o);
-                            j_src = s_;
-                            val = sp * coup_data[vrow + (o & 0x7FFF)];
-                            if (o & 0x8000) val = -val;
-                        }
-                        const long long xs = xrow + j_src;
-                        #pragma unroll
-                        for (int v = 0; v < NVEC; ++v) acc[v] += val * XAT(v, xs);
-                    }
-                }
-#endif
             }
         }
         #pragma unroll
@@ -233,23 +186,13 @@ extern "C" __global__ void __launch_bounds__(TPB, MINBLOCKS) apply_tables(
 
 
 @cache
-def _kernel(
-    nvec: int,
-    interleaved: bool,
-    packed: bool,
-    lean: bool = False,
-    threads: int = THREADS,
-    min_blocks: int = 1,
-) -> cp.RawKernel:
-    """Compile (once per vector count, layout and variant) and return the kernel."""
+def _kernel(nvec: int, threads: int, min_blocks: int) -> cp.RawKernel:
+    """Compile (once per vector count and launch bounds) and return the kernel."""
     mod = cp.RawModule(
         code=KERNEL,
         options=(
             "-std=c++14",
             f"-DNVEC={nvec}",
-            f"-DINTERLEAVED={int(interleaved)}",
-            f"-DPACKED={int(packed)}",
-            f"-DLEAN={int(lean)}",
             f"-DTPB={threads}",
             f"-DMINBLOCKS={min_blocks}",
         ),
@@ -297,15 +240,12 @@ class CudaOperator:
     def __init__(
         self,
         tables: OperatorTables,
-        layout: str = "rows",
-        packed: bool = True,
         threads: int | None = None,
-        lean: bool = True,
         min_blocks: int | None = None,
         dst_blocks: tuple[int, int] | None = None,
         src_bounds: NDArray[np.int64] | None = None,
     ) -> None:
-        """Upload ``tables``; the keyword options select kernel variants (see the module).
+        """Upload ``tables``; ``threads`` and ``min_blocks`` override ``default_launch``.
 
         ``dst_blocks`` limits the operator to a range of destination blocks (one rank of a
         distributed run): work items exist only there, and ``apply`` accepts only sub-ranges.
@@ -314,18 +254,16 @@ class CudaOperator:
         list by source owner, so a ring step reads only the tasks of the chunk it holds instead
         of skipping the others; ``apply`` then accepts exactly those source ranges.
         """
-        if layout not in ("rows", "interleaved"):
-            msg = f"layout must be 'rows' or 'interleaved', not {layout!r}"
+        t = tables
+        both_identity = (t.task_kind == 0) & (t.task_pjump < 0) & (t.task_njump < 0)
+        if both_identity.any():  # the kernel has no branch for it (build_tasks never emits one)
+            msg = f"{int(both_identity.sum())} pn tasks have identity proton and neutron jumps"
             raise ValueError(msg)
         t0 = time.perf_counter()
         self.tables = tables
-        self.layout = layout
-        self.packed = packed
         d_threads, d_min_blocks = default_launch()
         self.threads = d_threads if threads is None else threads
-        self.lean = lean
         self.min_blocks = d_min_blocks if min_blocks is None else min_blocks
-        t = tables
         dst, src = t.dst, t.src
         self.dst_blocks = dst_blocks if dst_blocks is not None else (0, dst.n_blocks)
         block, k0, self.items_first = _work_items(t, *self.dst_blocks)
@@ -342,7 +280,6 @@ class CudaOperator:
         pk = (np.asarray(t.jump_src, dtype=np.uint64) << np.uint64(16)) | np.asarray(
             t.jump_op, dtype=np.int16
         ).view(np.uint16).astype(np.uint64)
-        self._jump_pk = dev(pk) if packed else dev(np.zeros(1, dtype=np.uint64))
         self._args = (
             i64(dst.block_offset),
             i32(dst.block_psub),
@@ -360,10 +297,7 @@ class CudaOperator:
             dev(np.ascontiguousarray(t.task_kind, dtype=np.int8)),
             i64(t.jump_table_start),
             i64(t.jump_row_ptr),
-            # the packed kernel reads only jump_pk: do not keep the unpacked copy on the device
-            i32(t.jump_src if not packed else np.zeros(1, np.int32)),
-            dev(np.ascontiguousarray(t.jump_op if not packed else np.zeros(1), dtype=np.int16)),
-            self._jump_pk,
+            dev(pk),
             i64(t.coup_start),
             i32(t.coup_ncol),
             dev(np.ascontiguousarray(t.coup_data, dtype=np.float64)),
@@ -430,23 +364,22 @@ class CudaOperator:
     ) -> None:
         """Raw ABI call on device arrays.
 
-        ``x`` holds the source blocks of ``src_range`` only; layout ``(nvec, width)`` for "rows"
-        or ``(width, nvec)`` for "interleaved". ``y`` likewise holds either the full destination
-        dimension or exactly the blocks of ``dst_range`` (a shard, as on one rank of a
-        distributed run). Outputs outside ``dst_range`` are untouched.
+        ``x`` is ``(nvec, width)`` and holds the source blocks of ``src_range`` only. ``y`` is
+        ``(nvec, n)`` and holds either the full destination dimension or exactly the blocks of
+        ``dst_range`` (a shard, as on one rank of a distributed run). Outputs outside
+        ``dst_range`` are untouched.
         """
         t = self.tables
         dst, src = t.dst, t.src
         d0, d1 = dst_range if dst_range is not None else self.dst_blocks
         s0, s1 = src_range if src_range is not None else (0, src.n_blocks)
         width = int(src.block_offset[s1] - src.block_offset[s0])
-        inter = self.layout == "interleaved"
-        nvec = x.shape[1] if inter else x.shape[0]
-        want_x = (width, nvec) if inter else (nvec, width)
-        y_len = int(y.shape[0] if inter else y.shape[1])
+        nvec = x.shape[0]
+        want_x = (nvec, width)
+        y_len = int(y.shape[1])
         shard = int(dst.block_offset[d1] - dst.block_offset[d0])
         y0 = int(dst.block_offset[d0]) if y_len == shard and y_len != dst.dim else 0
-        want_y = (y_len, nvec) if inter else (nvec, y_len)
+        want_y = (nvec, y_len)
         if x.shape != want_x or y.shape != want_y or y_len not in (dst.dim, shard):
             msg = (
                 f"x must be {want_x} and y must hold {dst.dim} (full) or {shard} (dst_range) "
@@ -473,7 +406,7 @@ class CudaOperator:
                 msg = f"src_range {(s0, s1)} is not one of {sorted(self._chunk_tasks)}"
                 raise ValueError(msg)
             args = args[:_TASK_ARGS] + tasks + args[_TASK_ARGS + 6 :]
-        _kernel(nvec, inter, self.packed, self.lean, threads, min_blocks)(
+        _kernel(nvec, threads, min_blocks)(
             (blocks,),
             (threads,),
             (
@@ -494,32 +427,25 @@ class CudaOperator:
         )
 
     def matvec(self, X: DeviceArray) -> DeviceArray:
-        """``X O^T`` for a device block of row vectors ``(nvec, D)`` (transposes if interleaved)."""
+        """``X O^T`` for a device block of row vectors ``(nvec, D)``."""
         X = cp.ascontiguousarray(cp.atleast_2d(cp.asarray(X, dtype=cp.float64)))
-        if self.layout == "interleaved":
-            Xt = cp.ascontiguousarray(X.T)
-            Yt = cp.empty((self.tables.dst.dim, X.shape[0]))
-            self.apply(Xt, Yt)
-            return cp.ascontiguousarray(Yt.T)
         Y = cp.empty((X.shape[0], self.tables.dst.dim))
         self.apply(X, Y)
         return Y
 
 
-def hamiltonian_cuda(
-    basis: MBasis, inter: MSchemeInteraction, layout: str = "rows"
-) -> CudaOperator:
+def hamiltonian_cuda(basis: MBasis, inter: MSchemeInteraction) -> CudaOperator:
     """H on ``basis`` on the GPU; ``setup_seconds`` covers the tables and the upload."""
     t0 = time.perf_counter()
-    op = CudaOperator(hamiltonian_tables(basis, inter), layout)
+    op = CudaOperator(hamiltonian_tables(basis, inter))
     op.setup_seconds = time.perf_counter() - t0
     return op
 
 
-def jplus_cuda(basis: MBasis, layout: str = "rows") -> CudaOperator:
+def jplus_cuda(basis: MBasis) -> CudaOperator:
     """J+ from ``basis`` (2M) to the basis with 2M + 2, on the GPU."""
     tables, _ = jplus_tables(basis)
-    return CudaOperator(tables, layout)
+    return CudaOperator(tables)
 
 
 def j_expectation_cuda(vectors: DeviceArray, jplus: CudaOperator, m2: int) -> NDArray[np.float64]:

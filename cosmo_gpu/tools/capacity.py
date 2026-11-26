@@ -17,9 +17,9 @@ import time
 from pathlib import Path
 
 import numpy as np
+from remote_fraction import remote_fraction  # tools/remote_fraction.py, next to this script
 
 from cosmo_gpu.basis import build_basis
-from cosmo_gpu.distribution import remote_fraction
 from cosmo_gpu.interaction import read_interaction, to_mscheme
 from cosmo_gpu.modelspace import load_hamiltonian_spec, load_model_space, parse_nucleus
 from cosmo_gpu.operator_tables import hamiltonian_tables

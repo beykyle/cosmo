@@ -50,7 +50,6 @@ from cosmo_gpu.truncation import OccupationRule, make_truncation, parse_hw, pars
 
 DENSE_LIMIT = 2000
 OTF_LIMIT = 200_000  # 'auto' uses the on-the-fly matvec above this dimension
-GPU_LAYOUT = "rows"  # vector layout of the GPU kernel (see onthefly_cuda)
 BAD_SPIN_TOL = 1e-4
 
 
@@ -151,8 +150,8 @@ def _levels_gpu(
     )
 
     t0 = time.perf_counter()
-    H = hamiltonian_cuda(basis, inter, GPU_LAYOUT)
-    jop = jplus_cuda(basis, GPU_LAYOUT)
+    H = hamiltonian_cuda(basis, inter)
+    jop = jplus_cuda(basis)
     cp.cuda.Device().synchronize()
     t["build_tables"] = time.perf_counter() - t0
     t0 = time.perf_counter()

@@ -34,10 +34,9 @@ class OnTheFlyOperator:
         if n_chunks is None:
             n_chunks = CHUNKS_PER_THREAD * numba.get_num_threads()
         n_chunks = max(1, min(n_chunks, nb))
-        self.chunk_bounds = (
-            partition_blocks(block_costs(t), n_chunks) if nb else np.zeros(1, np.int64)
-        )
-        self.cost = float(block_costs(t).sum()) if nb else 0.0
+        cost = block_costs(t) if nb else np.zeros(0)
+        self.chunk_bounds = partition_blocks(cost, n_chunks) if nb else np.zeros(1, np.int64)
+        self.cost = float(cost.sum())
         self.setup_seconds = 0.0
 
     @property

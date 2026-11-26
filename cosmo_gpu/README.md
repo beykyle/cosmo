@@ -129,9 +129,11 @@ sbatch tests/data/kshell/kshell.sb                           # run kshell.exe ->
 `gen_partition`, so truncated dimensions are KSHELL's own, and reads eigenvalues at full
 precision from the `.wav` header (the log prints only 5–6 decimals).
 
-## GPU smoke test
+## GPU checks
 
-`tools/gpu/gpu_smoke.sb` runs `python -m cosmo_gpu.gpu_smoke` on one GPU per job (see the script
-header for the five ICER GPU types). It needs a separate environment with the `gpu` extra,
-created once on the login node: `UV_PROJECT_ENVIRONMENT=.venv-gpu uv sync --locked --extra gpu`.
-Results are in `tools/gpu/smoke_results.jsonl`.
+GPU runs need a separate environment with the `gpu` extra, created once on the login node:
+`UV_PROJECT_ENVIRONMENT=.venv-gpu uv sync --locked --extra gpu`. `tools/gpu/gpu_tests.sb` runs
+`tests/test_gpu.py` on one GPU. The stage-0b smoke test (an FP64 CSR gather `RawKernel` and
+block Lanczos on `CupyBackend` against NumPy, on V100, V100S, A100, L40S and H200) is recorded
+in `tools/gpu/smoke_results.jsonl` and summarized in `docs/design-plan.md`; its script was
+removed in stage 5.1.
