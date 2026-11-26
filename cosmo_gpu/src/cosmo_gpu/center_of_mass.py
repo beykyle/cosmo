@@ -107,9 +107,20 @@ def cm_interaction(space: ModelSpace) -> MSchemeInteraction:
             "center-of-mass motion is not separable there, and N_cm is only approximate",
             stacklevel=2,
         )
-    nm = space.n_morbits
     e = np.array([2 * o.n + o.l for o in space.orbits])[space.morb_orbit].astype(np.float64)
-    F = _pair_operator(space)
+    return pair_interaction(space, e, _pair_operator(space))
+
+
+def pair_interaction(
+    space: ModelSpace, spe: NDArray[np.float64], F: NDArray[np.float64]
+) -> MSchemeInteraction:
+    """``sum_i spe + sum_{i<j} f(i, j)`` in pn m-scheme form, same for both species.
+
+    ``spe`` is the one-body diagonal per m-orbit and ``F[a, b, c, d] = <a b|f|c d>`` the
+    pair operator for distinguishable particles (a, c: particle 1).
+    """
+    nm = space.n_morbits
+    e = spe
     W = F - F.transpose(0, 1, 3, 2)  # antisymmetrized like-particle <c1 c2|O|a1 a2>
     upper = np.triu(np.ones((nm, nm), dtype=bool), k=1)
     keep = (np.abs(W) > ZERO_TOL) & upper[:, :, None, None] & upper[None, None, :, :]
