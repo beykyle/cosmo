@@ -30,15 +30,15 @@ def test_all_states_have_good_j_and_match_lanczos(nucleus: str):
         np.testing.assert_allclose(sp.energies[:10], low.eigenvalues, atol=1e-10)
 
 
-def test_degenerate_states_of_different_j_come_out_unmixed():
-    """J^2 splits degeneracies: with alpha = 0 a degenerate pair may mix J, never with alpha."""
-    s = build_system("20Ne", "sd", "usdb")
-    sp = all_states(s.basis, s.inter, alpha=0.3)
-    j2 = np.rint(2 * sp.spins).astype(int)
-    assert set(np.unique(j2).tolist()) <= set(range(0, 18, 2))  # even A: integer J
-    # J multiplicities at M = 0 are consistent: n(J) states of each J
-    counts = np.bincount(j2 // 2)
-    assert counts.sum() == s.basis.dim
+def test_every_vector_is_j_pure():
+    """alpha J^2 can bring states of different J close (22Ne: J=1 and J=7 within 1.3e-7 MeV)
+    and LAPACK then mixes them; the residual |(J^2 - J(J+1)) psi| catches what <J^2> cannot."""
+    from cosmo_gpu.spectroscopy import j_purity
+
+    for nucleus in ("21Ne", "22Ne"):
+        s = build_system(nucleus, "sd", "usdb")
+        sp = all_states(s.basis, s.inter)
+        assert float(j_purity(s.basis, sp).max()) < 1e-9
 
 
 def test_dimension_limit(monkeypatch):
@@ -50,30 +50,34 @@ def test_dimension_limit(monkeypatch):
         spectroscopy.all_states(s.basis, s.inter)
 
 
-def test_batched_amplitudes_satisfy_both_sum_rules_for_every_state():
-    """17O -> 18O -> 19O (neutrons, sd), every state and orbit:
-    sum_f |<f||a+_j||i>|^2 / (2 J_i + 1) = (2j + 1) - <n_j>_i over 19O (addition) and
-    = <n_j>_i over 17O (removal), for every 18O state i; and the batched amplitudes equal the
-    per-pair ones (operators.spectroscopic_factor)."""
-    from cosmo_gpu.operators import State, expectation, number, spectroscopic_factor
+@pytest.mark.parametrize(
+    ("low", "mid", "high", "proton"),
+    [("17O", "18O", "19O", False), ("19F", "20Ne", "21Na", True), ("20Ne", "21Ne", "22Ne", False)],
+    ids=["neutrons-even", "protons", "neutrons-odd-A"],
+)
+def test_batched_amplitudes_satisfy_both_sum_rules_for_every_state(low, mid, high, proton):
+    """low -> mid -> high, every state and orbit: sum_f |<f||a+_j||i>|^2 / (2 J_i + 1) =
+    (2j + 1) - <n_j>_i over ``high`` (addition) and = <n_j>_i over ``low`` (removal), for every
+    ``mid`` state i (21Ne: odd A, J != 0); and the batched amplitudes equal the per-pair ones."""
+    from cosmo_gpu.operators import State, number, spectroscopic_factor, tensor_matrix
     from cosmo_gpu.spectroscopy import addition_amplitudes
 
-    sp = {a: all_states(*_sys(f"{a}O")) for a in (17, 18, 19)}
-    space = sp[18].basis.space
-    ji = 2 * sp[18].spins + 1  # 2 J_i + 1
-    states = [
-        State(v, sp[18].basis, round(2 * j))
-        for v, j in zip(sp[18].vectors, sp[18].spins, strict=True)
-    ]
+    sp = {k: all_states(*_sys(k)) for k in (low, mid, high)}
+    m = sp[mid]
+    space = m.basis.space
+    ji = 2 * m.spins + 1  # 2 J_i + 1
     for orbit, o in enumerate(space.orbits):
-        n_j = np.array([expectation(number(space, orbit, False), s) for s in states])
-        up = addition_amplitudes(space, orbit, False, sp[18], sp[19])  # (19O, 18O)
-        down = addition_amplitudes(space, orbit, False, sp[17], sp[18])  # (18O, 17O)
+        nop = tensor_matrix(number(space, orbit, proton), 0, m.basis, m.basis)
+        n_j = np.einsum("ij,ij->i", m.vectors, nop.matvec(m.vectors))
+        up = addition_amplitudes(space, orbit, proton, m, sp[high])  # (high, mid)
+        down = addition_amplitudes(space, orbit, proton, sp[low], m)  # (mid, low)
         np.testing.assert_allclose((up**2).sum(axis=0) / ji, (o.j2 + 1) - n_j, atol=1e-10)
         np.testing.assert_allclose((down**2).sum(axis=1) / ji, n_j, atol=1e-10)
+        si = State(m.vectors[0], m.basis, round(2 * m.spins[0]))
         for f in (0, 3):  # spot check against the per-pair route
-            sf = State(sp[19].vectors[f], sp[19].basis, round(2 * sp[19].spins[f]))
-            s_pair = spectroscopic_factor(space, orbit, False, states[0], sf)
+            h = sp[high]
+            sf = State(h.vectors[f], h.basis, round(2 * h.spins[f]))
+            s_pair = spectroscopic_factor(space, orbit, proton, si, sf)
             np.testing.assert_allclose(up[f, 0] ** 2 / (sf.j2 + 1), s_pair, atol=1e-10)
 
 

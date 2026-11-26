@@ -21,7 +21,7 @@ from cosmo_gpu.basis import build_basis
 from cosmo_gpu.interaction import read_interaction, to_mscheme
 from cosmo_gpu.modelspace import load_hamiltonian_spec, load_model_space
 from cosmo_gpu.operators import number, tensor_matrix
-from cosmo_gpu.spectroscopy import addition_amplitudes, all_states
+from cosmo_gpu.spectroscopy import addition_amplitudes, all_states, j_purity
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -41,10 +41,12 @@ def main(device: str) -> int:
         dt = time.perf_counter() - t0
         sp = spectra[a]
         bad_j = float(np.abs(2 * sp.spins - np.rint(2 * sp.spins)).max())
+        purity = float(j_purity(basis, sp).max())  # |(J^2 - J(J+1)) psi|: linear in mixing
         rec[f"{a}Mg"] = {
             "dim": basis.dim,
             "seconds": round(dt, 1),
             "worst_2J_off": bad_j,
+            "worst_j_purity": purity,
             "E0": float(sp.energies[0]),
         }
         print(a, rec[f"{a}Mg"], flush=True)

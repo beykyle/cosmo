@@ -10,6 +10,7 @@ every eigenvector has good J. The energies are ``E = lambda - alpha J(J+1)``, wi
 
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass
 
 import numpy as np
@@ -20,10 +21,8 @@ from numpy.typing import NDArray
 from cosmo_gpu.basis import MBasis
 from cosmo_gpu.interaction import MSchemeInteraction
 from cosmo_gpu.modelspace import ModelSpace
-from cosmo_gpu.onthefly import OnTheFlyOperator
 from cosmo_gpu.operator_tables import expand_to_csr, hamiltonian_tables, jplus_tables
 from cosmo_gpu.operators import (
-    THREEJ_MIN,
     MatrixCache,
     State,
     creation_matrix,
@@ -31,7 +30,8 @@ from cosmo_gpu.operators import (
     threej,
 )
 
-DENSE_MAX = 60_000  # above this the two dense arrays need more than about 57 GB
+DENSE_MAX = 60_000  # about 3 D^2 float64 at the peak: 86 GB plus LAPACK workspace
+THREEJ_SAFE = 1e-3  # smaller 3j factors go through J+ ladders (division would amplify rounding)
 
 
 @dataclass
@@ -49,22 +49,58 @@ def _j_of(jsq: NDArray[np.float64]) -> NDArray[np.float64]:
     return 0.5 * (np.sqrt(1.0 + 4.0 * np.maximum(jsq, 0.0)) - 1.0)
 
 
-def j_squared(basis: MBasis, vectors: NDArray[np.float64]) -> NDArray[np.float64]:
-    """``<J^2>`` of each row of ``vectors`` (``|J+ psi|^2 + M(M+1)``, J+ on the fly)."""
-    tables, _ = jplus_tables(basis)
-    jp = OnTheFlyOperator(tables).matvec(vectors)
-    m = basis.m2 / 2.0
-    norm = np.einsum("ij,ij->i", vectors, vectors)
-    jsq: NDArray[np.float64] = np.einsum("ij,ij->i", jp, jp) / norm + m * (m + 1.0)
-    return jsq
+CLUSTER_GAP = 1e-3  # MeV: eigenvalues of H + alpha J^2 closer than this are re-separated in J
 
 
-def j_squared_matrix(basis: MBasis) -> NDArray[np.float64]:
-    """Dense ``J^2 = J- J+ + M(M+1) = J+^T J+ + M(M+1)`` on ``basis``."""
+def _jplus_csr(basis: MBasis) -> sp.csr_matrix:
+    """J+ from ``basis`` to the basis with 2M + 2, as a sparse matrix."""
     tables, _ = jplus_tables(basis)
-    jp = expand_to_csr(tables)
-    m = basis.m2 / 2.0
-    return np.asarray((jp.T @ jp).toarray()) + m * (m + 1.0) * np.eye(basis.dim)
+    return expand_to_csr(tables)
+
+
+def _separate_j(
+    lam: NDArray[np.float64],
+    vectors: NDArray[np.float64],
+    H: sp.csr_matrix,
+    jp: sp.csr_matrix,
+    m2: int,
+    alpha: float,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Make every eigenvector exactly J-pure; return ``(energies, J(J+1))`` (vectors in place).
+
+    The shift alpha J^2 splits states of different J that are degenerate in H, but it can bring
+    others close together (22Ne: a J=1 and a J=7 state 1.3e-7 MeV apart), and LAPACK mixes
+    such pairs at about eps |A| / gap. The mixing is linear in the amplitudes but quadratic in
+    <J^2>, so it hides from a good-J check while spoiling sum rules (1e-9 instead of 1e-11).
+    Within each run of eigenvalues closer than ``CLUSTER_GAP``, J^2 is diagonalized, then H
+    within each group of equal J.
+    """
+    m = m2 / 2.0
+    n = len(lam)
+    jsq = np.empty(n)
+    for a in range(0, n, 2048):  # <J^2> of every vector, in batches (exact for singletons)
+        jv = jp @ vectors[a : a + 2048].T
+        jsq[a : a + 2048] = np.einsum("ij,ij->j", jv, jv) + m * (m + 1.0)
+    energies = lam - alpha * jsq
+    starts = np.concatenate([[0], np.flatnonzero(np.diff(lam) > CLUSTER_GAP) + 1, [n]])
+    for a, b in itertools.pairwise(starts):
+        if b - a == 1:
+            continue
+        V = vectors[a:b]
+        jv = jp @ V.T
+        J2 = jv.T @ jv + m * (m + 1.0) * np.eye(b - a)
+        j_vals, U = sla.eigh(J2)
+        V[:] = U.T @ V
+        js = 0.5 * (np.sqrt(1.0 + 4.0 * np.maximum(j_vals, 0.0)) - 1.0)
+        labels = np.rint(2 * js).astype(int)
+        for lab in np.unique(labels):
+            g = a + np.flatnonzero(labels == lab)
+            W = vectors[g]
+            e, R = sla.eigh(W @ (H @ W.T))
+            vectors[g] = R.T @ W
+            energies[g] = e
+            jsq[g] = (lab / 2.0) * (lab / 2.0 + 1.0)
+    return energies, jsq
 
 
 def all_states(
@@ -74,6 +110,10 @@ def all_states(
 
     ``alpha`` (MeV) shifts each J by ``alpha J(J+1)`` during the diagonalization only; any
     positive value splits degenerate states of different J. ``gpu`` diagonalizes with CuPy.
+    Near-degenerate eigenvalues of the shifted matrix are then re-separated in J
+    (``_separate_j``), so every vector is J-pure to rounding. Peak memory is about three
+    D x D float64 arrays plus the eigensolver's workspace (63 GB at D = 44,133 measured
+    before the in-place build; about 47 GB with it).
 
     Raises
     ------
@@ -83,20 +123,41 @@ def all_states(
     if basis.dim > DENSE_MAX:
         msg = f"dimension {basis.dim} is above DENSE_MAX={DENSE_MAX} for a dense solve"
         raise ValueError(msg)
-    A = expand_to_csr(hamiltonian_tables(basis, inter)).toarray()
-    A += alpha * j_squared_matrix(basis)
+    H = expand_to_csr(hamiltonian_tables(basis, inter))
+    jp = _jplus_csr(basis)
+    A = H.toarray()
+    J2 = (jp.T @ jp).tocoo()
+    A[J2.row, J2.col] += alpha * J2.data  # J- J+ added in place: no second dense array
+    m = basis.m2 / 2.0
+    A.flat[:: basis.dim + 1] += alpha * m * (m + 1.0)
+    del J2
     if gpu:
         import cupy as cp
 
         lam_d, vec_d = cp.linalg.eigh(cp.asarray(A))
-        lam, vec = cp.asnumpy(lam_d), cp.asnumpy(vec_d)
+        del A
+        lam, vectors = cp.asnumpy(lam_d), cp.asnumpy(vec_d.T.copy())
+        del lam_d, vec_d
     else:
         lam, vec = sla.eigh(A, overwrite_a=True, check_finite=False, driver="evr")
-    vectors = np.ascontiguousarray(vec.T)
-    jsq = j_squared(basis, vectors)
-    energies = lam - alpha * jsq
+        del A
+        vectors = np.ascontiguousarray(vec.T)
+        del vec
+    energies, jsq = _separate_j(lam, vectors, H, jp, basis.m2, alpha)
     order = np.argsort(energies, kind="stable")
     return Spectrum(basis, energies[order], _j_of(jsq[order]), vectors[order])
+
+
+def j_purity(basis: MBasis, spectrum: Spectrum) -> NDArray[np.float64]:
+    """Residuals ``|(J^2 - J(J+1)) psi|`` of every eigenvector (0 for a J-pure state)."""
+    jp = _jplus_csr(basis)
+    V = spectrum.vectors
+    m = basis.m2 / 2.0
+    jv = jp @ V.T
+    j2v = (jp.T @ jv).T + m * (m + 1.0) * V
+    jj = spectrum.spins * (spectrum.spins + 1.0)
+    out: NDArray[np.float64] = np.linalg.norm(j2v - jj[:, None] * V, axis=1)
+    return out
 
 
 def addition_amplitudes(
@@ -117,29 +178,36 @@ def addition_amplitudes(
     if abs(m2) != 1:
         msg = f"the two bases differ by 2M = {m2}, not one nucleon's 2m = +-1"
         raise ValueError(msg)
+    if high.basis.parity != low.basis.parity * space.orbits[orbit].parity:
+        return np.zeros((len(high.energies), len(low.energies)))
     a = creation_matrix(space, orbit, m2, proton, high.basis, low.basis)
-    C: NDArray[np.float64] = high.vectors @ (a @ low.vectors.T)  # <f M_f| a+_(j,m) |i M_i>
+    out: NDArray[np.float64] = high.vectors @ (a @ low.vectors.T)  # <f M_f| a+_(j,m) |i M_i>
     jf2 = np.rint(2 * high.spins).astype(int)
     ji2 = np.rint(2 * low.spins).astype(int)
-    out = np.zeros_like(C)
-    if high.basis.parity != low.basis.parity * space.orbits[orbit].parity:
-        return out
     mf2, mi2 = high.basis.m2, low.basis.m2
     uf, kf = np.unique(jf2, return_inverse=True)  # a few distinct J: a small table of 3j
     ui, ki = np.unique(ji2, return_inverse=True)
-    w = np.array([[threej(int(a), j2, int(b), -mf2, m2, mi2) for b in ui] for a in uf])
-    tri = np.array([[abs(a - b) <= j2 <= a + b for b in ui] for a in uf])
-    phase = np.where(((uf - mf2) // 2) % 2 == 1, -1.0, 1.0)
-    W = (phase[:, None] * w)[np.ix_(kf, ki)]
-    ok = (tri & (np.abs(w) > THREEJ_MIN))[np.ix_(kf, ki)]
-    out[ok] = C[ok] / W[ok]
+    rows = [np.flatnonzero(kf == x) for x in range(len(uf))]
+    cols = [np.flatnonzero(ki == y) for y in range(len(ui))]
+    ladder: list[tuple[int, int]] = []
+    for x, jf in enumerate(uf):  # turn each (J_f, J_i) block into reduced amplitudes in place
+        phase = -1.0 if ((int(jf) - mf2) // 2) % 2 else 1.0
+        for y, ji in enumerate(ui):
+            block = np.ix_(rows[x], cols[y])
+            w = threej(int(jf), j2, int(ji), -mf2, m2, mi2)
+            if not abs(int(jf) - int(ji)) <= j2 <= int(jf) + int(ji):
+                out[block] = 0.0
+            elif abs(w) > THREEJ_SAFE:
+                out[block] /= phase * w
+            else:  # allowed, but the 3j (nearly) vanishes at these M: ladders, pair by pair
+                out[block] = 0.0
+                ladder += [(int(f), int(i)) for f in rows[x] for i in cols[y]]
     cache = MatrixCache()
 
     def comp(q2: int, dst: MBasis, src: MBasis) -> sp.csr_matrix:
         return creation_matrix(space, orbit, q2, proton, dst, src)
 
-    ladder = tri[np.ix_(kf, ki)] & ~ok  # allowed, but the 3j vanishes at these M
-    for f, i in np.argwhere(ladder):
+    for f, i in ladder:
         si = State(low.vectors[i], low.basis, int(ji2[i]))
         sf = State(high.vectors[f], high.basis, int(jf2[f]))
         out[f, i] = reduced_matrix_element(si, sf, comp, j2, cache)
