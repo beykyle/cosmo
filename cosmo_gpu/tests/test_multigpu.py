@@ -204,12 +204,10 @@ def test_warm_start_from_truncation_and_vectors(comm, tmp_path_factory):
     assert warm.converged
     np.testing.assert_allclose(warm.energies, cold.energies, atol=1e-9)
     # reassemble the shards and check them as eigenvectors of the single-GPU H
+    from cosmo_gpu.distributed import read_vectors
+
     lay = np.load(out / "layout.npz")
-    bounds, offset = lay["bounds"], lay["block_offset"]
-    full = np.zeros((6, basis.dim))
-    for r in range(comm.size):
-        a, b = offset[bounds[r]], offset[bounds[r + 1]]
-        full[:, a:b] = np.load(out / f"vectors_rank{r}.npy")
+    full = read_vectors(out, basis.block_offset)  # back in the built block order
     hy = cp.asnumpy(hamiltonian_cuda(basis, inter).matvec(cp.asarray(full)))
     resid = np.linalg.norm(hy - lay["energies"][:, None] * full, axis=1)
     assert float(resid.max()) < 1e-6
