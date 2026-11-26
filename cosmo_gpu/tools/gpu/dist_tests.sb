@@ -20,6 +20,9 @@ export UV_PROJECT_ENVIRONMENT=.venv-gpu NUMBA_NUM_THREADS=$SLURM_CPUS_PER_TASK
 export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK OPENBLAS_NUM_THREADS=$SLURM_CPUS_PER_TASK  # host-basis GEMMs
 echo "ranks $SLURM_NTASKS on $SLURM_JOB_NUM_NODES node(s)"
 srun --label --gpu-bind=none bash -c 'echo "task $SLURM_PROCID local $SLURM_LOCALID CVD=$CUDA_VISIBLE_DEVICES"; env -u CUDA_VISIBLE_DEVICES nvidia-smi -L'
-srun --label --kill-on-bad-exit=1 --gpu-bind=none env -u CUDA_VISIBLE_DEVICES uv run --no-sync pytest -q -p no:cacheprovider --durations=5 tests/test_multigpu.py "$@" 2>&1 \
-  | grep -v -i "numbawarning\|warnings.warn\|tbb"
+# -v names each test as it runs and --line-buffered shows it at once, so a hang is located;
+# a test run normally takes 1-2 minutes (the slow KSHELL checks about 20)
+srun --label --kill-on-bad-exit=1 --gpu-bind=none env -u CUDA_VISIBLE_DEVICES \
+  timeout "${DIST_TESTS_TIMEOUT:-1800}" uv run --no-sync pytest -v -p no:cacheprovider --durations=5 \
+  tests/test_multigpu.py "$@" 2>&1 | grep --line-buffered -v -i "numbawarning\|warnings.warn\|tbb"
 exit "${PIPESTATUS[0]}"  # the run's status, not grep's
