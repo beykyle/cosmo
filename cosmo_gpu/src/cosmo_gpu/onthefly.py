@@ -127,6 +127,14 @@ class OnTheFlyOperator:
         self.apply(X2, Y)
         return Y
 
+    def __matmul__(self, x: NDArray[np.float64]) -> NDArray[np.float64]:
+        """``O @ x`` for one vector, as for a stored matrix."""
+        if np.ndim(x) != 1:
+            msg = "O @ x takes one vector; use matvec for a block of rows"
+            raise ValueError(msg)
+        out: NDArray[np.float64] = self.matvec(x)[0]
+        return out
+
 
 def hamiltonian_operator(basis: MBasis, inter: MSchemeInteraction) -> OnTheFlyOperator:
     """H on ``basis`` from its tables (``setup_seconds`` records the table build)."""

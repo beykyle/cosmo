@@ -30,6 +30,8 @@ from scipy.special import eval_genlaguerre, gammaln
 from cosmo_gpu.basis import MBasis, SpeciesBasis, build_mbasis
 from cosmo_gpu.interaction import clebsch_gordan
 from cosmo_gpu.modelspace import ModelSpace
+from cosmo_gpu.onthefly import OnTheFlyOperator
+from cosmo_gpu.operator_tables import jplus_tables, one_body_tables
 from cosmo_gpu.reference_csr import (
     ANNIHILATE_N,
     ANNIHILATE_P,
@@ -37,10 +39,7 @@ from cosmo_gpu.reference_csr import (
     CREATE_P,
     CX_NP,
     CX_PN,
-    OperatorTerms,
     TransferTerms,
-    build_operator,
-    jplus_csr,
     transfer_operator,
 )
 from cosmo_gpu.truncation import make_truncation
@@ -310,19 +309,26 @@ def _basis_at(
     return build_mbasis(template.space, P, N, m2, parity, trunc)
 
 
-def tensor_matrix(op: Tensor, q2: int, dst: MBasis, src: MBasis) -> sp.csr_matrix:
-    """Return the stored matrix of component ``q2`` of ``op`` from ``src`` to ``dst``."""
+type Operator = sp.csr_matrix | OnTheFlyOperator  # either applies to a vector with ``@``
+
+
+def _jplus(basis: MBasis) -> tuple[OnTheFlyOperator, MBasis]:
+    """J+ on the fly from ``basis`` and the basis with 2M + 2."""
+    tables, up = jplus_tables(basis)
+    return OnTheFlyOperator(tables), up
+
+
+def tensor_matrix(op: Tensor, q2: int, dst: MBasis, src: MBasis) -> Operator:
+    """Return component ``q2`` of ``op`` from ``src`` to ``dst``.
+
+    Particle-conserving operators are applied on the fly from operator tables; charge
+    exchange is a stored matrix (until the rectangular tables of stage 6b).
+    """
     mp, mn = op.matrices(q2)
-    if op.kind == "conserving":
-        rows_p = np.argwhere(np.abs(mp) > ZERO).astype(np.int32)
-        rows_n = np.argwhere(np.abs(mn) > ZERO).astype(np.int32)
-        terms = OperatorTerms(
-            ob_p=rows_p,
-            ob_p_v=mp[rows_p[:, 0], rows_p[:, 1]],
-            ob_n=rows_n,
-            ob_n_v=mn[rows_n[:, 0], rows_n[:, 1]],
-        )
-        return build_operator(dst, src, terms)
+    if op.kind == "conserving":  # on the fly from operator tables: no stored matrix
+        p_terms = [(int(c), int(a), float(mp[c, a])) for c, a in np.argwhere(np.abs(mp) > ZERO)]
+        n_terms = [(int(c), int(a), float(mn[c, a])) for c, a in np.argwhere(np.abs(mn) > ZERO)]
+        return OnTheFlyOperator(one_body_tables(dst, src, p_terms, n_terms))
     kind = CX_PN if op.kind == "cx_pn" else CX_NP
     idx = np.argwhere(np.abs(mp) > ZERO).astype(np.int32)
     return transfer_operator(
@@ -357,7 +363,7 @@ def annihilation_matrix(
 
 def ladder_up(state: State, cache: MatrixCache | None = None) -> State:
     """``|J M+1> = J+ |J M> / sqrt(J(J+1) - M(M+1))`` (J+ reused from ``cache`` if given)."""
-    jp, up = cache.jplus(state.basis) if cache is not None else jplus_csr(state.basis)
+    jp, up = cache.jplus(state.basis) if cache is not None else _jplus(state.basis)
     j2, m2 = state.j2, state.basis.m2
     norm = sqrt((j2 * (j2 + 2) - m2 * (m2 + 2)) / 4.0)
     if norm == 0.0:
@@ -407,16 +413,16 @@ class MatrixCache:
     """
 
     def __init__(self) -> None:
-        self._ops: dict[tuple[int, ...], tuple[MBasis, MBasis, sp.csr_matrix]] = {}
-        self._jp: dict[BasisKey, tuple[MBasis, sp.csr_matrix, MBasis]] = {}
+        self._ops: dict[tuple[int, ...], tuple[MBasis, MBasis, Operator]] = {}
+        self._jp: dict[BasisKey, tuple[MBasis, OnTheFlyOperator, MBasis]] = {}
 
     def operator(
         self,
         q2: int,
         dst: MBasis,
         src: MBasis,
-        build: Callable[[int, MBasis, MBasis], sp.csr_matrix],
-    ) -> sp.csr_matrix:
+        build: Callable[[int, MBasis, MBasis], Operator],
+    ) -> Operator:
         """Component ``q2`` from ``src`` to ``dst``, built once."""
         key = (q2, *_basis_key(dst), *_basis_key(src))
         hit = self._ops.get(key)
@@ -425,12 +431,12 @@ class MatrixCache:
             self._ops[key] = hit
         return hit[2]
 
-    def jplus(self, basis: MBasis) -> tuple[sp.csr_matrix, MBasis]:
+    def jplus(self, basis: MBasis) -> tuple[OnTheFlyOperator, MBasis]:
         """J+ from ``basis`` and the 2M + 2 basis, built once per basis."""
         key = _basis_key(basis)
         hit = self._jp.get(key)
         if hit is None:
-            jp, up = jplus_csr(basis)
+            jp, up = _jplus(basis)
             hit = (basis, jp, up)
             self._jp[key] = hit
         return hit[1], hit[2]
@@ -439,7 +445,7 @@ class MatrixCache:
 def reduced_matrix_element(
     i: State,
     f: State,
-    component: Callable[[int, MBasis, MBasis], sp.csr_matrix],
+    component: Callable[[int, MBasis, MBasis], Operator],
     k2: int,
     cache: MatrixCache | None = None,
 ) -> float:
