@@ -8,15 +8,62 @@ from __future__ import annotations
 
 import sys
 import time
+from dataclasses import dataclass
+
+import numpy as np
+from numpy.typing import NDArray
 
 from cosmo_gpu.basis import build_basis
-from cosmo_gpu.distribution import block_costs, remote_fraction
+from cosmo_gpu.distribution import block_costs, partition_blocks
 from cosmo_gpu.interaction import read_interaction, to_mscheme
 from cosmo_gpu.modelspace import load_hamiltonian_spec, load_model_space, parse_nucleus
-from cosmo_gpu.operator_tables import hamiltonian_tables
+from cosmo_gpu.operator_tables import OperatorTables, hamiltonian_tables
 from cosmo_gpu.truncation import make_truncation
 
 RANKS = (2, 4, 8)
+
+
+@dataclass(frozen=True)
+class RemoteReport:
+    """Source data each rank receives in one matvec (per vector, FP64)."""
+
+    n_ranks: int
+    bounds: NDArray[np.int64]
+    owned_states: NDArray[np.int64]
+    remote_states: NDArray[np.int64]
+    cost_share: NDArray[np.float64]
+
+    @property
+    def remote_fraction(self) -> NDArray[np.float64]:
+        """Received states over the full dimension, per rank."""
+        return self.remote_states / max(1, int(self.owned_states.sum()))
+
+    @property
+    def remote_bytes(self) -> NDArray[np.int64]:
+        """Received bytes per rank per vector."""
+        return self.remote_states * 8
+
+
+def remote_fraction(t: OperatorTables, n_ranks: int) -> RemoteReport:
+    """Partition ``t``'s destination blocks over ``n_ranks`` and count remote source states."""
+    if t.dst is not t.src:
+        msg = "remote fraction is defined for square operators (x and y split alike)"
+        raise ValueError(msg)
+    cost = block_costs(t)
+    bounds = partition_blocks(cost, n_ranks)
+    owner = np.searchsorted(bounds, np.arange(t.dst.n_blocks), side="right") - 1
+    sizes = np.diff(t.dst.block_offset)
+    owned = np.array([sizes[bounds[r] : bounds[r + 1]].sum() for r in range(n_ranks)], np.int64)
+    remote = np.zeros(n_ranks, np.int64)
+    share = np.zeros(n_ranks)
+    total = max(float(cost.sum()), 1.0)
+    for r in range(n_ranks):
+        lo, hi = t.task_ptr[bounds[r]], t.task_ptr[bounds[r + 1]]
+        need = np.unique(t.task_src_block[lo:hi])
+        foreign = need[owner[need] != r]
+        remote[r] = int(sizes[foreign].sum())
+        share[r] = float(cost[bounds[r] : bounds[r + 1]].sum()) / total
+    return RemoteReport(n_ranks, bounds, owned, remote, share)
 
 
 def report(nucleus: str) -> None:

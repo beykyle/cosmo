@@ -5,6 +5,7 @@ Run on GPU nodes with ``tools/gpu/gpu_tests.sb``.
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 import numpy as np
@@ -22,36 +23,25 @@ from .systems import build_system  # noqa: E402
 from .test_matvec_refs import CASES as REF_CASES  # noqa: E402
 from .test_matvec_refs import TOL, _case, _scale, rel_error  # noqa: E402
 
-LAYOUTS = ["rows", "interleaved"]
 
-
-def test_gather_kernel_matches_numpy():
-    from cosmo_gpu.gpu_smoke import MAX_REL_ERR, run_smoke
-
-    report = run_smoke(n_rows=50_000, nnz_per_row=16, nvec=3)
-    assert report.max_rel_err <= MAX_REL_ERR
-    assert report.lanczos_ok
-
-
-def _cuda_op(name: str, layout: str):
+def _cuda_op(name: str):
     from cosmo_gpu.onthefly_cuda import hamiltonian_cuda
 
     basis, inter, _ = _case(name)
-    return hamiltonian_cuda(basis, inter, layout)
+    return hamiltonian_cuda(basis, inter)
 
 
-@pytest.mark.parametrize("layout", LAYOUTS)
 @pytest.mark.parametrize("name", REF_CASES)
-def test_cuda_matches_frozen_references(name: str, layout: str):
+def test_cuda_matches_frozen_references(name: str):
     _, _, ref = _case(name)
-    Y = cp.asnumpy(_cuda_op(name, layout).matvec(cp.asarray(ref["X"])))
+    Y = cp.asnumpy(_cuda_op(name).matvec(cp.asarray(ref["X"])))
     assert rel_error(Y, ref["Y"], _scale(name)) < TOL
 
 
 @pytest.mark.parametrize("name", REF_CASES)
 def test_cuda_source_chunks_and_destination_range(name: str):
     basis, _, ref = _case(name)
-    op = _cuda_op(name, "rows")
+    op = _cuda_op(name)
     X = cp.asarray(ref["X"])
     Y = cp.full(ref["Y"].shape, np.nan)
     cuts = np.linspace(0, basis.n_blocks, 4).astype(int)
@@ -70,13 +60,12 @@ def test_cuda_source_chunks_and_destination_range(name: str):
     assert np.all(Y2h[:, hi:] == 7.0)
 
 
-@pytest.mark.parametrize("layout", LAYOUTS)
 @pytest.mark.parametrize(
     "spec",
     [("25Mg", "sd", "usdb", None, None), ("20Ne", "spsdpf", "fsu9", -1, (1, 1))],
     ids=["25Mg", "20Ne_1hw-"],
 )
-def test_cuda_matches_cpu_kernel_and_is_deterministic(spec, layout: str):
+def test_cuda_matches_cpu_kernel_and_is_deterministic(spec):
     from cosmo_gpu.onthefly import hamiltonian_operator
     from cosmo_gpu.onthefly_cuda import hamiltonian_cuda
 
@@ -84,7 +73,7 @@ def test_cuda_matches_cpu_kernel_and_is_deterministic(spec, layout: str):
     s = build_system(nucleus, space, ham, parity=parity, hw=hw)
     X = np.random.default_rng(11).standard_normal((4, s.basis.dim))
     cpu = hamiltonian_operator(s.basis, s.inter).matvec(X)
-    op = hamiltonian_cuda(s.basis, s.inter, layout)
+    op = hamiltonian_cuda(s.basis, s.inter)
     g1 = op.matvec(cp.asarray(X))
     g2 = op.matvec(cp.asarray(X))
     assert bool(cp.all(g1 == g2))
@@ -137,28 +126,26 @@ def test_48cr_on_gpu_matches_kshell():
     np.testing.assert_array_equal(np.rint(2 * lev.spins).astype(int), rec["jj"])
 
 
-VARIANTS: dict[str, dict[str, Any]] = {
-    "original": {"lean": False, "packed": False, "threads": 128, "min_blocks": 1},
-    "lean_unpacked": {"packed": False},
+LAUNCHES: dict[str, dict[str, Any]] = {
     "default": {},
-    "lean_t128_mb6": {"threads": 128, "min_blocks": 6},
+    "t128_mb6": {"threads": 128, "min_blocks": 6},
 }
 
 
-@pytest.mark.parametrize("variant", list(VARIANTS))
+@pytest.mark.parametrize("launch", list(LAUNCHES))
 @pytest.mark.parametrize("name", REF_CASES)
-def test_kernel_variants_match_references(name: str, variant: str):
+def test_launch_configurations_match_references(name: str, launch: str):
     from cosmo_gpu.onthefly_cuda import CudaOperator
     from cosmo_gpu.operator_tables import hamiltonian_tables
 
     basis, inter, ref = _case(name)
-    op = CudaOperator(hamiltonian_tables(basis, inter), **VARIANTS[variant])
+    op = CudaOperator(hamiltonian_tables(basis, inter), **LAUNCHES[launch])
     X = cp.asarray(ref["X"])
     Y1 = op.matvec(X)
     Y2 = op.matvec(X)
     assert bool(cp.all(Y1 == Y2))
     assert rel_error(cp.asnumpy(Y1), ref["Y"], _scale(name)) < TOL
-    # split sources (the full-range sort does not apply to partial calls)
+    # split sources
     Y = cp.full(ref["Y"].shape, np.nan)
     cuts = np.linspace(0, basis.n_blocks, 3).astype(int)
     for k in range(2):
@@ -166,6 +153,20 @@ def test_kernel_variants_match_references(name: str, variant: str):
         lo, hi = basis.block_offset[s0], basis.block_offset[s1]
         op.apply(cp.ascontiguousarray(X[:, lo:hi]), Y, src_range=(s0, s1), accumulate=k > 0)
     assert rel_error(cp.asnumpy(Y), ref["Y"], _scale(name)) < TOL
+
+
+def test_pn_task_with_two_identity_jumps_is_refused():
+    """The kernel has no branch for it; build_tasks never emits one, so construction refuses."""
+    from cosmo_gpu.onthefly_cuda import CudaOperator
+    from cosmo_gpu.operator_tables import hamiltonian_tables
+
+    s = build_system("25Mg")
+    t = hamiltonian_tables(s.basis, s.inter)
+    k = int(np.flatnonzero(t.task_kind == 0)[0])
+    pj, nj = t.task_pjump.copy(), t.task_njump.copy()
+    pj[k] = nj[k] = -1
+    with pytest.raises(ValueError, match="identity proton and neutron"):
+        CudaOperator(dataclasses.replace(t, task_pjump=pj, task_njump=nj))
 
 
 @pytest.mark.parametrize("nvec", [1, 8])

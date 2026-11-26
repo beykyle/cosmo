@@ -1,7 +1,8 @@
 """Stage-4 benchmark on one GPU: kernel time per layout and block size, end-to-end solves.
 
 For each case: CPU table build, upload and device memory; the kernel alone (CUDA events) for
-the "rows" (nvec, D) and "interleaved" (D, nvec) layouts at 1, 4, 8 and 16 vectors; and, for
+the (nvec, D) layout ("rows"; the "interleaved" (D, nvec) layout of the recorded JSON was
+removed in stage 5.1) at 1, 4, 8 and 16 vectors; and, for
 the solve cases, a 10-state block-Lanczos run on the device (block 4, tol 1e-8) timed end to
 end from the interaction to J. Writes ``tools/stage4_bench_<gpu>.json``.
 
@@ -30,7 +31,7 @@ from cosmo_gpu.truncation import make_truncation
 ROOT = Path(__file__).resolve().parents[1]
 SNT = ROOT / "tests" / "data" / "kshell" / "snt"
 NVECS = (1, 4, 8, 16)
-LAYOUTS = ("rows", "interleaved")
+LAYOUTS = ("rows",)
 
 
 @dataclass(frozen=True)
@@ -57,7 +58,7 @@ CASES = [
 def kernel_ms(op: CudaOperator, nvec: int, reps: int = 5) -> float:
     """Median kernel time (ms) of one ``apply`` on random device vectors."""
     d = op.dim
-    shape = (d, nvec) if op.layout == "interleaved" else (nvec, d)
+    shape = (nvec, d)
     x = cp.random.default_rng(1).standard_normal(shape)
     y = cp.empty(shape)
     op.apply(x, y)  # warm-up and compile
@@ -83,7 +84,7 @@ def bench(b: Bench) -> dict[str, object]:
     rec: dict[str, object] = {"dimension": basis.dim, "tables_s": round(t_tables, 3)}
     madds = float(block_costs(tables).sum())
     for layout in LAYOUTS:
-        op = CudaOperator(tables, layout)
+        op = CudaOperator(tables)
         rec[f"upload_s_{layout}"] = round(op.upload_seconds, 3)
         rec["device_table_mb"] = round(op.device_bytes / 1e6, 1)
         for nvec in NVECS:
