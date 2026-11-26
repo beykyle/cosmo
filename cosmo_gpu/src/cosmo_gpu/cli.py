@@ -17,6 +17,7 @@ from numpy.typing import NDArray
 
 from cosmo_gpu.backend import NumpyBackend
 from cosmo_gpu.basis import MBasis, build_basis
+from cosmo_gpu.center_of_mass import cm_interaction, with_lawson
 from cosmo_gpu.cosmo_xml import CosmoSystem, read_cosmo_xml
 from cosmo_gpu.distributed import RunOptions, slurm_world
 from cosmo_gpu.interaction import MSchemeInteraction, read_interaction, to_mscheme
@@ -66,6 +67,7 @@ class Levels:
     vectors: NDArray[np.float64] | None = None
     H: sp.csr_matrix | OnTheFlyOperator | Any | None = None  # Any: CudaOperator (needs CuPy)
     info: dict[str, float] = field(default_factory=dict)
+    n_cm: NDArray[np.float64] | None = None  # <O>/A per level with the Lawson term (N_cm)
 
     def matvec(self, X: NDArray[np.float64]) -> NDArray[np.float64]:
         """``X H^T`` for a block of row vectors, with whichever H was used."""
@@ -244,6 +246,7 @@ def compute_levels(
     matvec: str = "auto",
     solver: SolverOptions | None = None,
     run: RunOptions | None = None,
+    beta_cm: float = 0.0,
 ) -> Levels:
     """Build the basis and H, then diagonalize (dense below ``DENSE_LIMIT``).
 
@@ -264,6 +267,11 @@ def compute_levels(
     (``Levels.vectors`` is None; ``run.vectors`` writes the shards). ``solver`` sets the
     Lanczos options (``SolverOptions``); ``run`` sets checkpoints and resume, which only the
     distributed path uses, and the eigenvector output.
+
+    ``beta_cm`` (MeV) adds the Lawson term ``beta_cm O`` with ``O = A H_cm / hbar omega -
+    3A/2`` (``center_of_mass``; KSHELL's ``beta_cm``, ``beta hbar omega / A``). The energies are
+    then ``<H> = E - beta_cm <O>`` and ``Levels.n_cm = <O>/A``, as KSHELL reports them, where
+    the eigenvectors are at hand (not on several GPUs, where the raw ``E`` is returned).
     """
     t: dict[str, float] = {}
     t0 = time.perf_counter()
@@ -283,6 +291,8 @@ def compute_levels(
             nucleus, space_name, hamiltonian, snt, cosmo_float32
         )
         rules = tuple(parse_rejection(r, space) for r in rejections)
+    if beta_cm:
+        inter = with_lawson(inter, space, beta_cm)
     t["interaction"] = time.perf_counter() - t0
 
     t0 = time.perf_counter()
@@ -299,9 +309,15 @@ def compute_levels(
     if matvec not in ("auto", "otf", "gpu"):
         msg = f"matvec must be 'auto', 'otf' or 'gpu', not {matvec!r}"
         raise ValueError(msg)
-    return _solve_levels(
+    lev = _solve_levels(
         basis, inter, nev, matvec, solver or SolverOptions(), run or RunOptions(), t
     )
+    if beta_cm and lev.vectors is not None:
+        o = hamiltonian_operator(basis, cm_interaction(space))
+        expect = np.einsum("ij,ij->i", lev.vectors, o.matvec(lev.vectors))
+        lev.energies = lev.energies - beta_cm * expect
+        lev.n_cm = expect / (zv + nv)
+    return lev
 
 
 def _solve_levels(
@@ -380,6 +396,14 @@ def _system_args(p: argparse.ArgumentParser) -> None:
         default=[],
         metavar="ORBS:TYPE:NMIN:NMAX",
         help="occupation window, e.g. 0f5,1p3,1p1:pn:0:4 (repeatable)",
+    )
+    p.add_argument(
+        "--lawson",
+        type=float,
+        default=0.0,
+        metavar="BETA_CM",
+        help="add the Lawson term BETA_CM * (A H_cm / hw - 3A/2), BETA_CM in MeV as KSHELL's "
+        "beta_cm (beta hw / A); spaces without a core",
     )
     p.add_argument(
         "--cosmo-float32",
@@ -471,6 +495,7 @@ def _levels_for(args: argparse.Namespace, nucleus: str, parity: int | None = Non
         cosmo_float32=args.cosmo_float32,
         matvec=args.matvec,
         solver=_solver_options(args),
+        beta_cm=args.lawson,
     )
 
 
@@ -699,6 +724,7 @@ def _cmd_levels(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
         system=system,
         matvec=args.matvec,
         solver=_solver_options(args),
+        beta_cm=args.lawson,
         run=RunOptions(
             checkpoint=args.checkpoint,
             resume=args.resume,
@@ -736,10 +762,14 @@ def _cmd_levels(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
         print("# rank 0 " + "  ".join(f"{k}={v:.6g}" for k, v in lev.info.items()))
     cosmo_e = [st.energy for st in system.cosmo_states] if system is not None else []
     extra = f" {'CoSMo E':>11}" if cosmo_e else ""
+    extra += f" {'N_cm':>8}" if lev.n_cm is not None else ""
+    if args.lawson and lev.n_cm is None:
+        print("# energies include the Lawson term (eigenvectors not on this process)")
     print(f"# {'k':>3} {'E (MeV)':>14} {'Ex':>10} {'J':>6} {'residual':>10}{extra}")
     for i, (e, j, r) in enumerate(zip(lev.energies, lev.spins, lev.residuals, strict=True)):
         ex = e - lev.energies[0]
         col = f" {cosmo_e[i]:11.3f}" if i < len(cosmo_e) else ""
+        col += f" {lev.n_cm[i]:8.4f}" if lev.n_cm is not None else ""
         print(f"  {i + 1:>3} {e:14.6f} {ex:10.4f} {_format_j(j) + sign:>6} {r:10.2e}{col}")
     if not lev.converged:
         print("# WARNING: not all requested states converged", file=sys.stderr)
