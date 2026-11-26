@@ -58,18 +58,36 @@ class OnTheFlyOperator:
         src_range: tuple[int, int] | None = None,
         accumulate: bool = False,
     ) -> None:
-        """Raw ABI call: ``x`` holds the source blocks of ``src_range`` only (see the kernel)."""
+        """Raw ABI call: ``x`` holds the source blocks of ``src_range`` only (see the kernel).
+
+        ``y`` holds either the full destination dimension or exactly the blocks of
+        ``dst_range`` (a shard); the kernel then sees destination offsets shifted by the
+        shard start.
+        """
         t = self.tables
         dst, src = t.dst, t.src
         d0, d1 = dst_range if dst_range is not None else (0, dst.n_blocks)
         s0, s1 = src_range if src_range is not None else (0, src.n_blocks)
         width = int(src.block_offset[s1] - src.block_offset[s0])
-        if x.ndim != 2 or x.shape[1] != width or y.shape != (x.shape[0], dst.dim):
-            msg = f"x must be (nvec, {width}) and y (nvec, {dst.dim}); got {x.shape}, {y.shape}"
+        shard = int(dst.block_offset[d1] - dst.block_offset[d0])
+        y_len = y.shape[1] if y.ndim == 2 else -1
+        if (
+            x.ndim != 2
+            or x.shape[1] != width
+            or y.shape[0] != x.shape[0]
+            or y_len not in (dst.dim, shard)
+        ):
+            msg = (
+                f"x must be (nvec, {width}) and y (nvec, {dst.dim}) or (nvec, {shard}); "
+                f"got {x.shape}, {y.shape}"
+            )
             raise ValueError(msg)
+        dst_offset = dst.block_offset
+        if y_len == shard and y_len != dst.dim:
+            dst_offset = dst.block_offset - dst.block_offset[d0]
         apply_tables(
             self.chunk_bounds,
-            dst.block_offset,
+            dst_offset,
             dst.block_psub,
             dst.block_nsub,
             src.block_offset,

@@ -11,8 +11,10 @@ embedded ``<valencespace>`` and ``<hamiltonian>`` plus one or more ``<system>`` 
     </system>
 
 Rejection orbitals are matched by their CoSMo ``index``, and ``type`` selects protons (``p``),
-neutrons (``n``) or both (``pn``), as in ``XsysmbsOMP``. CoSMo's ``<matrix JJ=...>`` J^2 shift
-is not supported.
+neutrons (``n``, also when ``type`` is absent) or both (``pn``), as in ``XsysmbsOMP``. Missing
+attributes follow CoSMo: ``Zv``/``Nv`` fall back to ``Av`` and ``Tz``, ``Jz`` to A mod 2, and a
+missing ``NMAX`` or ``HWMAX`` is an error. CoSMo's ``<matrix JJ=...>`` J^2 shift and the
+``<system hwmax>`` form are not supported.
 """
 
 from __future__ import annotations
@@ -71,12 +73,35 @@ def _parity(text: str) -> int:
     return 1 if text == "+" else -1
 
 
+def _required(node: ET.Element, attr: str) -> str:
+    """Return a required attribute (CoSMo stops on its absence; so do we)."""
+    value = node.get(attr)
+    if value is None:
+        msg = f"<{node.tag}> needs the attribute {attr}"
+        raise ValueError(msg)
+    return value
+
+
+def _valence(sysnode: ET.Element) -> tuple[int, int]:
+    """Return valence Z and N: ``Zv``/``Nv``, else from ``Av`` and ``Tz`` as CoSMo does."""
+    if sysnode.get("Zv") is not None and sysnode.get("Nv") is not None:
+        return int(_required(sysnode, "Zv")), int(_required(sysnode, "Nv"))
+    if sysnode.get("Av") is None or sysnode.get("Tz") is None:
+        msg = "<system> needs Zv and Nv (or Av and Tz)"
+        raise ValueError(msg)
+    a, tz2 = int(_required(sysnode, "Av")), spin2(_required(sysnode, "Tz"))  # Tz = (N - Z)/2
+    if (a - tz2) % 2:
+        msg = f"<system> Av={a} and Tz={tz2}/2 do not give integer Z and N"
+        raise ValueError(msg)
+    return (a - tz2) // 2, (a + tz2) // 2
+
+
 def _rejection(rej: ET.Element, space: ModelSpace) -> OccupationRule:
     proton = [False] * space.n_orbits
     neutron = [False] * space.n_orbits
     for o in rej.findall("orbital"):
-        pos = space.orbit_position(int(o.get("index", "0")))
-        kind = o.get("type", "pn")
+        pos = space.orbit_position(int(_required(o, "index")))
+        kind = o.get("type", "n")  # CoSMo (XsysmbsOMP): no type marks the neutron orbit only
         if kind not in ("p", "n", "pn"):
             msg = f"bad rejection orbital type {kind!r}"
             raise ValueError(msg)
@@ -88,7 +113,7 @@ def _rejection(rej: ET.Element, space: ModelSpace) -> OccupationRule:
         proton_orbits=tuple(proton),
         neutron_orbits=tuple(neutron),
         nmin=int(rej.get("NMIN", "0")),
-        nmax=int(rej.get("NMAX", "0")),
+        nmax=int(_required(rej, "NMAX")),
     )
 
 
@@ -146,13 +171,18 @@ def read_cosmo_xml(
         if float(m.get("JJ", "0")) != 0.0:
             msg = f"{path.name}: the <matrix JJ=...> J^2 shift is not supported"
             raise NotImplementedError(msg)
+    if sysnode.get("hwmax") is not None or sysnode.find("hwmax") is not None:
+        msg = f"{path.name}: the <system hwmax> form is not supported; use <hwrejection>"
+        raise NotImplementedError(msg)
     space = parse_valence_space(vs, interactions_dir)
     hw_node = sysnode.find("hwrejection")
     hw = (
-        (int(hw_node.get("HWMIN", "0")), int(hw_node.get("HWMAX", "0")))
+        (int(hw_node.get("HWMIN", "0")), int(_required(hw_node, "HWMAX")))
         if hw_node is not None
         else None
     )
+    z_val, n_val = _valence(sysnode)
+    jz = sysnode.get("Jz")
     states = tuple(
         CosmoState(
             name=st.get("name", ""),
@@ -166,9 +196,9 @@ def read_cosmo_xml(
         name=sysnode.get("name", ""),
         space=space,
         hamiltonian=parse_hamiltonian(ham, interactions_dir),
-        z_val=int(sysnode.get("Zv", "0")),
-        n_val=int(sysnode.get("Nv", "0")),
-        m2=spin2(sysnode.get("Jz", "0")),
+        z_val=z_val,
+        n_val=n_val,
+        m2=spin2(jz) if jz is not None else (z_val + n_val) % 2,  # CoSMo: Jz = spin(A % 2)
         parity=_parity(sysnode.get("P", "+")),
         hw=hw,
         occupation=tuple(_rejection(r, space) for r in sysnode.findall("rejection")),

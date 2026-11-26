@@ -46,3 +46,15 @@ cosmo_gpu/tools/gpu/profiles/*.sqlite
 cosmo_gpu/variant-bench-*.out
 cosmo_gpu/gpu-final-*.out
 cosmo_gpu/ab-bench-*.out
+cosmo_gpu/capacity-*.out
+cosmo_gpu/dist-tests-*.out
+cosmo_gpu/.nccl-id-*
+cosmo_gpu/kshell-24mg3-*.out
+cosmo_gpu/stage5-bench-*.out
+cosmo_gpu/cpu-suite-*.out
+cosmo_gpu/mem-probe-*.out
+cosmo_gpu/levels-mgpu-*.out
+cosmo_gpu/table-phases-*.out
+cosmo_gpu/kshell-case-*.out
+cosmo_gpu/matched-*.out
+cosmo_gpu/gpu-tests-*.out

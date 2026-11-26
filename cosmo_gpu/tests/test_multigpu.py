@@ -1,0 +1,226 @@
+"""Multi-GPU checks, one rank per GPU; skipped unless run under ``srun`` with several tasks.
+
+Every rank runs the same tests in the same order (the tests are collectives). Run with
+``tools/gpu/dist_tests.sb``, e.g. ``sbatch --gpus-per-node=a100:4 --ntasks-per-node=4``.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+cp = pytest.importorskip("cupy")
+try:
+    HAS_DEVICE = cp.cuda.runtime.getDeviceCount() > 0
+except Exception:  # no driver or no device
+    HAS_DEVICE = False
+N_RANKS = int(os.environ.get("SLURM_STEP_NUM_TASKS", "1"))  # tasks of this srun step
+
+pytestmark = pytest.mark.skipif(
+    not HAS_DEVICE or N_RANKS < 2, reason="needs srun with several GPU tasks"
+)
+
+from cosmo_gpu.distributed import RunOptions  # noqa: E402
+from cosmo_gpu.lanczos import SolverOptions  # noqa: E402
+
+from .test_matvec_refs import CASES as REF_CASES  # noqa: E402
+from .test_matvec_refs import TOL, _case, _scale, rel_error  # noqa: E402
+
+
+def _system(nucleus: str, space: str, ham: str, parity: int | None, hw: tuple[int, int] | None):
+    """Basis and m-scheme interaction (no stored H)."""
+    from cosmo_gpu.basis import build_basis
+    from cosmo_gpu.cli import load_interaction
+    from cosmo_gpu.truncation import make_truncation
+
+    sp, zv, nv, inter = load_interaction(nucleus, space, ham)
+    trunc = make_truncation(sp, zv, nv, hw) if hw else None
+    return build_basis(sp, zv, nv, parity=parity, truncation=trunc), inter
+
+
+@pytest.fixture(scope="module")
+def comm():
+    from cosmo_gpu.distributed_cuda import init_nccl
+
+    return init_nccl()
+
+
+def _gather(comm, layout, y_local) -> np.ndarray:
+    """Full ``(nvec, D)`` host array from the shards (allreduce of zero-padded copies)."""
+    full = np.zeros((y_local.shape[0], layout.dim))
+    a = layout.start(comm.rank)
+    full[:, a : a + y_local.shape[1]] = cp.asnumpy(y_local)
+    return np.asarray(comm.allreduce(full))
+
+
+def _dist_h(comm, basis, inter):
+    from cosmo_gpu.distributed import cost_layout
+    from cosmo_gpu.distributed_cuda import distributed_cuda_operator
+    from cosmo_gpu.operator_tables import hamiltonian_tables
+
+    t = hamiltonian_tables(basis, inter)
+    layout = cost_layout(t, comm.size)
+    op, _ = distributed_cuda_operator(t, comm, layout, layout)
+    return op, layout
+
+
+@pytest.mark.parametrize("name", REF_CASES)
+def test_distributed_matches_frozen_references(comm, name: str):
+    basis, inter, ref = _case(name)
+    op, layout = _dist_h(comm, basis, inter)
+    a, w = layout.start(comm.rank), layout.width(comm.rank)
+    y = op.matvec(cp.ascontiguousarray(cp.asarray(ref["X"][:, a : a + w])))
+    assert rel_error(_gather(comm, layout, y), ref["Y"], _scale(name)) < TOL
+
+
+MG24 = ("24Mg", "spsdpf", "fsu9", -1, (1, 1))
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [("48Cr", "fp", "kb3g", None, None), ("28Si", "spsdpf", "fsu9", -1, (1, 1))],
+    ids=["48Cr", "28Si_1hw-"],
+)
+@pytest.mark.parametrize("nvec", [1, 4, 8])
+def test_distributed_matches_single_gpu(comm, spec, nvec: int):
+    from cosmo_gpu.onthefly_cuda import hamiltonian_cuda
+
+    basis, inter = _system(*spec)
+    X = np.random.default_rng(11).standard_normal((nvec, basis.dim))
+    ref = cp.asnumpy(hamiltonian_cuda(basis, inter).matvec(cp.asarray(X)))
+    op, layout = _dist_h(comm, basis, inter)
+    a, w = layout.start(comm.rank), layout.width(comm.rank)
+    y = op.matvec(cp.ascontiguousarray(cp.asarray(X[:, a : a + w])))
+    Y = _gather(comm, layout, y)
+    assert float(np.max(np.abs(Y - ref)) / np.max(np.abs(ref))) < 1e-13
+    y2 = op.matvec(cp.ascontiguousarray(cp.asarray(X[:, a : a + w])))
+    assert bool(cp.all(y2 == y))  # deterministic
+
+
+def test_distributed_solve_matches_single_gpu_and_is_deterministic(comm):
+    from cosmo_gpu.cli import _levels_gpu
+    from cosmo_gpu.distributed_cuda import solve_distributed
+    from cosmo_gpu.lanczos import SolverOptions
+
+    basis, inter = _system(*MG24)
+    single = _levels_gpu(basis, inter, 10, SolverOptions(), {})
+    a = solve_distributed(basis, inter, 10, comm=comm)
+    b = solve_distributed(basis, inter, 10, comm=comm)
+    assert a.converged
+    np.testing.assert_allclose(a.energies, single.energies, atol=1e-9)
+    np.testing.assert_allclose(a.spins, single.spins, atol=1e-6)
+    np.testing.assert_array_equal(a.energies, b.energies)
+    # identical on every rank: gather each rank's row (exact, one nonzero term per entry)
+    rows = np.zeros((comm.size, len(a.energies)))
+    rows[comm.rank] = a.energies
+    rows = comm.allreduce(rows)
+    for r in range(comm.size):
+        np.testing.assert_array_equal(rows[r], a.energies)
+
+
+def test_checkpoint_resume(comm, tmp_path_factory):
+    from cosmo_gpu.distributed_cuda import solve_distributed
+
+    shared = _shared_dir(comm, tmp_path_factory, "ckpt")
+    basis, inter = _system(*MG24)
+    full = solve_distributed(
+        basis, inter, 10, SolverOptions(ncv=40), RunOptions(shared, checkpoint_every=0), comm
+    )
+    gens = sorted(shared.glob(f"rank{comm.rank}.*.g*.npz"))  # this run's generations
+    assert 1 <= len(gens) <= 2  # the newest two are kept
+    again = solve_distributed(
+        basis, inter, 10, SolverOptions(ncv=40), RunOptions(shared, True, 0), comm
+    )
+    # resumed from the newest generation: the same converged levels
+    np.testing.assert_allclose(again.energies, full.energies, atol=1e-10)
+    assert again.converged
+    assert again.n_matvec <= full.n_matvec + 40  # it did not start over
+
+
+KSHELL = Path(__file__).parent / "data" / "kshell"
+
+
+KSHELL_LARGE = ["24Mg_1-3hw-", "52Fe_kb3g", "54Fe_kb3g"]  # too large for the CPU tests
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", KSHELL_LARGE)
+def test_large_case_matches_kshell(comm, name: str):
+    """Multi-GPU energies against KSHELL on the same .snt, to 1e-8 MeV (lowest 8 of 10)."""
+    import json
+
+    from cosmo_gpu.basis import build_basis
+    from cosmo_gpu.cli import load_interaction
+    from cosmo_gpu.distributed_cuda import solve_distributed
+    from cosmo_gpu.truncation import make_truncation
+
+    rec = json.loads((KSHELL / "kshell_reference.json").read_text()).get(name)
+    if rec is None:
+        pytest.skip(f"no KSHELL record for {name} (tests/data/kshell/run_kshell.py)")
+    sp, zv, nv, inter = load_interaction(rec["nucleus"], None, None, KSHELL / "snt" / rec["snt"])
+    hw = tuple(rec["hw"]) if rec["hw"] is not None else None
+    trunc = make_truncation(sp, zv, nv, hw) if hw else None
+    basis = build_basis(sp, zv, nv, parity=rec["parity"], truncation=trunc)
+    assert basis.dim == rec["dimension"]
+    res = solve_distributed(basis, inter, 10, SolverOptions(tol=1e-9), comm=comm)
+    assert res.converged
+    np.testing.assert_allclose(res.energies[:8], rec["energies"][:8], atol=1e-8)
+    j2 = np.rint(2 * res.spins[:8]).astype(int)
+    assert j2.tolist() == rec["jj"][:8]
+
+
+def _shared_dir(comm, tmp_path_factory, name: str) -> Path:
+    """One directory for all ranks: rank 0's tmp path, broadcast by an allreduce of its bytes."""
+    path = str(tmp_path_factory.mktemp(name)) if comm.rank == 0 else ""
+    raw = np.zeros(512)
+    if comm.rank == 0:
+        raw[: len(path)] = np.frombuffer(path.encode(), dtype=np.uint8)
+    return Path(bytes(comm.allreduce(raw).astype(np.uint8)).rstrip(b"\0").decode())
+
+
+CR48 = ("48Cr", "fp", "kb3g", None, None)
+F72 = "0f5,1p3,1p1:pn:0:2"  # at most two nucleons outside 0f7/2
+
+
+def test_warm_start_from_truncation_and_vectors(comm, tmp_path_factory):
+    from cosmo_gpu.distributed_cuda import solve_distributed
+    from cosmo_gpu.onthefly_cuda import hamiltonian_cuda
+
+    basis, inter = _system(*CR48)
+    out = _shared_dir(comm, tmp_path_factory, "vectors")
+    cold = solve_distributed(basis, inter, 6, SolverOptions(tol=1e-9), comm=comm)
+    warm = solve_distributed(
+        basis,
+        inter,
+        6,
+        SolverOptions(tol=1e-9, start_rejections=(F72,)),
+        RunOptions(vectors=out),
+        comm,
+    )
+    assert warm.converged
+    np.testing.assert_allclose(warm.energies, cold.energies, atol=1e-9)
+    # reassemble the shards and check them as eigenvectors of the single-GPU H
+    lay = np.load(out / "layout.npz")
+    bounds, offset = lay["bounds"], lay["block_offset"]
+    full = np.zeros((6, basis.dim))
+    for r in range(comm.size):
+        a, b = offset[bounds[r]], offset[bounds[r + 1]]
+        full[:, a:b] = np.load(out / f"vectors_rank{r}.npy")
+    hy = cp.asnumpy(hamiltonian_cuda(basis, inter).matvec(cp.asarray(full)))
+    resid = np.linalg.norm(hy - lay["energies"][:, None] * full, axis=1)
+    assert float(resid.max()) < 1e-6
+    np.testing.assert_allclose(np.linalg.norm(full, axis=1), 1.0, atol=1e-10)
+
+
+def test_host_basis_auto_keeps_small_case_on_device(comm):
+    from cosmo_gpu.distributed_cuda import solve_distributed
+
+    basis, inter = _system(*MG24)
+    res = solve_distributed(
+        basis, inter, 10, SolverOptions(ncv=40), RunOptions(host_basis="auto"), comm
+    )
+    assert res.converged
+    assert res.info["host_rows"] == 0

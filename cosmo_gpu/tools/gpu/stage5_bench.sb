@@ -1,0 +1,22 @@
+#!/bin/bash
+# Stage-5 benchmark, one task per GPU. Submit from cosmo_gpu/, e.g.
+#   sbatch --nodes=1 --ntasks-per-node=4 --gpus-per-node=h200:4 tools/gpu/stage5_bench.sb 22Na_1-3hw-:solve
+#   sbatch --nodes=2 --ntasks-per-node=4 --gpus-per-node=h200:4 tools/gpu/stage5_bench.sb 28Si_1-3hw-:solve:40
+#SBATCH --job-name=stage5-bench
+#SBATCH --partition=general-short
+#SBATCH --nodes=1
+#SBATCH --ntasks-per-node=4
+#SBATCH --gpus-per-node=4
+#SBATCH --cpus-per-task=16
+#SBATCH --mem-per-cpu=10G
+#SBATCH --time=3:59:00
+#SBATCH --output=stage5-bench-%j.out
+set -uo pipefail
+nvidia-smi --query-gpu=name --format=csv,noheader | sort | uniq -c
+export NCCL_DEBUG=${NCCL_DEBUG:-WARN}
+export UV_PROJECT_ENVIRONMENT=.venv-gpu NUMBA_NUM_THREADS=$SLURM_CPUS_PER_TASK
+export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK OPENBLAS_NUM_THREADS=$SLURM_CPUS_PER_TASK  # host-basis GEMMs
+echo "ranks $SLURM_NTASKS on $SLURM_JOB_NUM_NODES node(s): $SLURM_JOB_NODELIST"
+srun --label --kill-on-bad-exit=1 --gpu-bind=none env -u CUDA_VISIBLE_DEVICES uv run --no-sync python tools/stage5_bench.py "$@" 2>&1 \
+  | grep --line-buffered -v -i "numbawarning\|warnings.warn\|tbb"
+exit "${PIPESTATUS[0]}"  # the run's status, not grep's

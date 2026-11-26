@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -17,8 +18,9 @@ from numpy.typing import NDArray
 from cosmo_gpu.backend import NumpyBackend
 from cosmo_gpu.basis import MBasis, build_basis
 from cosmo_gpu.cosmo_xml import CosmoSystem, read_cosmo_xml
+from cosmo_gpu.distributed import RunOptions, slurm_world
 from cosmo_gpu.interaction import MSchemeInteraction, read_interaction, to_mscheme
-from cosmo_gpu.lanczos import block_lanczos
+from cosmo_gpu.lanczos import SolverOptions, block_lanczos, cliff_warning
 from cosmo_gpu.modelspace import (
     ModelSpace,
     load_hamiltonian_spec,
@@ -65,6 +67,7 @@ class Levels:
     timings: dict[str, float]
     vectors: NDArray[np.float64] | None = None
     H: sp.csr_matrix | OnTheFlyOperator | Any | None = None  # Any: CudaOperator (needs CuPy)
+    info: dict[str, float] = field(default_factory=dict)
 
     def matvec(self, X: NDArray[np.float64]) -> NDArray[np.float64]:
         """``X H^T`` for a block of row vectors, with whichever H was used."""
@@ -133,9 +136,9 @@ def _levels_gpu(
     basis: MBasis,
     inter: MSchemeInteraction,
     nev: int,
-    block: int,
-    tol: float,
+    opts: SolverOptions,
     t: dict[str, float],
+    start: NDArray[np.float64] | None = None,
 ) -> Levels:
     """Tables on the GPU, block Lanczos on the device; eigenvectors returned to the host."""
     import cupy as cp
@@ -154,7 +157,12 @@ def _levels_gpu(
     t["build_tables"] = time.perf_counter() - t0
     t0 = time.perf_counter()
     res = block_lanczos(
-        H.matvec, basis.dim, min(nev, basis.dim), CupyBackend(), block=block, tol=tol
+        H.matvec,
+        basis.dim,
+        min(nev, basis.dim),
+        CupyBackend(),
+        start=None if start is None else cp.asarray(start),
+        **opts.kwargs(),  # type: ignore[arg-type]
     )
     spins = j_expectation_cuda(res.eigenvectors, jop, basis.m2)
     vectors = np.asarray(cp.asnumpy(res.eigenvectors), dtype=np.float64)
@@ -164,11 +172,62 @@ def _levels_gpu(
     )
 
 
+def _levels_multi_gpu(
+    basis: MBasis,
+    inter: MSchemeInteraction,
+    nev: int,
+    opts: SolverOptions,
+    t: dict[str, float],
+    run: RunOptions,
+) -> Levels:
+    """One GPU per Slurm task; eigenvectors stay sharded on the ranks (``vectors`` is None).
+
+    With ``run.vectors`` each rank writes its shard there (``distributed_cuda``).
+    """
+    from cosmo_gpu.distributed_cuda import solve_distributed
+
+    r = solve_distributed(basis, inter, nev, opts, run)
+    t |= r.timings
+    return Levels(basis, r.energies, r.spins, r.residuals, r.converged, r.n_matvec, t, info=r.info)
+
+
+def _host_basis_arg(text: str) -> int | str:
+    """``--host-basis``: a non-negative integer or "auto"."""
+    if text == "auto":
+        return text
+    try:
+        n = int(text)
+    except ValueError:
+        n = -1
+    if n < 0:
+        msg = f"expected a non-negative integer or 'auto', got {text!r}"
+        raise argparse.ArgumentTypeError(msg)
+    return n
+
+
+def _window_start(
+    basis: MBasis, inter: MSchemeInteraction, opts: SolverOptions, gpu: bool
+) -> NDArray[np.float64] | None:
+    """Return the start block embedded from ``opts.start_hw`` (None without one)."""
+    if not opts.warm_start or basis.dim <= DENSE_LIMIT:  # dense solves need no start
+        return None
+    from cosmo_gpu.start_vectors import window_start
+
+    vecs, pos = window_start(basis, inter, opts.start_hw, opts.block, gpu, opts.start_rejections)
+    start = np.zeros((opts.block, basis.dim))
+    start[: vecs.shape[0], pos] = vecs
+    return start
+
+
 Solution = tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], bool, int]
 
 
 def _diagonalize(
-    H: sp.csr_matrix | OnTheFlyOperator, dim: int, nev: int, block: int, tol: float
+    H: sp.csr_matrix | OnTheFlyOperator,
+    dim: int,
+    nev: int,
+    opts: SolverOptions,
+    start: NDArray[np.float64] | None = None,
 ) -> Solution:
     """Lowest ``nev`` pairs: dense for a small stored H, block Lanczos otherwise."""
     if isinstance(H, sp.csr_matrix) and dim <= DENSE_LIMIT:
@@ -181,7 +240,7 @@ def _diagonalize(
         def mv(X: NDArray[np.float64]) -> NDArray[np.float64]:
             return np.ascontiguousarray((H @ X.T).T)
 
-    res = block_lanczos(mv, dim, nev, NumpyBackend(), block=block, tol=tol)
+    res = block_lanczos(mv, dim, nev, NumpyBackend(), start=start, **opts.kwargs())  # type: ignore[arg-type]
     return res.eigenvalues, res.eigenvectors, res.residuals, res.converged, res.n_matvec
 
 
@@ -200,6 +259,9 @@ def compute_levels(
     snt: Path | None = None,
     system: CosmoSystem | None = None,
     matvec: str = "auto",
+    ncv: int | None = None,
+    solver: SolverOptions | None = None,
+    run: RunOptions | None = None,
 ) -> Levels:
     """Build the basis and H, then diagonalize (dense below ``DENSE_LIMIT``).
 
@@ -213,6 +275,13 @@ def compute_levels(
     catalogue (``space_name`` and ``hamiltonian`` must then be None). With ``system`` (from
     ``read_cosmo_xml``) the space, Hamiltonian, valence numbers, truncations and, unless given,
     parity and M come from a CoSMo system file; ``nucleus`` is then ignored.
+
+    With "gpu" inside an ``srun`` step of several tasks, the solve is distributed over one
+    GPU per task (``distributed_cuda``); eigenvectors then stay sharded on the ranks
+    (``Levels.vectors`` is None; ``run.vectors`` writes the shards). ``solver`` sets the
+    Lanczos options (default: ``block``, ``tol`` and ``ncv``); ``run`` sets checkpoints,
+    resume, the host-resident basis and the ring buffers, which only the distributed path
+    uses.
     """
     t: dict[str, float] = {}
     t0 = time.perf_counter()
@@ -248,8 +317,35 @@ def compute_levels(
     if matvec not in ("auto", "stored", "otf", "gpu"):
         msg = f"matvec must be 'auto', 'stored', 'otf' or 'gpu', not {matvec!r}"
         raise ValueError(msg)
+    opts = solver if solver is not None else SolverOptions(block, tol, ncv)
+    return _solve_levels(basis, inter, nev, matvec, opts, run or RunOptions(), t)
+
+
+def _solve_levels(
+    basis: MBasis,
+    inter: MSchemeInteraction,
+    nev: int,
+    matvec: str,
+    opts: SolverOptions,
+    run: RunOptions,
+    t: dict[str, float],
+) -> Levels:
+    """Diagonalize on the chosen path: multi-GPU, one GPU, on the fly (CPU) or stored."""
+    multi = slurm_world()[1] > 1  # inside an srun step with several tasks
+    if matvec == "gpu" and basis.dim > DENSE_LIMIT and multi:  # it warns about the basis
+        return _levels_multi_gpu(basis, inter, nev, opts, t, run)
+    if run != RunOptions(vectors=run.vectors, checkpoint_every=run.checkpoint_every):
+        print(
+            "# WARNING: --checkpoint, --resume, --host-basis and --ring-buffers apply to "
+            "multi-GPU runs only (inside an srun step of several tasks); ignored here",
+            file=sys.stderr,
+        )
+    if basis.dim > DENSE_LIMIT:
+        warn = cliff_warning(min(nev, basis.dim), opts.block, basis.dim, opts.ncv, opts.n_keep)
+        if warn:
+            print(f"# WARNING: {warn}", file=sys.stderr)
     if matvec == "gpu" and basis.dim > DENSE_LIMIT:
-        return _levels_gpu(basis, inter, nev, block, tol, t)
+        return _levels_gpu(basis, inter, nev, opts, t, _window_start(basis, inter, opts, True))
     otf = basis.dim > DENSE_LIMIT and (
         matvec == "otf" or (matvec == "auto" and basis.dim > OTF_LIMIT)
     )
@@ -266,7 +362,7 @@ def compute_levels(
 
     t0 = time.perf_counter()
     energies, vectors, residuals, converged, n_matvec = _diagonalize(
-        H, basis.dim, min(nev, basis.dim), block, tol
+        H, basis.dim, min(nev, basis.dim), opts, _window_start(basis, inter, opts, False)
     )
     t["solve"] = time.perf_counter() - t0
     spins = (
@@ -382,12 +478,15 @@ def _cmd_transitions(args: argparse.Namespace) -> int:
 
 
 def _final_parities(args: argparse.Namespace, li: Levels) -> list[int]:
-    """Return the final parities: ``--final-parity``, both if mixed, else the initial."""
+    """Return the final parities: ``--final-parity``, else those one added nucleon can reach.
+
+    Adding a nucleon in an orbit of parity p multiplies the parity by p: both in a mixed-parity
+    space, the initial parity in an even-parity shell (sd), the opposite one in an odd-parity
+    shell (p, fp).
+    """
     if args.final_parity is not None:
         return [args.final_parity]
-    if len(set(li.basis.space.orbit_parity.tolist())) > 1:
-        return [1, -1]
-    return [li.basis.parity]
+    return sorted({li.basis.parity * int(p) for p in li.basis.space.orbit_parity.tolist()})
 
 
 def _cmd_sf(args: argparse.Namespace) -> int:
@@ -478,6 +577,74 @@ def main(argv: list[str] | None = None) -> int:
         help="stored CSR H, on the fly from tables (CPU or gpu), or auto (otf above 2e5 states)",
     )
     lv.add_argument("--tol", type=float, default=1e-8)
+    lv.add_argument("--ncv", type=int, default=None, help="Lanczos basis size before a restart")
+    lv.add_argument("--n-keep", type=int, default=None, help="Ritz vectors kept at a restart")
+    lv.add_argument(
+        "--start-hw",
+        type=parse_hw,
+        default=None,
+        metavar="MIN:MAX",
+        help="start Lanczos from the lowest states of this smaller ħω window (e.g. 1:1)",
+    )
+    lv.add_argument(
+        "--max-restarts",
+        type=int,
+        default=1000,
+        help="give up (unconverged) after this many thick restarts; counted across resumes",
+    )
+    lv.add_argument(
+        "--start-rejection",
+        action="append",
+        default=[],
+        metavar="ORBS:TYPE:NMIN:NMAX",
+        help="start from the lowest states of this smaller occupation truncation (repeatable; "
+        "with or without --start-hw)",
+    )
+    lv.add_argument(
+        "--host-basis",
+        type=_host_basis_arg,
+        default=None,
+        metavar="N|auto",
+        help="multi-GPU: keep N Lanczos basis rows in host memory, or size them from free "
+        "device memory (default 0)",
+    )
+    lv.add_argument(
+        "--ring-buffers",
+        type=int,
+        choices=(2, 3),
+        default=None,
+        help="multi-GPU exchange buffers: 3 is ~7%% faster, 2 frees one block of device memory "
+        "(default $COSMO_GPU_RING_BUFFERS or 3)",
+    )
+    lv.add_argument(
+        "--vectors",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="write the eigenvectors here (multi-GPU: one shard per rank plus layout.npz)",
+    )
+    lv.add_argument(
+        "--criterion",
+        choices=("residual", "eigenvalue"),
+        default="residual",
+        help="residual: |Hy - θy| <= tol max(1,|θ|); eigenvalue: Ritz values change < tol "
+        "between steps (KSHELL's test, for like-for-like comparisons)",
+    )
+    lv.add_argument(
+        "--checkpoint",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="multi-GPU: save the solver state at a restart every --checkpoint-every seconds",
+    )
+    lv.add_argument("--resume", action="store_true", help="continue from --checkpoint")
+    lv.add_argument(
+        "--checkpoint-every",
+        type=float,
+        default=3600.0,
+        metavar="SECONDS",
+        help="multi-GPU: save at the first restart after this many seconds (default 3600)",
+    )
 
     tr = sub.add_parser("transitions", help="B(E2) or B(M1) among the lowest levels")
     tr.add_argument("nucleus")
@@ -502,21 +669,35 @@ def main(argv: list[str] | None = None) -> int:
     _operator_args(stp)
     stp.add_argument("--steps", type=int, default=100)
     args = parser.parse_args(argv)
-    if args.command == "transitions":
-        return _cmd_transitions(args)
-    if args.command == "sf":
-        return _cmd_sf(args)
-    if args.command == "strength":
-        return _cmd_strength(args)
-    return _cmd_levels(args, parser)
+    try:  # bad input (space, Hamiltonian, parity, truncation, file) is a usage error: exit 2
+        if args.command == "transitions":
+            return _cmd_transitions(args)
+        if args.command == "sf":
+            return _cmd_sf(args)
+        if args.command == "strength":
+            return _cmd_strength(args)
+        return _cmd_levels(args, parser)
+    except (ValueError, FileNotFoundError, NotImplementedError) as e:
+        parser.error(str(e))
+
+
+def _levels_system(args: argparse.Namespace, parser: argparse.ArgumentParser) -> CosmoSystem | None:
+    """Check the option combinations of ``levels``; return the CoSMo system file's contents."""
+    if args.resume and args.checkpoint is None:
+        parser.error("--resume needs --checkpoint DIR")
+    if slurm_world()[1] > 1 and args.matvec != "gpu":
+        parser.error(
+            "several tasks in this srun step: use --matvec gpu (one task per GPU) or run one task"
+        )
+    if args.nucleus.endswith(".xml"):
+        return read_cosmo_xml(Path(args.nucleus), args.system)
+    if args.system is not None:
+        parser.error("--system needs a CoSMo XML file")
+    return None
 
 
 def _cmd_levels(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    system = None
-    if args.nucleus.endswith(".xml"):
-        system = read_cosmo_xml(Path(args.nucleus), args.system)
-    elif args.system is not None:
-        parser.error("--system needs a CoSMo XML file")
+    system = _levels_system(args, parser)
     lev = compute_levels(
         args.nucleus,
         args.space,
@@ -532,7 +713,34 @@ def _cmd_levels(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
         args.snt,
         system,
         args.matvec,
+        solver=SolverOptions(
+            block=args.block,
+            tol=args.tol,
+            ncv=args.ncv,
+            n_keep=args.n_keep,
+            criterion=args.criterion,
+            start_hw=args.start_hw,
+            start_rejections=tuple(args.start_rejection),
+            max_restarts=args.max_restarts,
+        ),
+        run=RunOptions(
+            checkpoint=args.checkpoint,
+            resume=args.resume,
+            checkpoint_every=args.checkpoint_every,
+            host_basis=args.host_basis,
+            ring_buffers=args.ring_buffers,
+            vectors=args.vectors,
+        ),
     )
+    rank0 = int(os.environ.get("SLURM_PROCID", "0")) == 0
+    if args.vectors is not None and lev.vectors is not None and rank0:  # not sharded: rank 0
+        args.vectors.mkdir(parents=True, exist_ok=True)
+        np.save(args.vectors / "vectors.npy", lev.vectors)
+        np.savez(args.vectors / "levels.npz", energies=lev.energies, spins=lev.spins)
+    if not rank0:
+        # multi-GPU: rank 0 reports and sets the exit status; another rank exiting nonzero
+        # would make srun (--kill-on-bad-exit) kill rank 0 before it prints the levels
+        return 0
     b = lev.basis
     sign = "+" if b.parity > 0 else "-"
     trunc = b.truncation.describe() if b.truncation else "none"
@@ -550,6 +758,8 @@ def _cmd_levels(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
         dim_note = f"  ({same} CoSMo {system.cosmo_dimension})"
     print(f"# dimension {b.dim}{dim_note}  blocks {b.n_blocks}  matvecs {lev.n_matvec}")
     print("# timings " + "  ".join(f"{k}={v:.2f}s" for k, v in lev.timings.items()))
+    if lev.info:
+        print("# rank 0 " + "  ".join(f"{k}={v:.6g}" for k, v in lev.info.items()))
     cosmo_e = [st.energy for st in system.cosmo_states] if system is not None else []
     extra = f" {'CoSMo E':>11}" if cosmo_e else ""
     print(f"# {'k':>3} {'E (MeV)':>14} {'Ex':>10} {'J':>6} {'residual':>10}{extra}")

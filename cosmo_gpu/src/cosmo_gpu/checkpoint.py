@@ -1,0 +1,274 @@
+"""Checkpoints of a distributed Lanczos solve: numbered generations, agreed by every rank.
+
+Each rank writes its shard of the kept basis and the small state (``T``, counters, metadata)
+as one generation per save, named after a fingerprint of the run (basis, Hamiltonian, rank
+count, Lanczos sizes), so a run only ever sees its own files. Saves and loads are confirmed
+collectively: an I/O failure, a metadata mismatch or ranks disagreeing on the counters raise
+on every rank together. Resume picks the newest generation that every rank holds complete.
+
+The module needs no GPU: rows are moved to the host with ``.get()`` when they have it (CuPy)
+and ``numpy.asarray`` otherwise, and any ``distributed.Comm`` works (``ThreadComm`` in tests).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from pathlib import Path
+
+import numpy as np
+from numpy.typing import NDArray
+
+from cosmo_gpu.backend import Array
+from cosmo_gpu.basis import MBasis
+from cosmo_gpu.distributed import Comm, RunOptions
+from cosmo_gpu.interaction import MSchemeInteraction
+from cosmo_gpu.lanczos import LanczosState
+
+
+def _host(row: Array) -> NDArray[np.float64]:
+    """Return ``row`` on the host (CuPy arrays have ``.get()``)."""
+    get = getattr(row, "get", None)
+    return np.asarray(get() if callable(get) else row, dtype=np.float64)
+
+
+def write_rows(path: Path, rows: Array) -> None:
+    """Write the rows of a device array or basis view to a ``.npy``, one row at a time."""
+    header = {
+        "descr": np.lib.format.dtype_to_descr(np.dtype(np.float64)),
+        "fortran_order": False,
+        "shape": tuple(int(x) for x in rows.shape),
+    }
+    with path.open("wb") as fh:
+        np.lib.format.write_array_header_2_0(fh, header)
+        for i in range(rows.shape[0]):
+            fh.write(memoryview(np.ascontiguousarray(_host(rows[i]))))
+
+
+def run_fingerprint(
+    basis: MBasis, inter: MSchemeInteraction, ranks: int, block: int, nev: int, ncv: int
+) -> str:
+    """Return a short hash of what a checkpoint belongs to.
+
+    It covers the basis (down to the order of the determinants), the Hamiltonian, the rank
+    count and the Lanczos sizes; the shard layout, known only after the tables are built, is
+    checked from the metadata at load. Checkpoint
+    files carry it in their names, so a run only ever sees (and prunes) its own files,
+    whatever else is in the directory.
+    """
+    h = hashlib.sha1()
+    h.update(np.array([basis.dim, basis.m2, basis.parity, ranks, block, nev, ncv]).tobytes())
+    arrays: list[NDArray[np.generic]] = [
+        basis.protons.dets,  # determinant order: the coordinates of the saved vectors
+        basis.neutrons.dets,
+        basis.block_offset,
+        basis.block_psub,
+        basis.block_nsub,
+        inter.spe_p,
+        inter.spe_n,
+        inter.pp,
+        inter.pp_v,
+        inter.nn,
+        inter.nn_v,
+        inter.pn,
+        inter.pn_v,
+    ]
+    for a in arrays:
+        h.update(np.ascontiguousarray(a).tobytes())
+    return h.hexdigest()[:12]
+
+
+def _gen_paths(directory: Path, rank: int, fp: str, gen: int) -> tuple[Path, Path]:
+    """Return the small file (T, counters, meta) and the basis file of a saved generation."""
+    stem = f"rank{rank}.{fp}.g{gen}"
+    return directory / f"{stem}.npz", directory / f"{stem}.basis.npy"
+
+
+def _run_files(directory: Path, rank: int, fp: str) -> dict[int, list[Path]]:
+    """All files of this run and rank (complete or not, temporary or not), by generation."""
+    out: dict[int, list[Path]] = {}
+    prefix = f"rank{rank}.{fp}.g"
+    for path in directory.glob(f"{prefix}*"):
+        tag = path.name[len(prefix) :].split(".", 1)[0]
+        if tag.isdigit():
+            out.setdefault(int(tag), []).append(path)
+    return out
+
+
+def _complete_generations(directory: Path, rank: int, fp: str) -> list[int]:
+    """Return this run's generations whose small file (written after the basis) exists."""
+    return sorted(
+        g
+        for g in _run_files(directory, rank, fp)
+        if all(path.exists() for path in _gen_paths(directory, rank, fp, g))
+    )
+
+
+def _prune(directory: Path, rank: int, fp: str, keep: set[int]) -> None:
+    """Delete this run's files of every generation not in ``keep`` (orphans and tmp files too)."""
+    for g, paths in _run_files(directory, rank, fp).items():
+        if g not in keep:
+            for path in paths:
+                path.unlink(missing_ok=True)
+
+
+def _gather(comm: Comm, values: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Every rank's ``values`` (same length on all ranks), as rows, on every rank."""
+    table = np.zeros((comm.size, len(values)))
+    table[comm.rank] = values
+    return comm.allreduce(table)
+
+
+def _all_ok(comm: Comm, error: BaseException | None, what: str) -> None:
+    """Raise on every rank if any rank failed (no rank is left waiting in a collective)."""
+    flags = _gather(comm, np.array([0.0 if error is None else 1.0]))
+    if np.any(flags):
+        bad = [r for r in range(comm.size) if flags[r, 0]]
+        msg = f"{what} failed on rank(s) {bad}" + (f": {error}" if error is not None else "")
+        raise RuntimeError(msg) from error
+
+
+def common_generations(directory: Path, comm: Comm, fp: str, depth: int = 4) -> list[int]:
+    """Return this run's generations complete on every rank, newest first (empty: start cold)."""
+    mine = _complete_generations(directory, comm.rank, fp)[-depth:] if directory.exists() else []
+    row = np.zeros(depth)
+    row[: len(mine)] = np.asarray(mine, dtype=np.float64) + 1  # 0 marks "none"
+    table = _gather(comm, row)
+    common = set.intersection(*({int(g) - 1 for g in r if g > 0} for r in table))
+    return sorted(common, reverse=True)
+
+
+def common_generation(directory: Path, comm: Comm, fp: str, depth: int = 4) -> int | None:
+    """Return this run's newest generation complete on every rank, or None (all start cold)."""
+    gens = common_generations(directory, comm, fp, depth)
+    return gens[0] if gens else None
+
+
+class _Checkpointer:
+    """Saves solver states as numbered generations, streaming each rank's basis by rows.
+
+    All ranks decide together (rank 0's clock), so they save the same restart. A generation
+    is the basis (``rank<r>.<fingerprint>.g<restart>.basis.npy``, one vector at a time: no host
+    copy of the whole shard) and then the small file with ``T``, the counters and the
+    metadata; a small file therefore always has its basis. The ranks then confirm the save
+    together (any failure, such as a full disk, raises on all ranks), and each deletes all
+    but its newest two generations, orphans and temporary files included, so a job killed
+    mid-save still has one generation complete on every rank, which resume picks.
+    """
+
+    def __init__(
+        self, directory: Path, fp: str, meta: dict[str, object], comm: Comm, every: float
+    ) -> None:
+        self.directory, self.fp, self.meta, self.comm, self.every = directory, fp, meta, comm, every
+        self.last = time.monotonic()
+        self.n_saved = 0
+
+    def __call__(self, st: LanczosState) -> None:
+        """Save ``st`` if the interval has passed."""
+        due = self.comm.rank == 0 and time.monotonic() - self.last >= self.every
+        if self.comm.allreduce(np.array([1.0 if due else 0.0]))[0] == 0:
+            return
+        t0 = time.perf_counter()
+        small, raw = _gen_paths(self.directory, self.comm.rank, self.fp, st.restart)
+        error: BaseException | None = None
+        try:
+            small.unlink(missing_ok=True)  # never pair an old small file with a new basis
+            tmp_raw = raw.with_name(raw.name + ".tmp")
+            write_rows(tmp_raw, st.basis)
+            tmp_raw.rename(raw)
+            counters = np.array([st.k, st.cur, st.n_matvec, st.restart], np.int64)
+            tmp = small.with_name(small.name + ".tmp")
+            with tmp.open("wb") as fh:  # a file object: np.savez appends no suffix
+                np.savez(fh, T=st.T, counters=counters, meta=json.dumps(self.meta))
+            tmp.rename(small)
+        except Exception as e:  # any failure (disk, memory) must reach every rank
+            error = e
+        _all_ok(self.comm, error, f"checkpoint at restart {st.restart}")  # also the barrier
+        keep = set(_complete_generations(self.directory, self.comm.rank, self.fp)[-2:])
+        _prune(self.directory, self.comm.rank, self.fp, keep)
+        self.n_saved += 1
+        self.last = time.monotonic()
+        if self.comm.rank == 0:
+            print(
+                f"# checkpoint {self.n_saved}: restart {st.restart}, {st.n_matvec} matvecs, "
+                f"written in {time.perf_counter() - t0:.0f} s",
+                flush=True,
+            )
+
+
+def _load_state(
+    directory: Path, fp: str, gen: int, comm: Comm, meta: dict[str, object], width: int = -1
+) -> LanczosState:
+    """Read generation ``gen`` on every rank and check that all ranks agree on it.
+
+    A read error (a damaged or truncated file), metadata that does not match this run, a
+    basis shard whose shape is not ``(k, width)`` (``width`` < 0: not checked), or counters
+    (basis size, next block, matvecs, restart) that differ between ranks raise on every rank
+    together.
+    """
+    small, raw = _gen_paths(directory, comm.rank, fp, gen)
+    error: BaseException | None = None
+    saved: object = None
+    counters = np.zeros(4)
+    T = np.zeros((0, 0))
+    host: NDArray[np.float64] = np.zeros((0, 0))
+    try:
+        with np.load(small) as f:
+            saved = json.loads(str(f["meta"]))
+            counters = np.asarray(f["counters"], dtype=np.float64)
+            T = np.asarray(f["T"])
+        host = np.load(raw, mmap_mode="r")  # copied to the device by blocks
+        want = (int(counters[0]), width if width >= 0 else host.shape[1])
+        if host.shape != want:
+            msg = f"basis shard {raw.name} has shape {host.shape}, expected {want}"
+            raise ValueError(msg)
+    except Exception as e:  # np.load raises EOFError, BadZipFile, ... on damaged files
+        error = e
+    _all_ok(comm, error, f"reading checkpoint generation {gen}")
+    _all_ok(
+        comm,
+        None if saved == meta else ValueError(f"{saved} != {meta}"),
+        "checkpoint metadata check",
+    )
+    table = _gather(comm, counters)
+    if not np.all(table == table[0]):
+        msg = f"checkpoint generation {gen} differs between ranks: {table.tolist()}"
+        raise RuntimeError(msg)
+    k, cur, n_matvec, restart = (int(v) for v in counters)
+    return LanczosState(host, T, k, cur, n_matvec, restart)
+
+
+def checkpointing(
+    run: RunOptions,
+    comm: Comm,
+    fp: str,
+    meta: dict[str, object],
+    gens: list[int],
+    width: int = -1,
+) -> tuple[_Checkpointer | None, LanczosState | None]:
+    """Return the saver (None without a checkpoint directory) and the state to resume from.
+
+    ``gens`` are the generations common to all ranks, newest first (empty for a cold start).
+    A generation that fails to load on any rank (damaged file, wrong layout) is skipped for
+    the next older one; if none loads, the error is raised on every rank, so a resubmission
+    does not silently start over. A cold start deletes this run's earlier files, which would
+    otherwise outrank the new generations when pruning; other runs' files are left alone.
+    """
+    if run.checkpoint is None:
+        return None, None
+    run.checkpoint.mkdir(parents=True, exist_ok=True)
+    saver = _Checkpointer(run.checkpoint, fp, meta, comm, run.checkpoint_every)
+    if not gens:
+        _prune(run.checkpoint, comm.rank, fp, set())
+        return saver, None
+    errors = []
+    for gen in gens:
+        try:
+            return saver, _load_state(run.checkpoint, fp, gen, comm, meta, width)
+        except RuntimeError as e:  # raised on every rank together, so all move on together
+            errors.append(str(e))
+            if comm.rank == 0:
+                print(f"# checkpoint generation {gen} not usable, trying older: {e}", flush=True)
+    msg = "no checkpoint generation could be loaded: " + "; ".join(errors)
+    raise RuntimeError(msg)

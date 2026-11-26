@@ -44,6 +44,7 @@ class Case:
     n_eigen: int = 10
     slow: bool = False
     transit: bool = False
+    max_lanc_vec: int = 200  # KSHELL keeps these in memory: 8 D bytes each
 
 
 CASES = [
@@ -60,6 +61,11 @@ CASES = [
     Case("33Al_1hw-", "33Al", "fsu9_A33.snt", 13, 20, -1, (1, 1)),
     Case("20Ne_1hw-", "20Ne", "fsu9_A20.snt", 10, 10, -1, (1, 1)),
     Case("22Na_1hw-", "22Na", "fsu9_A22.snt", 11, 11, -1, (1, 1), slow=True),
+    # stage-5 checks at scale (several GPUs); a full CPU node each: tools/kshell/kshell_case.sb
+    Case("24Mg_1-3hw-", "24Mg", "fsu9_A24.snt", 12, 12, -1, (1, 3), slow=True, max_lanc_vec=80),
+    # stage-5 pf ladder below the 56Ni gate (full pf, KB3G): D = 1.1e8 and 3.5e8
+    Case("52Fe_kb3g", "52Fe", "kb3g_from_int.snt", 6, 6, 1, slow=True, max_lanc_vec=80),
+    Case("54Fe_kb3g", "54Fe", "kb3g_from_int.snt", 6, 8, 1, slow=True, max_lanc_vec=80),
 ]
 
 
@@ -105,7 +111,7 @@ def write_input(
         "fn_save_wave": f'"{wav.name}"',
         "hw_type": 1,
         "is_double_j": ".false.",
-        "max_lanc_vec": 200,
+        "max_lanc_vec": case.max_lanc_vec,
         "maxiter": 2000,
         "mode_lv_hdd": 0,
         "mtot": mtot,
@@ -321,11 +327,12 @@ def main(names: list[str]) -> int:
             file=sys.stderr,
         )
         return 1
-    records = json.loads(REFERENCE.read_text()) if REFERENCE.exists() else {}
     for case in CASES:
         if names and case.name not in names:
             continue
         rec = run_case(kshell_bin, case)
+        # re-read just before writing: concurrent jobs (one case each) must not drop records
+        records = json.loads(REFERENCE.read_text()) if REFERENCE.exists() else {}
         records[case.name] = rec
         print(
             f"{case.name}: D={rec['dimension']}  E0={rec['energies'][0]:.10f}  {rec['seconds']} s"

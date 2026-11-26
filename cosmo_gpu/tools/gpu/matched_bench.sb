@@ -1,0 +1,14 @@
+#!/bin/bash
+# Like-for-like solves against KSHELL on one GPU (tools/matched_bench.py). From cosmo_gpu/:
+#   sbatch --gpus=h200:1 tools/gpu/matched_bench.sb [case ...]
+#SBATCH --job-name=matched
+#SBATCH --partition=general-short
+#SBATCH --cpus-per-task=16
+#SBATCH --mem=96G
+#SBATCH --time=2:00:00
+#SBATCH --output=matched-%j.out
+set -uo pipefail
+nvidia-smi --query-gpu=name --format=csv,noheader
+export UV_PROJECT_ENVIRONMENT=.venv-gpu NUMBA_NUM_THREADS=$SLURM_CPUS_PER_TASK
+uv run --no-sync python tools/matched_bench.py gpu "$@" 2>&1 | grep --line-buffered -v -i "numbawarning\|warnings.warn\|tbb"
+exit "${PIPESTATUS[0]}"
