@@ -174,7 +174,7 @@ def read_cosmo_xml(
     if sysnode.get("hwmax") is not None or sysnode.find("hwmax") is not None:
         msg = f"{path.name}: the <system hwmax> form is not supported; use <hwrejection>"
         raise NotImplementedError(msg)
-    space = parse_valence_space(vs, interactions_dir)
+    space = parse_valence_space(vs)
     hw_node = sysnode.find("hwrejection")
     hw = (
         (int(hw_node.get("HWMIN", "0")), int(_required(hw_node, "HWMAX")))

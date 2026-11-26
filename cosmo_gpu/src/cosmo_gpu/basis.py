@@ -12,15 +12,14 @@ whose parity product equals the target parity. Its amplitudes form a dense row-m
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
-from functools import cache
-from itertools import combinations
-from math import comb
+from functools import cache, cached_property
+from itertools import accumulate, combinations
 
 import numpy as np
 from numpy.typing import NDArray
 
-from cosmo_gpu.bits_kernels import enumerate_determinants, occupation_stats
 from cosmo_gpu.modelspace import ModelSpace
 from cosmo_gpu.truncation import Truncation, orbit_quanta
 
@@ -86,18 +85,6 @@ def _assemble(
     )
 
 
-def build_species_basis_full(space: ModelSpace, n_particles: int) -> SpeciesBasis:
-    """Enumerate all C(n_morbits, n) determinants (small spaces and tests only)."""
-    nm = space.n_morbits
-    if not 0 <= n_particles <= nm:
-        msg = f"{n_particles} particles do not fit in {nm} m-orbits"
-        raise ValueError(msg)
-    dets = enumerate_determinants(nm, n_particles, comb(nm, n_particles))
-    m2, occ = occupation_stats(dets, space.morb_orbit, space.morb_m2, space.n_orbits)
-    partitions, part_id = np.unique(occ, axis=0, return_inverse=True)
-    return _assemble(space, n_particles, dets, m2, part_id.reshape(-1), partitions)
-
-
 def species_partitions(
     space: ModelSpace, n_particles: int, max_quanta: int | None = None
 ) -> list[tuple[int, ...]]:
@@ -105,16 +92,14 @@ def species_partitions(
     q = [int(x) for x in orbit_quanta(space)]
     deg = [o.degeneracy for o in space.orbits]
     norb = space.n_orbits
-    # room[i]: particles that orbits i.. can still hold; qmin_rest[i][k]: least quanta for k there
+    # room[i]: particles that orbits i.. can still hold; least[i][k]: least quanta for k there
     room = [sum(deg[i:]) for i in range(norb + 1)]
     out: list[tuple[int, ...]] = []
-    cap = max_quanta if max_quanta is not None else 10**9
-
-    def least_quanta(i: int, k: int) -> int:
-        levels = sorted(qq for j in range(i, norb) for qq in [q[j]] * deg[j])
-        return sum(levels[:k])
-
-    least = [[least_quanta(i, k) for k in range(n_particles + 1)] for i in range(norb + 1)]
+    cap: float = math.inf if max_quanta is None else max_quanta
+    least = []
+    for i in range(norb + 1):
+        levels = sorted(q[j] for j in range(i, norb) for _ in range(deg[j]))
+        least.append(list(accumulate(levels[:n_particles], initial=0)))
 
     def rec(i: int, left: int, used_q: int, occ: list[int]) -> None:
         if i == norb:
@@ -133,7 +118,7 @@ def species_partitions(
             occ.pop()
 
     rec(0, n_particles, 0, [])
-    out.sort()  # lexicographic, the same order as np.unique in the full enumeration
+    out.sort()  # lexicographic: fixes the sub-block order
     return out
 
 
@@ -201,10 +186,9 @@ class MBasis:
     neutrons: SpeciesBasis
     m2: int
     parity: int
-    block_psub: NDArray[np.int32]
+    block_psub: NDArray[np.int32]  # blocks are sorted by (psub, nsub)
     block_nsub: NDArray[np.int32]
     block_offset: NDArray[np.int64]
-    block_of: NDArray[np.int32]
     truncation: Truncation | None = None
 
     @property
@@ -216,6 +200,27 @@ class MBasis:
     def n_blocks(self) -> int:
         """Number of blocks."""
         return int(self.block_psub.shape[0])
+
+    @cached_property
+    def _block_keys(self) -> NDArray[np.int64]:
+        """Sorted keys ``psub * n_sub_n + nsub`` of the blocks."""
+        return self.block_psub.astype(np.int64) * self.neutrons.n_sub + self.block_nsub
+
+    def block_id(self, psub: int, nsub: int) -> int:
+        """Return the block of (proton sub-block, neutron sub-block), or -1 if absent."""
+        key = int(psub) * self.neutrons.n_sub + int(nsub)
+        i = int(np.searchsorted(self._block_keys, key))
+        return i if i < self.n_blocks and self._block_keys[i] == key else -1
+
+    @cached_property
+    def block_of(self) -> NDArray[np.int32]:
+        """Dense ``(n_sub_p, n_sub_n)`` block id table, -1 where absent; built on first use.
+
+        It costs O(n_sub_p * n_sub_n) memory: prefer ``block_id`` for a few lookups.
+        """
+        table = np.full((self.protons.n_sub, self.neutrons.n_sub), -1, dtype=np.int32)
+        table[self.block_psub, self.block_nsub] = np.arange(self.n_blocks, dtype=np.int32)
+        return table
 
 
 def possible_parities(protons: SpeciesBasis, neutrons: SpeciesBasis) -> set[int]:
@@ -259,8 +264,6 @@ def build_mbasis(
     psub = np.concatenate(psub_chunks) if psub_chunks else np.zeros(0, dtype=np.int64)
     nsub = np.concatenate(nsub_chunks) if nsub_chunks else np.zeros(0, dtype=np.int64)
     sizes = protons.sub_dim[psub] * neutrons.sub_dim[nsub]
-    block_of = np.full((protons.n_sub, neutrons.n_sub), -1, dtype=np.int32)
-    block_of[psub, nsub] = np.arange(len(psub), dtype=np.int32)
     return MBasis(
         space=space,
         protons=protons,
@@ -270,7 +273,6 @@ def build_mbasis(
         block_psub=np.array(psub, dtype=np.int32),
         block_nsub=np.array(nsub, dtype=np.int32),
         block_offset=np.concatenate([[0], np.cumsum(sizes, dtype=np.int64)]).astype(np.int64),
-        block_of=block_of,
         truncation=truncation,
     )
 
@@ -292,7 +294,7 @@ def _truncation_features(
 def _pair_mask(
     trunc: Truncation, fp: NDArray[np.int64], fn: NDArray[np.int64]
 ) -> NDArray[np.bool_]:
-    """Vectorized ``Truncation.keeps`` for one proton sub-block against many neutron ones."""
+    """Keep mask of the truncation for one proton sub-block against many neutron ones."""
     mask = np.ones(fn.shape[0], dtype=bool)
     if trunc.hw is not None:
         excess = fp[0] + fn[:, 0] - trunc.min_quanta_p - trunc.min_quanta_n
