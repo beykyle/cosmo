@@ -49,7 +49,6 @@ from cosmo_gpu.strength import lanczos_strength
 from cosmo_gpu.truncation import OccupationRule, make_truncation, parse_hw, parse_rejection
 
 DENSE_LIMIT = 2000
-OTF_LIMIT = 200_000  # 'auto' uses the on-the-fly matvec above this dimension
 BAD_SPIN_TOL = 1e-4
 
 
@@ -236,23 +235,22 @@ def compute_levels(
     nev: int = 10,
     parity: int | None = None,
     m2: int | None = None,
-    block: int = 4,
-    tol: float = 1e-8,
+    *,
     cosmo_float32: bool = False,
     hw: tuple[int, int] | None = None,
     rejections: tuple[str, ...] = (),
     snt: Path | None = None,
     system: CosmoSystem | None = None,
     matvec: str = "auto",
-    ncv: int | None = None,
     solver: SolverOptions | None = None,
     run: RunOptions | None = None,
 ) -> Levels:
     """Build the basis and H, then diagonalize (dense below ``DENSE_LIMIT``).
 
-    ``matvec`` is "stored" (CSR reference path), "otf" (operator tables and the on-the-fly
-    kernel; H is never stored), "gpu" (the same tables on the GPU, Lanczos on the device; needs
-    the ``gpu`` extra) or "auto" (on the fly above ``OTF_LIMIT`` states).
+    ``matvec`` is "otf" (operator tables and the on-the-fly CPU kernel; H is never stored),
+    "gpu" (the same tables on the GPU, Lanczos on the device; needs the ``gpu`` extra) or
+    "auto" (the CPU kernel). Up to ``DENSE_LIMIT`` states H is built as a matrix and
+    diagonalized densely on every path.
 
     ``hw`` is the Nħω window above the lowest configuration and ``rejections`` are occupation
     windows in CoSMo's ``ORBS:TYPE:NMIN:NMAX`` form. ``parity`` is required in spaces that mix
@@ -264,9 +262,8 @@ def compute_levels(
     With "gpu" inside an ``srun`` step of several tasks, the solve is distributed over one
     GPU per task (``distributed_cuda``); eigenvectors then stay sharded on the ranks
     (``Levels.vectors`` is None; ``run.vectors`` writes the shards). ``solver`` sets the
-    Lanczos options (default: ``block``, ``tol`` and ``ncv``); ``run`` sets checkpoints,
-    resume, the host-resident basis and the ring buffers, which only the distributed path
-    uses.
+    Lanczos options (``SolverOptions``); ``run`` sets checkpoints and resume, which only the
+    distributed path uses, and the eigenvector output.
     """
     t: dict[str, float] = {}
     t0 = time.perf_counter()
@@ -299,11 +296,12 @@ def compute_levels(
         raise ValueError(msg)
     t["basis"] = time.perf_counter() - t0
 
-    if matvec not in ("auto", "stored", "otf", "gpu"):
-        msg = f"matvec must be 'auto', 'stored', 'otf' or 'gpu', not {matvec!r}"
+    if matvec not in ("auto", "otf", "gpu"):
+        msg = f"matvec must be 'auto', 'otf' or 'gpu', not {matvec!r}"
         raise ValueError(msg)
-    opts = solver if solver is not None else SolverOptions(block, tol, ncv)
-    return _solve_levels(basis, inter, nev, matvec, opts, run or RunOptions(), t)
+    return _solve_levels(
+        basis, inter, nev, matvec, solver or SolverOptions(), run or RunOptions(), t
+    )
 
 
 def _solve_levels(
@@ -315,7 +313,7 @@ def _solve_levels(
     run: RunOptions,
     t: dict[str, float],
 ) -> Levels:
-    """Diagonalize on the chosen path: multi-GPU, one GPU, on the fly (CPU) or stored."""
+    """Diagonalize on the chosen path: multi-GPU, one GPU, on the fly (CPU) or dense."""
     multi = slurm_world()[1] > 1  # inside an srun step with several tasks
     if matvec == "gpu" and basis.dim > DENSE_LIMIT and multi:  # it warns about the basis
         return _levels_multi_gpu(basis, inter, nev, opts, t, run)
@@ -331,9 +329,7 @@ def _solve_levels(
             print(f"# WARNING: {warn}", file=sys.stderr)
     if matvec == "gpu" and basis.dim > DENSE_LIMIT:
         return _levels_gpu(basis, inter, nev, opts, t, _window_start(basis, inter, opts, True))
-    otf = basis.dim > DENSE_LIMIT and (
-        matvec == "otf" or (matvec == "auto" and basis.dim > OTF_LIMIT)
-    )
+    otf = basis.dim > DENSE_LIMIT
     t0 = time.perf_counter()
     H: sp.csr_matrix | OnTheFlyOperator
     if otf:
@@ -392,6 +388,62 @@ def _system_args(p: argparse.ArgumentParser) -> None:
     )
 
 
+def _solver_args(p: argparse.ArgumentParser) -> None:
+    """Options of the eigensolver, shared by every subcommand."""
+    p.add_argument("--m2", type=int, default=None, help="doubled total M (default 0 or 1)")
+    p.add_argument(
+        "--matvec",
+        choices=("auto", "otf", "gpu"),
+        default="auto",
+        help="H on the fly from tables on the CPU (auto, otf) or the GPU (gpu)",
+    )
+    p.add_argument("--block", type=int, default=4)
+    p.add_argument("--tol", type=float, default=1e-8)
+    p.add_argument("--ncv", type=int, default=None, help="Lanczos basis size before a restart")
+    p.add_argument("--n-keep", type=int, default=None, help="Ritz vectors kept at a restart")
+    p.add_argument(
+        "--criterion",
+        choices=("residual", "eigenvalue"),
+        default="residual",
+        help="residual: |Hy - θy| <= tol max(1,|θ|); eigenvalue: Ritz values change < tol "
+        "between steps (KSHELL's test, for like-for-like comparisons)",
+    )
+    p.add_argument(
+        "--start-hw",
+        type=parse_hw,
+        default=None,
+        metavar="MIN:MAX",
+        help="start Lanczos from the lowest states of this smaller ħω window (e.g. 1:1)",
+    )
+    p.add_argument(
+        "--start-rejection",
+        action="append",
+        default=[],
+        metavar="ORBS:TYPE:NMIN:NMAX",
+        help="start from the lowest states of this smaller occupation truncation (repeatable; "
+        "with or without --start-hw)",
+    )
+    p.add_argument(
+        "--max-restarts",
+        type=int,
+        default=1000,
+        help="give up (unconverged) after this many thick restarts; counted across resumes",
+    )
+
+
+def _solver_options(args: argparse.Namespace) -> SolverOptions:
+    return SolverOptions(
+        block=args.block,
+        tol=args.tol,
+        ncv=args.ncv,
+        n_keep=args.n_keep,
+        criterion=args.criterion,
+        start_hw=args.start_hw,
+        start_rejections=tuple(args.start_rejection),
+        max_restarts=args.max_restarts,
+    )
+
+
 def _operator_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--op", choices=("E2", "M1"), default="E2")
     p.add_argument(
@@ -412,10 +464,13 @@ def _levels_for(args: argparse.Namespace, nucleus: str, parity: int | None = Non
         args.hamiltonian,
         args.nev,
         args.parity if parity is None else parity,
+        args.m2,
         hw=args.hw,
         rejections=tuple(args.rejection),
         snt=args.snt,
         cosmo_float32=args.cosmo_float32,
+        matvec=args.matvec,
+        solver=_solver_options(args),
     )
 
 
@@ -551,53 +606,16 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     lv = sub.add_parser("levels", help="lowest levels of a nucleus")
     lv.add_argument("nucleus", help="e.g. 24Mg, or a CoSMo system file ending in .xml")
+    lv.set_defaults(func=lambda a: _cmd_levels(a, parser))
     _system_args(lv)
     lv.add_argument("--system", default=None, help="system name in a multi-system CoSMo XML")
-    lv.add_argument("--m2", type=int, default=None, help="doubled total M (default 0 or 1)")
-    lv.add_argument("--block", type=int, default=4)
-    lv.add_argument(
-        "--matvec",
-        choices=("auto", "stored", "otf", "gpu"),
-        default="auto",
-        help="stored CSR H, on the fly from tables (CPU or gpu), or auto (otf above 2e5 states)",
-    )
-    lv.add_argument("--tol", type=float, default=1e-8)
-    lv.add_argument("--ncv", type=int, default=None, help="Lanczos basis size before a restart")
-    lv.add_argument("--n-keep", type=int, default=None, help="Ritz vectors kept at a restart")
-    lv.add_argument(
-        "--start-hw",
-        type=parse_hw,
-        default=None,
-        metavar="MIN:MAX",
-        help="start Lanczos from the lowest states of this smaller ħω window (e.g. 1:1)",
-    )
-    lv.add_argument(
-        "--max-restarts",
-        type=int,
-        default=1000,
-        help="give up (unconverged) after this many thick restarts; counted across resumes",
-    )
-    lv.add_argument(
-        "--start-rejection",
-        action="append",
-        default=[],
-        metavar="ORBS:TYPE:NMIN:NMAX",
-        help="start from the lowest states of this smaller occupation truncation (repeatable; "
-        "with or without --start-hw)",
-    )
+    _solver_args(lv)
     lv.add_argument(
         "--vectors",
         type=Path,
         default=None,
         metavar="DIR",
         help="write the eigenvectors here (multi-GPU: one shard per rank plus layout.npz)",
-    )
-    lv.add_argument(
-        "--criterion",
-        choices=("residual", "eigenvalue"),
-        default="residual",
-        help="residual: |Hy - θy| <= tol max(1,|θ|); eigenvalue: Ritz values change < tol "
-        "between steps (KSHELL's test, for like-for-like comparisons)",
     )
     lv.add_argument(
         "--checkpoint",
@@ -618,12 +636,16 @@ def main(argv: list[str] | None = None) -> int:
     tr = sub.add_parser("transitions", help="B(E2) or B(M1) among the lowest levels")
     tr.add_argument("nucleus")
     _system_args(tr)
+    _solver_args(tr)
     _operator_args(tr)
+    tr.set_defaults(func=_cmd_transitions)
 
     sf = sub.add_parser("sf", help="spectroscopic factors for adding one nucleon")
     sf.add_argument("nucleus", help="initial nucleus (A)")
     sf.add_argument("final", help="final nucleus (A + 1)")
     _system_args(sf)
+    _solver_args(sf)
+    sf.set_defaults(func=_cmd_sf)
     sf.add_argument(
         "--final-parity",
         type=int,
@@ -635,17 +657,13 @@ def main(argv: list[str] | None = None) -> int:
     stp = sub.add_parser("strength", help="Lanczos strength function from the ground state")
     stp.add_argument("nucleus")
     _system_args(stp)
+    _solver_args(stp)
     _operator_args(stp)
+    stp.set_defaults(func=_cmd_strength)
     stp.add_argument("--steps", type=int, default=100)
     args = parser.parse_args(argv)
     try:  # bad input (space, Hamiltonian, parity, truncation, file) is a usage error: exit 2
-        if args.command == "transitions":
-            return _cmd_transitions(args)
-        if args.command == "sf":
-            return _cmd_sf(args)
-        if args.command == "strength":
-            return _cmd_strength(args)
-        return _cmd_levels(args, parser)
+        return int(args.func(args))
     except (ValueError, FileNotFoundError, NotImplementedError) as e:
         parser.error(str(e))
 
@@ -674,24 +692,13 @@ def _cmd_levels(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
         args.nev,
         args.parity,
         args.m2,
-        args.block,
-        args.tol,
-        args.cosmo_float32,
-        args.hw,
-        tuple(args.rejection),
-        args.snt,
-        system,
-        args.matvec,
-        solver=SolverOptions(
-            block=args.block,
-            tol=args.tol,
-            ncv=args.ncv,
-            n_keep=args.n_keep,
-            criterion=args.criterion,
-            start_hw=args.start_hw,
-            start_rejections=tuple(args.start_rejection),
-            max_restarts=args.max_restarts,
-        ),
+        cosmo_float32=args.cosmo_float32,
+        hw=args.hw,
+        rejections=tuple(args.rejection),
+        snt=args.snt,
+        system=system,
+        matvec=args.matvec,
+        solver=_solver_options(args),
         run=RunOptions(
             checkpoint=args.checkpoint,
             resume=args.resume,

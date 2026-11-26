@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from cosmo_gpu.cli import compute_levels
+from cosmo_gpu.lanczos import SolverOptions
 
 REF = json.loads((Path(__file__).parent / "data" / "cosmo_fsu9_reference.json").read_text())
 E_TOL = 6e-7
@@ -20,7 +21,14 @@ CONVERGED = 1e-6  # CoSMo eigenvector error below which a state is compared
 
 def _levels(nucleus, parity, hw, nev=10):
     return compute_levels(
-        nucleus, "spsdpf", "fsu9", nev=nev, parity=parity, hw=hw, tol=1e-9, cosmo_float32=True
+        nucleus,
+        "spsdpf",
+        "fsu9",
+        nev=nev,
+        parity=parity,
+        hw=hw,
+        solver=SolverOptions(tol=1e-9),
+        cosmo_float32=True,
     )
 
 

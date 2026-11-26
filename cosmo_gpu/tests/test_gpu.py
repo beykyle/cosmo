@@ -19,6 +19,8 @@ except Exception:  # no driver or no device
 
 pytestmark = pytest.mark.skipif(not HAS_DEVICE, reason="no CUDA device")
 
+from cosmo_gpu.lanczos import SolverOptions  # noqa: E402
+
 from .systems import build_system  # noqa: E402
 from .test_matvec_refs import CASES as REF_CASES  # noqa: E402
 from .test_matvec_refs import TOL, _case, _scale, rel_error  # noqa: E402
@@ -99,7 +101,7 @@ def test_cuda_jplus_matches_stored():
 def test_compute_levels_gpu_equals_cpu(nucleus, space, ham, parity, hw):
     from cosmo_gpu.cli import compute_levels
 
-    kw = {"nev": 6, "parity": parity, "hw": hw, "tol": 1e-10}
+    kw = {"nev": 6, "parity": parity, "hw": hw, "solver": SolverOptions(tol=1e-10)}
     a = compute_levels(nucleus, space, ham, matvec="otf", **kw)
     b = compute_levels(nucleus, space, ham, matvec="gpu", **kw)
     np.testing.assert_allclose(b.energies, a.energies, atol=1e-10)
@@ -120,7 +122,9 @@ def test_48cr_on_gpu_matches_kshell():
         (Path(__file__).parent / "data" / "kshell" / "kshell_reference.json").read_text()
     )["48Cr"]
     snt = Path(__file__).parent / "data" / "kshell" / "snt" / rec["snt"]
-    lev = compute_levels("48Cr", None, None, nev=10, matvec="gpu", tol=1e-10, snt=snt)
+    lev = compute_levels(
+        "48Cr", None, None, nev=10, matvec="gpu", solver=SolverOptions(tol=1e-10), snt=snt
+    )
     assert lev.basis.dim == rec["dimension"]
     np.testing.assert_allclose(lev.energies, rec["energies"], atol=1e-8, rtol=0)
     np.testing.assert_array_equal(np.rint(2 * lev.spins).astype(int), rec["jj"])
