@@ -48,3 +48,35 @@ def test_dimension_limit(monkeypatch):
     monkeypatch.setattr(spectroscopy, "DENSE_MAX", 100)
     with pytest.raises(ValueError, match="DENSE_MAX"):
         spectroscopy.all_states(s.basis, s.inter)
+
+
+def test_batched_amplitudes_satisfy_both_sum_rules_for_every_state():
+    """17O -> 18O -> 19O (neutrons, sd), every state and orbit:
+    sum_f |<f||a+_j||i>|^2 / (2 J_i + 1) = (2j + 1) - <n_j>_i over 19O (addition) and
+    = <n_j>_i over 17O (removal), for every 18O state i; and the batched amplitudes equal the
+    per-pair ones (operators.spectroscopic_factor)."""
+    from cosmo_gpu.operators import State, expectation, number, spectroscopic_factor
+    from cosmo_gpu.spectroscopy import addition_amplitudes
+
+    sp = {a: all_states(*_sys(f"{a}O")) for a in (17, 18, 19)}
+    space = sp[18].basis.space
+    ji = 2 * sp[18].spins + 1  # 2 J_i + 1
+    states = [
+        State(v, sp[18].basis, round(2 * j))
+        for v, j in zip(sp[18].vectors, sp[18].spins, strict=True)
+    ]
+    for orbit, o in enumerate(space.orbits):
+        n_j = np.array([expectation(number(space, orbit, False), s) for s in states])
+        up = addition_amplitudes(space, orbit, False, sp[18], sp[19])  # (19O, 18O)
+        down = addition_amplitudes(space, orbit, False, sp[17], sp[18])  # (18O, 17O)
+        np.testing.assert_allclose((up**2).sum(axis=0) / ji, (o.j2 + 1) - n_j, atol=1e-10)
+        np.testing.assert_allclose((down**2).sum(axis=1) / ji, n_j, atol=1e-10)
+        for f in (0, 3):  # spot check against the per-pair route
+            sf = State(sp[19].vectors[f], sp[19].basis, round(2 * sp[19].spins[f]))
+            s_pair = spectroscopic_factor(space, orbit, False, states[0], sf)
+            np.testing.assert_allclose(up[f, 0] ** 2 / (sf.j2 + 1), s_pair, atol=1e-10)
+
+
+def _sys(nucleus: str):
+    s = build_system(nucleus, "sd", "usdb")
+    return s.basis, s.inter

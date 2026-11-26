@@ -14,12 +14,22 @@ from dataclasses import dataclass
 
 import numpy as np
 import scipy.linalg as sla
+import scipy.sparse as sp
 from numpy.typing import NDArray
 
 from cosmo_gpu.basis import MBasis
 from cosmo_gpu.interaction import MSchemeInteraction
+from cosmo_gpu.modelspace import ModelSpace
 from cosmo_gpu.onthefly import OnTheFlyOperator
 from cosmo_gpu.operator_tables import expand_to_csr, hamiltonian_tables, jplus_tables
+from cosmo_gpu.operators import (
+    THREEJ_MIN,
+    MatrixCache,
+    State,
+    creation_matrix,
+    reduced_matrix_element,
+    threej,
+)
 
 DENSE_MAX = 60_000  # above this the two dense arrays need more than about 57 GB
 
@@ -87,3 +97,50 @@ def all_states(
     energies = lam - alpha * jsq
     order = np.argsort(energies, kind="stable")
     return Spectrum(basis, energies[order], _j_of(jsq[order]), vectors[order])
+
+
+def addition_amplitudes(
+    space: ModelSpace, orbit: int, proton: bool, low: Spectrum, high: Spectrum
+) -> NDArray[np.float64]:
+    """Reduced amplitudes ``<f||a+_j||i>`` from every state of ``low`` to every state of ``high``.
+
+    ``high`` holds one more nucleon (of the given species) than ``low``. One sparse a+_(j,m)
+    with ``m = M_f - M_i`` and one dense product give every m-scheme element at once, and the
+    Wigner-Eckart factor ``(-1)^(J_f - M_f) (J_f j J_i; -M_f m M_i)`` turns them into reduced
+    amplitudes (rows: ``high`` states, columns: ``low``). Pairs whose 3j vanishes at these M
+    are computed one by one with J+ ladders (``operators.reduced_matrix_element``); pairs that
+    angular momentum or parity forbids are 0. ``S = A^2 / (2 J_f + 1)`` is the spectroscopic
+    factor for adding the nucleon.
+    """
+    j2 = space.orbits[orbit].j2
+    m2 = high.basis.m2 - low.basis.m2
+    if abs(m2) != 1:
+        msg = f"the two bases differ by 2M = {m2}, not one nucleon's 2m = +-1"
+        raise ValueError(msg)
+    a = creation_matrix(space, orbit, m2, proton, high.basis, low.basis)
+    C: NDArray[np.float64] = high.vectors @ (a @ low.vectors.T)  # <f M_f| a+_(j,m) |i M_i>
+    jf2 = np.rint(2 * high.spins).astype(int)
+    ji2 = np.rint(2 * low.spins).astype(int)
+    out = np.zeros_like(C)
+    parity_ok = high.basis.parity == low.basis.parity * space.orbits[orbit].parity
+    if not parity_ok:
+        return out
+    mf2, mi2 = high.basis.m2, low.basis.m2
+    cache = MatrixCache()
+
+    def comp(q2: int, dst: MBasis, src: MBasis) -> sp.csr_matrix:
+        return creation_matrix(space, orbit, q2, proton, dst, src)
+
+    for f in range(C.shape[0]):
+        for i in range(C.shape[1]):
+            if abs(jf2[f] - ji2[i]) > j2 or jf2[f] + ji2[i] < j2:
+                continue
+            w = threej(int(jf2[f]), j2, int(ji2[i]), -mf2, m2, mi2)
+            if abs(w) > THREEJ_MIN:
+                phase = -1.0 if ((jf2[f] - mf2) // 2) % 2 else 1.0
+                out[f, i] = C[f, i] / (phase * w)
+            else:  # the 3j vanishes at these M: raise M with J+ ladders for this pair
+                si = State(low.vectors[i], low.basis, int(ji2[i]))
+                sf = State(high.vectors[f], high.basis, int(jf2[f]))
+                out[f, i] = reduced_matrix_element(si, sf, comp, j2, cache)
+    return out
