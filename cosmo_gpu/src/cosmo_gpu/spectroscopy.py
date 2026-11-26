@@ -10,7 +10,6 @@ every eigenvector has good J. The energies are ``E = lambda - alpha J(J+1)``, wi
 
 from __future__ import annotations
 
-import itertools
 from dataclasses import dataclass
 
 import numpy as np
@@ -19,8 +18,10 @@ import scipy.sparse as sp
 from numpy.typing import NDArray
 
 from cosmo_gpu.basis import MBasis
+from cosmo_gpu.center_of_mass import pair_interaction
 from cosmo_gpu.interaction import MSchemeInteraction
 from cosmo_gpu.modelspace import ModelSpace
+from cosmo_gpu.onthefly import OnTheFlyOperator, hamiltonian_operator
 from cosmo_gpu.operator_tables import expand_to_csr, hamiltonian_tables, jplus_tables
 from cosmo_gpu.operators import (
     MatrixCache,
@@ -49,57 +50,75 @@ def _j_of(jsq: NDArray[np.float64]) -> NDArray[np.float64]:
     return 0.5 * (np.sqrt(1.0 + 4.0 * np.maximum(jsq, 0.0)) - 1.0)
 
 
-CLUSTER_GAP = 1e-3  # MeV: eigenvalues of H + alpha J^2 closer than this are re-separated in J
-
-
 def _jplus_csr(basis: MBasis) -> sp.csr_matrix:
     """J+ from ``basis`` to the basis with 2M + 2, as a sparse matrix."""
     tables, _ = jplus_tables(basis)
     return expand_to_csr(tables)
 
 
+def j2_interaction(space: ModelSpace) -> MSchemeInteraction:
+    """``J^2 = sum_i j_i^2 + 2 sum_{i<j} j_i . j_j`` as a pn m-scheme operator.
+
+    ``j_i . j_j = jz jz' + (j+ j-' + j- j+')/2``; applied on the fly (``hamiltonian_operator``)
+    it acts on one basis in one parallel kernel.
+    """
+    nm = space.n_morbits
+    orbit, m2, j2 = space.morb_orbit, space.morb_m2, space.morb_j2
+    jz = np.diag(m2 / 2.0)
+    jp = np.zeros((nm, nm))  # <c| j+ |a>
+    for a in range(nm - 1):
+        if orbit[a] == orbit[a + 1]:
+            jp[a + 1, a] = np.sqrt((j2[a] * (j2[a] + 2) - m2[a] * (m2[a] + 2)) / 4.0)
+    jm = jp.T
+    F = 2.0 * (
+        np.einsum("ca,db->cdab", jz, jz)
+        + 0.5 * (np.einsum("ca,db->cdab", jp, jm) + np.einsum("ca,db->cdab", jm, jp))
+    )
+    spe = (j2 / 2.0) * (j2 / 2.0 + 1.0)
+    return pair_interaction(space, spe.astype(np.float64), F)
+
+
 def _separate_j(
     lam: NDArray[np.float64],
     vectors: NDArray[np.float64],
     H: sp.csr_matrix,
-    jp: sp.csr_matrix,
-    m2: int,
-    alpha: float,
+    J2: OnTheFlyOperator,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Make every eigenvector exactly J-pure; return ``(energies, J(J+1))`` (vectors in place).
 
-    The shift alpha J^2 splits states of different J that are degenerate in H, but it can bring
-    others close together (22Ne: a J=1 and a J=7 state 1.3e-7 MeV apart), and LAPACK mixes
-    such pairs at about eps |A| / gap. The mixing is linear in the amplitudes but quadratic in
-    <J^2>, so it hides from a good-J check while spoiling sum rules (1e-9 instead of 1e-11).
-    Within each run of eigenvalues closer than ``CLUSTER_GAP``, J^2 is diagonalized, then H
-    within each group of equal J.
+    The shift alpha J^2 splits states of different J that are degenerate in H, but LAPACK
+    still mixes eigenvectors whose eigenvalues are close (22Ne: a J=1 and a J=7 state 1.3e-7
+    MeV apart in H + alpha J^2; at D = 3e4 the level spacing is only about 3e-3 MeV, so the
+    mixing reaches 1e-9 to 1e-8). It is linear in amplitudes and sum rules but quadratic in
+    <J^2>, so it hides from a good-J check. Each vector is labelled by its J, then the vectors
+    of one J are filtered with the polynomial in J^2 that removes every other J present,
+    re-orthonormalized, and H is diagonalized in that J sector: exact to rounding however close
+    the levels are. ``J2`` applies J^2 on the fly (``j2_interaction``).
     """
-    m = m2 / 2.0
     n = len(lam)
     jsq = np.empty(n)
-    for a in range(0, n, 2048):  # <J^2> of every vector, in batches (exact for singletons)
-        jv = jp @ vectors[a : a + 2048].T
-        jsq[a : a + 2048] = np.einsum("ij,ij->j", jv, jv) + m * (m + 1.0)
-    energies = lam - alpha * jsq
-    starts = np.concatenate([[0], np.flatnonzero(np.diff(lam) > CLUSTER_GAP) + 1, [n]])
-    for a, b in itertools.pairwise(starts):
-        if b - a == 1:
-            continue
-        V = vectors[a:b]
-        jv = jp @ V.T
-        J2 = jv.T @ jv + m * (m + 1.0) * np.eye(b - a)
-        j_vals, U = sla.eigh(J2)
-        V[:] = U.T @ V
-        js = 0.5 * (np.sqrt(1.0 + 4.0 * np.maximum(j_vals, 0.0)) - 1.0)
-        labels = np.rint(2 * js).astype(int)
-        for lab in np.unique(labels):
-            g = a + np.flatnonzero(labels == lab)
-            W = vectors[g]
-            e, R = sla.eigh(W @ (H @ W.T))
-            vectors[g] = R.T @ W
-            energies[g] = e
-            jsq[g] = (lab / 2.0) * (lab / 2.0 + 1.0)
+    for a in range(0, n, 4096):  # <J^2> of every vector, in batches
+        v = vectors[a : a + 4096]
+        jsq[a : a + 4096] = np.einsum("ij,ij->i", v, J2.matvec(v))
+    labels = np.rint(2 * _j_of(jsq)).astype(int)  # 2J
+    present = np.unique(labels)
+    energies = np.empty(n)
+
+    def jj(two_j: int) -> float:
+        return (two_j / 2.0) * (two_j / 2.0 + 1.0)
+
+    for lab in present:
+        g = np.flatnonzero(labels == lab)
+        V = vectors[g]
+        for other in present:  # filter: prod (J^2 - J'(J'+1)) / (J(J+1) - J'(J'+1))
+            if other != lab:
+                V = (J2.matvec(V) - jj(int(other)) * V) / (jj(int(lab)) - jj(int(other)))
+        lam_g, U = sla.eigh(V @ V.T)  # re-orthonormalize (Loewdin)
+        V = ((U / np.sqrt(lam_g)).T) @ V
+        e, R = sla.eigh(V @ (H @ V.T))  # H in this J sector
+        vectors[g] = R.T @ V
+        energies[g] = e
+        jsq[g] = jj(int(lab))
     return energies, jsq
 
 
@@ -143,7 +162,9 @@ def all_states(
         del A
         vectors = np.ascontiguousarray(vec.T)
         del vec
-    energies, jsq = _separate_j(lam, vectors, H, jp, basis.m2, alpha)
+    energies, jsq = _separate_j(
+        lam, vectors, H, hamiltonian_operator(basis, j2_interaction(basis.space))
+    )
     order = np.argsort(energies, kind="stable")
     return Spectrum(basis, energies[order], _j_of(jsq[order]), vectors[order])
 
