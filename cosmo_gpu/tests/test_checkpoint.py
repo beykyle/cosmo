@@ -165,3 +165,17 @@ def test_wrong_shard_layout_is_refused_on_every_rank(tmp_path: Path):
     run_ranks(2, rank)
     assert len(errors) == 2
     assert all("no checkpoint generation could be loaded" in e for e in errors)
+
+
+def test_checkpoints_of_another_layout_start_cold(tmp_path: Path):
+    """Generations whose metadata differs (another block order or code version) cannot be
+    resumed: every rank starts cold and their files are removed, instead of failing forever."""
+    run_ranks(2, lambda c: _save(tmp_path, c, [1, 2]))
+
+    def rank(comm: ThreadComm):
+        gens = ck.common_generations(tmp_path, comm, "A")
+        new_meta = {**META, "order": "different"}
+        _, st = ck.checkpointing(RunOptions(tmp_path, True, 0.0), comm, "A", new_meta, gens, 10)
+        return st, ck._complete_generations(tmp_path, comm.rank, "A")
+
+    assert run_ranks(2, rank) == [(None, []), (None, [])]
