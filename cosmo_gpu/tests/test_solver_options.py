@@ -9,18 +9,15 @@ import numpy as np
 import pytest
 
 from cosmo_gpu import cli
-from cosmo_gpu.backend import NumpyBackend
 from cosmo_gpu.basis import build_basis
-from cosmo_gpu.interaction import read_interaction, to_mscheme
 from cosmo_gpu.lanczos import (
-    block_lanczos,
     cliff_warning,
     new_blocks_per_cycle,
     planned_basis,
 )
-from cosmo_gpu.modelspace import load_hamiltonian_spec, load_model_space
+from cosmo_gpu.modelspace import load_model_space
 from cosmo_gpu.onthefly import hamiltonian_operator
-from cosmo_gpu.start_vectors import embed_positions, smaller_basis, window_start
+from cosmo_gpu.start_vectors import embed_positions, smaller_basis
 
 F72 = "0f5,1p3,1p1:pn:0:1"  # at most one nucleon outside 0f7/2
 
@@ -42,13 +39,6 @@ def test_cliff_warning_flags_small_basis_only():
     assert cliff_warning(10, 4, 10**6, 30, 12) is None  # keeping fewer Ritz vectors helps
 
 
-@pytest.fixture(scope="module")
-def ti46():
-    fp = load_model_space("fp")
-    inter = to_mscheme(read_interaction(load_hamiltonian_spec("kb3g", "fp"), fp, 6))
-    return inter, build_basis(fp, 2, 4)
-
-
 def test_occupation_truncation_embeds_exactly(ti46):
     inter, big = ti46
     small = smaller_basis(big, None, (F72,))
@@ -63,35 +53,10 @@ def test_occupation_truncation_embeds_exactly(ti46):
     )
 
 
-def test_truncation_warm_start_same_levels(ti46):
-    inter, big = ti46
-    op = hamiltonian_operator(big, inter)
-    vecs, pos = window_start(big, inter, None, 4, rejections=(F72,))
-    start = np.zeros((4, big.dim))
-    start[: len(vecs), pos] = vecs
-    be = NumpyBackend()
-    cold = block_lanczos(op.matvec, big.dim, 6, be, ncv=40, tol=1e-9)
-    warm = block_lanczos(op.matvec, big.dim, 6, be, ncv=40, tol=1e-9, start=start)
-    assert warm.converged
-    np.testing.assert_allclose(warm.eigenvalues, cold.eigenvalues, atol=1e-9)
-
-
 def test_smaller_basis_needs_a_truncation(ti46):
     _, big = ti46
     with pytest.raises(ValueError, match="smaller truncation"):
         smaller_basis(big)
-
-
-def test_cli_vectors_and_start_rejection(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
-    out = tmp_path / "vec"
-    args = ["levels", "46Ti", "fp", "kb3g", "-n", "4", "--matvec", "otf", "--vectors", str(out)]
-    code = cli.main([*args, "--start-rejection", F72])
-    assert code == 0
-    vecs = np.load(out / "vectors.npy")
-    levels = np.load(out / "levels.npz")
-    assert vecs.shape[0] == 4
-    assert levels["energies"].shape == (4,)
-    assert "E (MeV)" in capsys.readouterr().out
 
 
 def test_nonzero_rank_exits_zero_when_unconverged(monkeypatch, ti46):
@@ -119,20 +84,25 @@ def test_start_window_respects_the_runs_truncation(ti46):
     assert small.dim < run.dim
 
 
-def test_cli_warm_start_takes_fewer_matvecs(capsys: pytest.CaptureFixture[str]):
-    """The warm start is actually used: fewer matvecs than a random start, same levels."""
+def test_cli_warm_start_and_vectors(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    """``--start-rejection`` is used (fewer matvecs than a random start, same levels) and
+    ``--vectors`` writes the states and levels."""
 
-    def matvecs(extra: list[str]) -> tuple[int, str]:
+    def run(extra: list[str]) -> tuple[int, str]:
         assert cli.main(["levels", "46Ti", "fp", "kb3g", "-n", "4", "--matvec", "otf", *extra]) == 0
         out = capsys.readouterr().out
         line = next(x for x in out.splitlines() if "matvecs" in x)
         return int(line.split("matvecs")[1].split()[0]), out
 
-    cold, out_cold = matvecs([])
-    warm, out_warm = matvecs(["--start-rejection", F72])
+    vec_dir = tmp_path / "vec"
+    cold, out_cold = run([])
+    warm, out_warm = run(["--start-rejection", F72, "--vectors", str(vec_dir)])
     assert warm < cold
+    assert "E (MeV)" in out_warm
 
     def energies(out: str) -> list[str]:
         return [x.split()[1] for x in out.splitlines() if x.strip()[:1].isdigit()]
 
     assert energies(out_warm) == energies(out_cold)
+    assert np.load(vec_dir / "vectors.npy").shape[0] == 4
+    assert np.load(vec_dir / "levels.npz")["energies"].shape == (4,)

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 from functools import cache
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -28,11 +27,9 @@ from cosmo_gpu.reference_csr import hamiltonian_csr, j_expectation, jplus_csr
 from cosmo_gpu.snt import read_snt, read_snt_space
 from cosmo_gpu.truncation import make_truncation
 
-from .systems import build_system
+from .systems import KSHELL_REF as REFERENCE
+from .systems import SNT, build_system
 
-DATA = Path(__file__).parent / "data" / "kshell"
-SNT = DATA / "snt"
-REFERENCE = DATA / "kshell_reference.json"
 KSHELL_TOL = 1e-8  # MeV
 TBME_TOL = 1e-7  # nushell2snt prints 8 decimals
 FAST_DIM_LIMIT = 20_000  # larger energy comparisons run with -m slow

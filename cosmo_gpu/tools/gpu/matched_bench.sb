@@ -6,7 +6,7 @@
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=96G
 #SBATCH --time=2:00:00
-#SBATCH --output=matched-%j.out
+#SBATCH --output=logs/%x-%j.out
 set -uo pipefail
 nvidia-smi --query-gpu=name --format=csv,noheader
 export UV_PROJECT_ENVIRONMENT=.venv-gpu NUMBA_NUM_THREADS=$SLURM_CPUS_PER_TASK

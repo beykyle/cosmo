@@ -21,28 +21,36 @@ pytestmark = pytest.mark.skipif(not HAS_DEVICE, reason="no CUDA device")
 
 from cosmo_gpu.lanczos import SolverOptions  # noqa: E402
 
-from .systems import build_system  # noqa: E402
-from .test_matvec_refs import CASES as REF_CASES  # noqa: E402
-from .test_matvec_refs import TOL, _case, _scale, rel_error  # noqa: E402
+from .systems import (  # noqa: E402
+    KSHELL_REF,
+    REF_CASES,
+    SNT,
+    build_system,
+    ref_case,
+    ref_scale,
+    rel_error,
+    system,
+)
+from .systems import REF_TOL as TOL  # noqa: E402
 
 
 def _cuda_op(name: str):
     from cosmo_gpu.onthefly_cuda import hamiltonian_cuda
 
-    basis, inter, _ = _case(name)
+    basis, inter, _ = ref_case(name)
     return hamiltonian_cuda(basis, inter)
 
 
 @pytest.mark.parametrize("name", REF_CASES)
 def test_cuda_matches_frozen_references(name: str):
-    _, _, ref = _case(name)
+    _, _, ref = ref_case(name)
     Y = cp.asnumpy(_cuda_op(name).matvec(cp.asarray(ref["X"])))
-    assert rel_error(Y, ref["Y"], _scale(name)) < TOL
+    assert rel_error(Y, ref["Y"], ref_scale(name)) < TOL
 
 
 @pytest.mark.parametrize("name", REF_CASES)
 def test_cuda_source_chunks_and_destination_range(name: str):
-    basis, _, ref = _case(name)
+    basis, _, ref = ref_case(name)
     op = _cuda_op(name)
     X = cp.asarray(ref["X"])
     Y = cp.full(ref["Y"].shape, np.nan)
@@ -51,28 +59,23 @@ def test_cuda_source_chunks_and_destination_range(name: str):
         s0, s1 = int(cuts[k]), int(cuts[k + 1])
         lo, hi = basis.block_offset[s0], basis.block_offset[s1]
         op.apply(cp.ascontiguousarray(X[:, lo:hi]), Y, src_range=(s0, s1), accumulate=k > 0)
-    assert rel_error(cp.asnumpy(Y), ref["Y"], _scale(name)) < TOL
+    assert rel_error(cp.asnumpy(Y), ref["Y"], ref_scale(name)) < TOL
     d0, d1 = basis.n_blocks // 3, 2 * basis.n_blocks // 3
     Y2 = cp.full(ref["Y"].shape, 7.0)
     op.apply(X, Y2, dst_range=(d0, d1))
     Y2h = cp.asnumpy(Y2)
     lo, hi = basis.block_offset[d0], basis.block_offset[d1]
-    assert rel_error(Y2h[:, lo:hi], ref["Y"][:, lo:hi], _scale(name)[:, lo:hi]) < TOL
+    assert rel_error(Y2h[:, lo:hi], ref["Y"][:, lo:hi], ref_scale(name)[:, lo:hi]) < TOL
     assert np.all(Y2h[:, :lo] == 7.0)
     assert np.all(Y2h[:, hi:] == 7.0)
 
 
-@pytest.mark.parametrize(
-    "spec",
-    [("25Mg", "sd", "usdb", None, None), ("20Ne", "spsdpf", "fsu9", -1, (1, 1))],
-    ids=["25Mg", "20Ne_1hw-"],
-)
-def test_cuda_matches_cpu_kernel_and_is_deterministic(spec):
+@pytest.mark.parametrize("name", ["25Mg", "20Ne_1hw-"])
+def test_cuda_matches_cpu_kernel_and_is_deterministic(name: str):
     from cosmo_gpu.onthefly import hamiltonian_operator
     from cosmo_gpu.onthefly_cuda import hamiltonian_cuda
 
-    nucleus, space, ham, parity, hw = spec
-    s = build_system(nucleus, space, ham, parity=parity, hw=hw)
+    s = system(name)
     X = np.random.default_rng(11).standard_normal((4, s.basis.dim))
     cpu = hamiltonian_operator(s.basis, s.inter).matvec(X)
     op = hamiltonian_cuda(s.basis, s.inter)
@@ -114,14 +117,11 @@ def test_compute_levels_gpu_equals_cpu(nucleus, space, ham, parity, hw):
 @pytest.mark.slow
 def test_48cr_on_gpu_matches_kshell():
     import json
-    from pathlib import Path
 
     from cosmo_gpu.cli import compute_levels
 
-    rec = json.loads(
-        (Path(__file__).parent / "data" / "kshell" / "kshell_reference.json").read_text()
-    )["48Cr"]
-    snt = Path(__file__).parent / "data" / "kshell" / "snt" / rec["snt"]
+    rec = json.loads(KSHELL_REF.read_text())["48Cr"]
+    snt = SNT / rec["snt"]
     lev = compute_levels(
         "48Cr", None, None, nev=10, matvec="gpu", solver=SolverOptions(tol=1e-10), snt=snt
     )
@@ -142,13 +142,13 @@ def test_launch_configurations_match_references(name: str, launch: str):
     from cosmo_gpu.onthefly_cuda import CudaOperator
     from cosmo_gpu.operator_tables import hamiltonian_tables
 
-    basis, inter, ref = _case(name)
+    basis, inter, ref = ref_case(name)
     op = CudaOperator(hamiltonian_tables(basis, inter), **LAUNCHES[launch])
     X = cp.asarray(ref["X"])
     Y1 = op.matvec(X)
     Y2 = op.matvec(X)
     assert bool(cp.all(Y1 == Y2))
-    assert rel_error(cp.asnumpy(Y1), ref["Y"], _scale(name)) < TOL
+    assert rel_error(cp.asnumpy(Y1), ref["Y"], ref_scale(name)) < TOL
     # split sources
     Y = cp.full(ref["Y"].shape, np.nan)
     cuts = np.linspace(0, basis.n_blocks, 3).astype(int)
@@ -156,7 +156,7 @@ def test_launch_configurations_match_references(name: str, launch: str):
         s0, s1 = int(cuts[k]), int(cuts[k + 1])
         lo, hi = basis.block_offset[s0], basis.block_offset[s1]
         op.apply(cp.ascontiguousarray(X[:, lo:hi]), Y, src_range=(s0, s1), accumulate=k > 0)
-    assert rel_error(cp.asnumpy(Y), ref["Y"], _scale(name)) < TOL
+    assert rel_error(cp.asnumpy(Y), ref["Y"], ref_scale(name)) < TOL
 
 
 def test_pn_task_with_two_identity_jumps_is_refused():
@@ -179,7 +179,7 @@ def test_default_kernel_other_block_sizes(nvec: int):
     from cosmo_gpu.onthefly import hamiltonian_operator
     from cosmo_gpu.onthefly_cuda import hamiltonian_cuda
 
-    s = build_system("20Ne", "spsdpf", "fsu9", parity=-1, hw=(1, 1))
+    s = system("20Ne_1hw-")
     X = np.random.default_rng(21).standard_normal((nvec, s.basis.dim))
     cpu = hamiltonian_operator(s.basis, s.inter).matvec(X)
     gpu = cp.asnumpy(hamiltonian_cuda(s.basis, s.inter).matvec(cp.asarray(X)))

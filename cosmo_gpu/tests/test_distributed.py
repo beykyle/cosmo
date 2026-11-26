@@ -7,10 +7,8 @@ one rank per GPU; only the communicator differs (``ThreadComm`` against NCCL).
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable
 from typing import Any
 
-import numba
 import numpy as np
 import pytest
 
@@ -20,7 +18,6 @@ from cosmo_gpu.distributed import (
     DistributedOperator,
     LockedOperator,
     ThreadComm,
-    ThreadGroup,
     cost_layout,
     global_random,
     restrict_tables,
@@ -29,46 +26,7 @@ from cosmo_gpu.lanczos import LanczosState, block_lanczos
 from cosmo_gpu.onthefly import OnTheFlyOperator
 from cosmo_gpu.operator_tables import hamiltonian_tables, jplus_tables
 
-from .systems import build_system
-
-
-def run_ranks(n: int, fn: Callable[[ThreadComm], Any]) -> list[Any]:
-    """Run ``fn(comm)`` on ``n`` thread ranks; re-raise the first failure."""
-    group = ThreadGroup(n)
-    out: list[Any] = [None] * n
-    errors: list[BaseException] = []
-
-    per_rank = max(1, numba.get_num_threads() // n)
-
-    def target(r: int) -> None:
-        numba.set_num_threads(per_rank)  # thread-local: one kernel pool per rank thread
-        try:
-            out[r] = fn(group.comm(r))
-        except BaseException as e:  # re-raised in the main thread
-            errors.append(e)
-            group.barrier.abort()
-
-    threads = [threading.Thread(target=target, args=(r,)) for r in range(n)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    if errors:
-        raise errors[0]
-    return out
-
-
-@pytest.fixture(scope="module")
-def al33():
-    s = build_system("33Al", "spsdpf", "fsu9", parity=-1, hw=(1, 1))
-    return s, hamiltonian_tables(s.basis, s.inter)
-
-
-def _dist_h(tables, comm: ThreadComm, group_lock: threading.Lock) -> DistributedOperator:
-    layout = cost_layout(tables, comm.size)
-    d0, d1 = layout.blocks(comm.rank)
-    op = LockedOperator(OnTheFlyOperator(restrict_tables(tables, d0, d1)), group_lock)
-    return DistributedOperator(op, comm, layout, layout)
+from .systems import dist_h, run_ranks
 
 
 def test_restrict_tables_keeps_only_owned_tasks(al33):
@@ -91,7 +49,7 @@ def test_distributed_matvec_matches_single(al33, n: int):
     lock = threading.Lock()
 
     def rank(comm: ThreadComm):
-        op = _dist_h(t, comm, lock)
+        op = dist_h(t, comm, lock)
         a, w = op.src.start(comm.rank), op.src.width(comm.rank)
         return a, op.matvec(np.ascontiguousarray(X[:, a : a + w]))
 
@@ -132,7 +90,7 @@ def test_global_random_slices_agree():
 
 
 def _solve(t, comm: ThreadComm, lock: threading.Lock, nev: int = 6, **kw: Any):
-    op = _dist_h(t, comm, lock)
+    op = dist_h(t, comm, lock)
     backend = DistributedBackend(NumpyBackend(), comm, op.src)
     kw.setdefault("tol", 1e-9)
     return block_lanczos(op, t.dst.dim, nev=nev, backend=backend, block=4, **kw)

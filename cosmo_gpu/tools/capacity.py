@@ -1,11 +1,14 @@
-"""Stage-5 capacity report: operator-table sizes and build cost for spsdpf FSU9 1-3hw cases.
+"""Stage-5 capacity report: operator-table sizes and build cost at scale.
 
-For each case: basis size, host table build time and peak RSS, bytes per table family, the
-task count and the remote fraction at 4 and 8 ranks. Cases run smallest first and the report is
+Cases: spsdpf FSU9 1-3hw negative parity (20Ne to 28Si) and the full pf shell with KB3G
+(52Fe, 54Fe); together the "Measured table sizes" rows of the design plan. For each case:
+basis size, host table build time and peak RSS, bytes per table family, the task count and the
+remote fraction at 4 and 8 ranks. Cases run smallest first and the report is
 written after each, so a case that runs out of memory still leaves the smaller ones.
 
 usage (from cosmo_gpu/, in a large-memory Slurm job; see capacity.sb):
-    uv run --locked python tools/capacity.py [20Ne 22Na 24Mg 26Al 28Si]
+    uv run --locked python tools/capacity.py [20Ne 22Na 24Mg 26Al 28Si 52Fe 54Fe]
+(default: the five spsdpf cases)
 """
 
 from __future__ import annotations
@@ -27,6 +30,12 @@ from cosmo_gpu.truncation import make_truncation
 
 OUT = Path(__file__).resolve().parent / "capacity_1-3hw.json"
 NUCLEI = ("20Ne", "22Na", "24Mg", "26Al", "28Si")
+# nucleus -> (record key, model space, Hamiltonian, parity, hw window)
+CASES: dict[str, tuple[str, str, str, int | None, tuple[int, int] | None]] = {
+    **{nuc: (f"{nuc}_1-3hw-", "spsdpf", "fsu9", -1, (1, 3)) for nuc in NUCLEI},
+    "52Fe": ("52Fe_kb3g", "fp", "kb3g", None, None),
+    "54Fe": ("54Fe_kb3g", "fp", "kb3g", None, None),
+}
 
 
 def peak_rss_gb() -> float:
@@ -35,13 +44,15 @@ def peak_rss_gb() -> float:
 
 
 def report(nucleus: str) -> dict[str, object]:
-    """Build the H tables of ``nucleus`` in spsdpf FSU9 at 1-3hw, negative parity."""
-    space = load_model_space("spsdpf")
+    """Build the H tables of case ``nucleus`` (see ``CASES``)."""
+    _, space_name, ham, parity, hw = CASES[nucleus]
+    space = load_model_space(space_name)
     z, n = parse_nucleus(nucleus)
-    inter = to_mscheme(read_interaction(load_hamiltonian_spec("fsu9", "spsdpf"), space, z + n))
-    trunc = make_truncation(space, z, n, (1, 3))
+    zv, nv = z - space.core_z, n - space.core_n
+    inter = to_mscheme(read_interaction(load_hamiltonian_spec(ham, space_name), space, zv + nv))
+    trunc = make_truncation(space, zv, nv, hw) if hw else None
     t0 = time.perf_counter()
-    basis = build_basis(space, z, n, parity=-1, truncation=trunc)
+    basis = build_basis(space, zv, nv, parity=parity, truncation=trunc)
     t1 = time.perf_counter()
     tables = hamiltonian_tables(basis, inter)
     t2 = time.perf_counter()
@@ -80,7 +91,7 @@ def main(names: list[str]) -> None:
         rec = report(nucleus)
         print(nucleus, json.dumps(rec), flush=True)
         out: dict[str, object] = json.loads(OUT.read_text()) if OUT.exists() else {}
-        out[f"{nucleus}_1-3hw-"] = rec
+        out[CASES[nucleus][0]] = rec
         OUT.write_text(json.dumps(out, indent=1) + "\n")
 
 
