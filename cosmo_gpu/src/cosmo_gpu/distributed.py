@@ -322,10 +322,30 @@ def global_random(nvec: int, dim: int, start: int, count: int, seed: int) -> NDA
 class DistributedBackend:
     """``VectorBackend`` on shards: inner products are summed over ranks, the rest is local."""
 
-    def __init__(self, local: VectorBackend, comm: Comm, layout: Layout) -> None:
+    def __init__(
+        self,
+        local: VectorBackend,
+        comm: Comm,
+        layout: Layout,
+        built_offset: NDArray[np.int64] | None = None,
+        order: NDArray[np.int64] | None = None,
+    ) -> None:
+        """Shards of ``layout`` on this rank.
+
+        With ``built_offset`` and ``order`` (blocks renumbered by ``dealt_order``) random
+        blocks are the same vectors of the basis as built, for any rank count.
+        """
         self.local, self.comm, self.layout = local, comm, layout
         self.start = layout.start(comm.rank)
         self.width = layout.width(comm.rank)
+        if order is None or built_offset is None:
+            self.segments = [(self.start, self.width)]
+        else:  # this rank's blocks, at their positions in the built basis
+            b0, b1 = layout.blocks(comm.rank)
+            blocks = order[b0:b1]
+            self.segments = [
+                (int(built_offset[o]), int(built_offset[o + 1] - built_offset[o])) for o in blocks
+            ]
 
     def _check(self, dim: int) -> None:
         if dim != self.layout.dim:
@@ -338,9 +358,15 @@ class DistributedBackend:
         return self.local.zeros(nvec, self.width)
 
     def random(self, nvec: int, dim: int, seed: int) -> Array:
-        """Return this rank's slice of a seeded random block (see ``global_random``)."""
+        """Return this rank's slice of a seeded random block (see ``global_random``).
+
+        Drawn at the built-basis positions of this rank's blocks, so the start vectors do not
+        depend on the rank count even when the blocks are renumbered.
+        """
         self._check(dim)
-        return self.local.from_host(global_random(nvec, dim, self.start, self.width, seed))
+        parts = [global_random(nvec, dim, a, n, seed) for a, n in self.segments]
+        shard = parts[0] if len(parts) == 1 else np.concatenate(parts, axis=1)
+        return self.local.from_host(shard)
 
     def inner(self, a: Array, b: Array) -> NDArray[np.float64]:
         """Return ``a @ b.T`` summed over the full dimension."""
