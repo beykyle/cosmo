@@ -53,3 +53,10 @@ def test_several_tasks_need_the_gpu_path(monkeypatch):
     with pytest.raises(SystemExit) as e:
         main(["levels", "20Ne", "sd", "usdb", "--matvec", "otf"])
     assert e.value.code == 2
+
+
+def test_only_levels_runs_on_several_tasks(monkeypatch):
+    monkeypatch.setenv("SLURM_STEP_NUM_TASKS", "2")
+    with pytest.raises(SystemExit) as e:
+        main(["transitions", "20Ne", "sd", "usdb", "--matvec", "gpu"])
+    assert e.value.code == 2
