@@ -17,14 +17,7 @@ import scipy.sparse as sp
 
 from cosmo_gpu.basis import MBasis, build_basis
 from cosmo_gpu.cli import load_interaction
-from cosmo_gpu.distributed import (
-    DistributedOperator,
-    LockedOperator,
-    ThreadComm,
-    ThreadGroup,
-    cost_layout,
-    restrict_tables,
-)
+from cosmo_gpu.distributed import DistributedOperator, cost_layout, restrict_tables
 from cosmo_gpu.interaction import (
     CoupledInteraction,
     MSchemeInteraction,
@@ -36,6 +29,8 @@ from cosmo_gpu.onthefly import OnTheFlyOperator
 from cosmo_gpu.operator_tables import OperatorTables
 from cosmo_gpu.reference_csr import hamiltonian_csr
 from cosmo_gpu.truncation import make_truncation
+
+from .threadcomm import LockedOperator, ThreadComm, ThreadGroup
 
 DATA = Path(__file__).resolve().parent / "data"
 KSHELL_DATA = DATA / "kshell"

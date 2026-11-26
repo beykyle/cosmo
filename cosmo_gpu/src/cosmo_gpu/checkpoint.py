@@ -7,7 +7,7 @@ collectively: an I/O failure, a metadata mismatch or ranks disagreeing on the co
 on every rank together. Resume picks the newest generation that every rank holds complete.
 
 The module needs no GPU: rows are moved to the host with ``.get()`` when they have it (CuPy)
-and ``numpy.asarray`` otherwise, and any ``distributed.Comm`` works (``ThreadComm`` in tests).
+and ``numpy.asarray`` otherwise, and any ``distributed.Comm`` works (tests use threads).
 """
 
 from __future__ import annotations
