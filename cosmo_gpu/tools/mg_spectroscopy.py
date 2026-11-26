@@ -20,7 +20,7 @@ import numpy as np
 from cosmo_gpu.basis import build_basis
 from cosmo_gpu.interaction import read_interaction, to_mscheme
 from cosmo_gpu.modelspace import load_hamiltonian_spec, load_model_space
-from cosmo_gpu.operators import State, expectation, number
+from cosmo_gpu.operators import number, tensor_matrix
 from cosmo_gpu.spectroscopy import addition_amplitudes, all_states
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,14 +49,12 @@ def main(device: str) -> int:
         }
         print(a, rec[f"{a}Mg"], flush=True)
     mid = spectra[24]
-    states = [
-        State(v, mid.basis, round(2 * j)) for v, j in zip(mid.vectors, mid.spins, strict=True)
-    ]
     ji = 2 * mid.spins + 1
     worst = {"removal": 0.0, "addition": 0.0}
     t0 = time.perf_counter()
     for orbit, o in enumerate(space.orbits):
-        n_j = np.array([expectation(number(space, orbit, False), s) for s in states])
+        nop = tensor_matrix(number(space, orbit, False), 0, mid.basis, mid.basis)  # built once
+        n_j = np.einsum("ij,ij->i", mid.vectors, nop.matvec(mid.vectors))  # every state
         down = addition_amplitudes(space, orbit, False, spectra[23], mid)  # (24, 23)
         worst["removal"] = max(
             worst["removal"], float(np.abs((down**2).sum(axis=1) / ji - n_j).max())
