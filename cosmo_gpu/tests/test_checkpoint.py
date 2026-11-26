@@ -7,10 +7,11 @@ from pathlib import Path
 import numpy as np
 
 from cosmo_gpu import checkpoint as ck
-from cosmo_gpu.distributed import RunOptions, ThreadComm
+from cosmo_gpu.distributed import RunOptions
 from cosmo_gpu.lanczos import LanczosState
 
 from .systems import run_ranks
+from .threadcomm import ThreadComm
 
 META: dict[str, object] = {"dim": 20, "ranks": 2, "fingerprint": "A"}
 

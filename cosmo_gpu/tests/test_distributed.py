@@ -16,8 +16,6 @@ from cosmo_gpu.backend import NumpyBackend
 from cosmo_gpu.distributed import (
     DistributedBackend,
     DistributedOperator,
-    LockedOperator,
-    ThreadComm,
     cost_layout,
     global_random,
     restrict_tables,
@@ -27,6 +25,7 @@ from cosmo_gpu.onthefly import OnTheFlyOperator
 from cosmo_gpu.operator_tables import hamiltonian_tables, jplus_tables
 
 from .systems import dist_h, run_ranks
+from .threadcomm import LockedOperator, ThreadComm
 
 
 def test_restrict_tables_keeps_only_owned_tasks(al33):
