@@ -19,7 +19,7 @@ Stages 1 (CPU reference), 0b (GPU smoke test), 2 (operator layer), 3 (on-the-fly
 - stored-CSR Hamiltonian and J+ built from bitstrings (the reference path, not for production);
 - block thick-restart Lanczos behind a vector-backend interface (NumPy and CuPy backends);
 - operator tables for H and J+ (jump, coupling, same-species and task tables) and the
-  remote-fraction count for multi-GPU planning;
+  block costs for multi-GPU layouts;
 - an on-the-fly matvec (Numba) that applies H and J+ from those tables without storing H, with
   the kernel ABI's source/destination ranges and accumulate flag (`--matvec otf`, the default above
   2,000 states, below which H is diagonalized densely); 48Cr in the pf shell (D = 1,963,461) matches KSHELL to 1e-8 MeV;
@@ -28,7 +28,7 @@ Stages 1 (CPU reference), 0b (GPU smoke test), 2 (operator layer), 3 (on-the-fly
   than KSHELL on 16 cores and 7.9x faster than KSHELL on a 192-core node, with both codes on
   KSHELL's stopping rule and solver sizes;
 - multi-GPU solves (one process per GPU in an `srun` step, NCCL ring exchange, single node and
-  across nodes) with checkpoint/resume, a Lanczos basis partly in host RAM, and warm starts from
+  across nodes) with checkpoint/resume, blocks dealt to ranks by cost, and warm starts from
   smaller truncations: 56Ni in the full pf shell (D = 1.09 x 10^9) solves in 11 minutes on 8
   H200; 52Fe and 54Fe (pf) and 24Mg spsdpf 1-3ħω (D up to 3.5 x 10^8) match KSHELL with
   identical J and run 13 to 17x faster on 4 H200 than KSHELL on a 192-core node (same stopping

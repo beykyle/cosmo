@@ -15,7 +15,7 @@ set -uo pipefail
 nvidia-smi --query-gpu=name --format=csv,noheader | sort | uniq -c
 export NCCL_DEBUG=${NCCL_DEBUG:-WARN}
 export UV_PROJECT_ENVIRONMENT=.venv-gpu NUMBA_NUM_THREADS=$SLURM_CPUS_PER_TASK
-export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK OPENBLAS_NUM_THREADS=$SLURM_CPUS_PER_TASK  # host-basis GEMMs
+export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK OPENBLAS_NUM_THREADS=$SLURM_CPUS_PER_TASK  # host-side Numba and BLAS
 echo "ranks $SLURM_NTASKS on $SLURM_JOB_NUM_NODES node(s): $SLURM_JOB_NODELIST"
 srun --label --kill-on-bad-exit=1 --gpu-bind=none env -u CUDA_VISIBLE_DEVICES uv run --no-sync python tools/stage5_bench.py "$@" 2>&1 \
   | grep --line-buffered -v -i "numbawarning\|warnings.warn\|tbb"

@@ -33,8 +33,6 @@ from cosmo_gpu.modelspace import ModelSpace
 from cosmo_gpu.onthefly import OnTheFlyOperator
 from cosmo_gpu.operator_tables import jplus_tables, one_body_tables
 from cosmo_gpu.reference_csr import (
-    ANNIHILATE_N,
-    ANNIHILATE_P,
     CREATE_N,
     CREATE_P,
     CX_NP,
@@ -343,20 +341,6 @@ def creation_matrix(
     k = int(np.flatnonzero((space.morb_orbit == orbit) & (space.morb_m2 == m2))[0])
     terms = TransferTerms(
         CREATE_P if proton else CREATE_N, np.array([k], np.int32), np.zeros(1, np.int32), np.ones(1)
-    )
-    return transfer_operator(dst, src, terms)
-
-
-def annihilation_matrix(
-    space: ModelSpace, orbit: int, m2: int, proton: bool, dst: MBasis, src: MBasis
-) -> sp.csr_matrix:
-    """``a_(orbit, m2)`` for one species from ``src`` to ``dst``."""
-    k = int(np.flatnonzero((space.morb_orbit == orbit) & (space.morb_m2 == m2))[0])
-    terms = TransferTerms(
-        ANNIHILATE_P if proton else ANNIHILATE_N,
-        np.zeros(1, np.int32),
-        np.array([k], np.int32),
-        np.ones(1),
     )
     return transfer_operator(dst, src, terms)
 
