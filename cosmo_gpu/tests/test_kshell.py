@@ -36,13 +36,16 @@ REFERENCE = DATA / "kshell_reference.json"
 KSHELL_TOL = 1e-8  # MeV
 TBME_TOL = 1e-7  # nushell2snt prints 8 decimals
 FAST_DIM_LIMIT = 20_000  # larger energy comparisons run with -m slow
+CPU_DIM_LIMIT = 10_000_000  # larger cases are multi-GPU checks (tests/test_multigpu.py)
 
 RECORDS = json.loads(REFERENCE.read_text()) if REFERENCE.exists() else {}
 
 
-def _cases(slow_ok: bool = True) -> list[Any]:
+def _cases(slow_ok: bool = True, max_dim: int | None = None) -> list[Any]:
     out = []
     for name, rec in sorted(RECORDS.items()):
+        if max_dim is not None and rec["dimension"] > max_dim:
+            continue
         heavy = rec["slow"] or rec["dimension"] > FAST_DIM_LIMIT
         marks = [pytest.mark.slow] if heavy and slow_ok else []
         out.append(pytest.param(rec, id=name, marks=marks))
@@ -63,7 +66,7 @@ def test_dimension_matches_kshell(rec):
     assert basis.dim == rec["dimension"]
 
 
-@pytest.mark.parametrize("rec", _cases())
+@pytest.mark.parametrize("rec", _cases(max_dim=CPU_DIM_LIMIT))
 def test_levels_match_kshell(rec):
     assert rec["converged"]
     Z, N = parse_nucleus(rec["nucleus"])

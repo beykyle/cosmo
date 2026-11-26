@@ -19,8 +19,38 @@ def test_sf_command(capsys: pytest.CaptureFixture[str]):
     assert "0+(1) -> 5/2+(1)   0d5" in out
 
 
+def test_sf_in_an_odd_parity_shell(capsys: pytest.CaptureFixture[str]):
+    """A p-shell nucleon flips the parity: 6Li (1+) -> 7Li (3/2-), found without a flag."""
+    assert main(["sf", "6Li", "7Li", "p", "ckpot", "-n", "2"]) == 0
+    out = capsys.readouterr().out
+    assert "1+(1) -> 3/2-(1)   0p3" in out
+
+
 def test_strength_command(capsys: pytest.CaptureFixture[str]):
     assert main(["strength", "20Ne", "sd", "usdb", "--steps", "40"]) == 0
     out = capsys.readouterr().out
     assert "B(E2) to J = 2" in out
     assert "30.35986" in out  # converged first peak equals B(E2; 0+ -> 2+_1)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["levels", "24Mg", "sd"],  # no Hamiltonian
+        ["levels", "24Mg", "spsdpf", "fsu9"],  # mixed parity without --parity
+        ["levels", "24Mg", "sd", "usdb", "--host-basis", "lots"],
+        ["levels", "24Mg", "sd", "usdb", "--resume"],  # --resume without --checkpoint
+    ],
+)
+def test_usage_errors_exit_2(argv: list[str]):
+    """Bad input is a usage error (exit 2), not the exit 1 of an unconverged solve."""
+    with pytest.raises(SystemExit) as e:
+        main(argv)
+    assert e.value.code == 2
+
+
+def test_several_tasks_need_the_gpu_path(monkeypatch):
+    monkeypatch.setenv("SLURM_STEP_NUM_TASKS", "2")
+    with pytest.raises(SystemExit) as e:
+        main(["levels", "20Ne", "sd", "usdb", "--matvec", "otf"])
+    assert e.value.code == 2

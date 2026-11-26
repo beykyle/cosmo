@@ -39,6 +39,10 @@ class VectorBackend(Protocol):
         """In place ``w -= coeffs @ a``."""
         ...
 
+    def combine_into(self, out: Array, coeffs: NDArray[np.float64], a: Array) -> None:
+        """``out[...] = coeffs @ a`` without a temporary (``out`` must not overlap ``a``)."""
+        ...
+
     def to_host(self, a: Array) -> NDArray[np.float64]:
         """Copy to a host NumPy array."""
         ...
@@ -72,6 +76,12 @@ class NumpyBackend:
     ) -> None:
         """In place ``w -= coeffs @ a``."""
         w -= coeffs @ a
+
+    def combine_into(
+        self, out: NDArray[np.float64], coeffs: NDArray[np.float64], a: NDArray[np.float64]
+    ) -> None:
+        """``out[...] = coeffs @ a``."""
+        np.matmul(coeffs, a, out=out)
 
     def to_host(self, a: NDArray[np.float64]) -> NDArray[np.float64]:
         """Return ``a`` itself (already on the host)."""

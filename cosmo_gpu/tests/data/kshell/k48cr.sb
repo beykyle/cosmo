@@ -4,3 +4,4 @@
 export NUMBA_NUM_THREADS=16
 /usr/bin/time -v uv run --locked pytest -q -m slow tests/test_kshell.py -k "48Cr" --durations=3 2>&1 \
     | grep -v -i "numbawarning\|warnings.warn\|tbb"
+exit "${PIPESTATUS[0]}"  # the run's status, not grep's

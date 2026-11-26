@@ -99,3 +99,37 @@ def test_cli_runs_on_xml(capsys: pytest.CaptureFixture[str]):
     out = capsys.readouterr().out
     assert "matches CoSMo 119" in out
     assert "CoSMo E" in out
+
+
+def test_rejection_without_type_is_neutrons_only(tmp_path: Path):
+    """As CoSMo's XsysmbsOMP: an orbital with no ``type`` restricts the neutron orbit only."""
+    src = DATA / "cosmo_usdb" / "24Mg_rej+.xml"
+    text = src.read_text(encoding="utf-8-sig")
+    path = tmp_path / src.name
+    path.write_text(
+        text.replace(
+            ' type="pn" index="3"/>\n\t\t\t<orbital name="0d3" n="0" l="2" j="3/2" type="pn"',
+            ' index="3"/>\n\t\t\t<orbital name="0d3" n="0" l="2" j="3/2"',
+            1,
+        ),
+        encoding="utf-8",
+    )
+    (rule,) = read_cosmo_xml(path).occupation
+    assert not any(rule.proton_orbits)
+    assert sum(rule.neutron_orbits) == 2
+
+
+def test_missing_attributes_follow_cosmo(tmp_path: Path):
+    """No Zv/Nv: Z and N from Av and Tz; no Jz: A mod 2; no HWMAX: an error."""
+    src = DATA / "cosmo_fsu9" / "33Al_0hw+.xml"
+    path = _write_variant(
+        tmp_path, src, 'Nv="20" Zv="13" A="33" Tz="7/2" Jz="1/2"', 'A="33" Tz="7/2"'
+    )
+    s = read_cosmo_xml(path)
+    assert (s.z_val, s.n_val, s.m2) == (13, 20, 1)
+    hw = DATA / "cosmo_fsu9" / "33Al_1hw-.xml"
+    text = hw.read_text(encoding="utf-8-sig")
+    bad = tmp_path / "nohwmax.xml"
+    bad.write_text(text.replace('HWMAX="1"', "", 1), encoding="utf-8")
+    with pytest.raises(ValueError, match="HWMAX"):
+        read_cosmo_xml(bad)

@@ -1,0 +1,241 @@
+"""Distributed operator and Lanczos with ranks run as threads (CPU kernel, no GPU, no MPI).
+
+The ring exchange, ownership, sharded backend and checkpoint/resume are the same code that runs
+one rank per GPU; only the communicator differs (``ThreadComm`` against NCCL).
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable
+from typing import Any
+
+import numba
+import numpy as np
+import pytest
+
+from cosmo_gpu.backend import NumpyBackend
+from cosmo_gpu.distributed import (
+    DistributedBackend,
+    DistributedOperator,
+    LockedOperator,
+    ThreadComm,
+    ThreadGroup,
+    cost_layout,
+    global_random,
+    restrict_tables,
+)
+from cosmo_gpu.lanczos import LanczosState, block_lanczos
+from cosmo_gpu.onthefly import OnTheFlyOperator
+from cosmo_gpu.operator_tables import hamiltonian_tables, jplus_tables
+
+from .systems import build_system
+
+
+def run_ranks(n: int, fn: Callable[[ThreadComm], Any]) -> list[Any]:
+    """Run ``fn(comm)`` on ``n`` thread ranks; re-raise the first failure."""
+    group = ThreadGroup(n)
+    out: list[Any] = [None] * n
+    errors: list[BaseException] = []
+
+    per_rank = max(1, numba.get_num_threads() // n)
+
+    def target(r: int) -> None:
+        numba.set_num_threads(per_rank)  # thread-local: one kernel pool per rank thread
+        try:
+            out[r] = fn(group.comm(r))
+        except BaseException as e:  # re-raised in the main thread
+            errors.append(e)
+            group.barrier.abort()
+
+    threads = [threading.Thread(target=target, args=(r,)) for r in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    if errors:
+        raise errors[0]
+    return out
+
+
+@pytest.fixture(scope="module")
+def al33():
+    s = build_system("33Al", "spsdpf", "fsu9", parity=-1, hw=(1, 1))
+    return s, hamiltonian_tables(s.basis, s.inter)
+
+
+def _dist_h(tables, comm: ThreadComm, group_lock: threading.Lock) -> DistributedOperator:
+    layout = cost_layout(tables, comm.size)
+    d0, d1 = layout.blocks(comm.rank)
+    op = LockedOperator(OnTheFlyOperator(restrict_tables(tables, d0, d1)), group_lock)
+    return DistributedOperator(op, comm, layout, layout)
+
+
+def test_restrict_tables_keeps_only_owned_tasks(al33):
+    _, t = al33
+    nb = t.dst.n_blocks
+    d0, d1 = nb // 3, 2 * nb // 3
+    r = restrict_tables(t, d0, d1)
+    assert r.n_tasks == int(t.task_ptr[d1] - t.task_ptr[d0])
+    assert len(r.task_ptr) == nb + 1
+    assert np.all(np.diff(r.task_ptr)[:d0] == 0)
+    assert np.all(np.diff(r.task_ptr)[d1:] == 0)
+    np.testing.assert_array_equal(np.diff(r.task_ptr)[d0:d1], np.diff(t.task_ptr)[d0:d1])
+
+
+@pytest.mark.parametrize("n", [1, 2, 3, 4])
+def test_distributed_matvec_matches_single(al33, n: int):
+    s, t = al33
+    X = np.random.default_rng(3).standard_normal((4, s.basis.dim))
+    Yref = OnTheFlyOperator(t).matvec(X)
+    lock = threading.Lock()
+
+    def rank(comm: ThreadComm):
+        op = _dist_h(t, comm, lock)
+        a, w = op.src.start(comm.rank), op.src.width(comm.rank)
+        return a, op.matvec(np.ascontiguousarray(X[:, a : a + w]))
+
+    Y = np.zeros_like(Yref)
+    for a, y in run_ranks(n, rank):
+        Y[:, a : a + y.shape[1]] = y
+    assert float(np.max(np.abs(Y - Yref)) / np.max(np.abs(Yref))) < 1e-13
+
+
+def test_distributed_jplus_matches_single(al33):
+    s, _ = al33
+    tj, _ = jplus_tables(s.basis)
+    X = np.random.default_rng(4).standard_normal((2, s.basis.dim))
+    Yref = OnTheFlyOperator(tj).matvec(X)
+    lock = threading.Lock()
+    th = hamiltonian_tables(s.basis, s.inter)
+
+    def rank(comm: ThreadComm):
+        src, dst = cost_layout(th, comm.size), cost_layout(tj, comm.size)
+        d0, d1 = dst.blocks(comm.rank)
+        op = LockedOperator(OnTheFlyOperator(restrict_tables(tj, d0, d1)), lock)
+        dop = DistributedOperator(op, comm, src, dst)
+        a, w = src.start(comm.rank), src.width(comm.rank)
+        return dst.start(comm.rank), dop.matvec(np.ascontiguousarray(X[:, a : a + w]))
+
+    Y = np.zeros_like(Yref)
+    for a, y in run_ranks(3, rank):
+        Y[:, a : a + y.shape[1]] = y
+    assert float(np.max(np.abs(Y - Yref)) / np.max(np.abs(Yref))) < 1e-13
+
+
+def test_global_random_slices_agree():
+    full = global_random(3, 101, 0, 101, seed=9)
+    parts = [global_random(3, 101, a, b - a, seed=9) for a, b in [(0, 17), (17, 50), (50, 101)]]
+    np.testing.assert_array_equal(np.concatenate(parts, axis=1), full)
+    assert full.min() >= -1.0
+    assert full.max() < 1.0
+
+
+def _solve(t, comm: ThreadComm, lock: threading.Lock, nev: int = 6, **kw: Any):
+    op = _dist_h(t, comm, lock)
+    backend = DistributedBackend(NumpyBackend(), comm, op.src)
+    kw.setdefault("tol", 1e-9)
+    return block_lanczos(op, t.dst.dim, nev=nev, backend=backend, block=4, **kw)
+
+
+def test_distributed_lanczos_matches_single_and_is_independent_of_ranks(al33):
+    s, t = al33
+    single = block_lanczos(
+        OnTheFlyOperator(t).matvec, s.basis.dim, nev=6, backend=NumpyBackend(), tol=1e-9
+    )
+    lock = threading.Lock()
+    by_n = {n: run_ranks(n, lambda c: _solve(t, c, lock)) for n in (2, 3)}
+    for res in by_n.values():
+        assert all(r.converged for r in res)
+        # every rank holds identical small matrices, so identical eigenvalues
+        for r in res[1:]:
+            np.testing.assert_array_equal(r.eigenvalues, res[0].eigenvalues)
+        np.testing.assert_allclose(res[0].eigenvalues, single.eigenvalues, atol=1e-9)
+    np.testing.assert_allclose(by_n[2][0].eigenvalues, by_n[3][0].eigenvalues, atol=1e-10)
+
+
+def test_distributed_lanczos_is_deterministic(al33):
+    _, t = al33
+    lock = threading.Lock()
+    a = run_ranks(2, lambda c: _solve(t, c, lock))
+    b = run_ranks(2, lambda c: _solve(t, c, lock))
+    np.testing.assert_array_equal(a[0].eigenvalues, b[0].eigenvalues)
+    np.testing.assert_array_equal(a[1].eigenvectors, b[1].eigenvectors)
+
+
+def test_checkpoint_resume_matches_uninterrupted(al33):
+    _, t = al33
+    lock = threading.Lock()
+    saved: dict[int, LanczosState] = {}
+
+    def first_restart(comm: ThreadComm):
+        def keep(st: LanczosState) -> None:
+            if comm.rank not in saved:
+                saved[comm.rank] = LanczosState(
+                    st.basis.copy(), st.T.copy(), st.k, st.cur, st.n_matvec, st.restart
+                )
+
+        return _solve(t, comm, lock, nev=2, ncv=24, tol=1e-8, checkpoint=keep)
+
+    full = run_ranks(2, first_restart)
+    assert full[0].n_restart >= 2
+    assert set(saved) == {0, 1}
+    resumed = run_ranks(
+        2, lambda c: _solve(t, c, lock, nev=2, ncv=24, tol=1e-8, resume=saved[c.rank])
+    )
+    np.testing.assert_array_equal(resumed[0].eigenvalues, full[0].eigenvalues)
+    assert resumed[0].n_matvec == full[0].n_matvec
+
+
+class _AsyncRecorder:
+    """Single-rank stand-in for an asynchronous communicator, for checking stream ordering.
+
+    ``mark()`` returns the number of kernels enqueued so far; a receive started with
+    ``after = m`` may only run once the first ``m`` kernels have finished. The test checks that
+    no receive overwrites a buffer that a kernel not covered by its ``after`` still reads.
+    """
+
+    def __init__(self, n: int) -> None:
+        self.rank, self.size = 0, n
+        self.kernels: list[int] = []  # buffer id read by each kernel (-1: the input X)
+        self.violations: list[str] = []
+
+    def allreduce(self, a):
+        return a
+
+    def mark(self) -> object:
+        return len(self.kernels)
+
+    def shift_start(self, send, recv, after=None):
+        assert isinstance(after, int)
+        target = id(recv.base if recv.base is not None else recv)
+        for i, buf in enumerate(self.kernels):
+            if buf == target and i >= after:
+                self.violations.append(f"receive into a buffer kernel {i} still reads")
+        recv[...] = 0.0
+
+    def shift_wait(self, handle) -> None:
+        pass
+
+
+class _SpyOperator:
+    def __init__(self, comm: _AsyncRecorder) -> None:
+        self.comm = comm
+
+    def apply(self, x, y, dst_range=None, src_range=None, accumulate=False):
+        base = x.base if x.base is not None else x
+        self.comm.kernels.append(id(base))
+
+
+@pytest.mark.parametrize(("n", "k"), [(2, 2), (4, 2), (4, 3), (5, 3), (8, 2), (8, 3)])
+def test_ring_receive_waits_for_last_reader(n: int, k: int):
+    """A receive into buffer s % k waits for the kernel of step s + 1 - k (regression)."""
+    from cosmo_gpu.distributed import Layout
+
+    bounds = np.arange(n + 1, dtype=np.int64)
+    layout = Layout(bounds, np.arange(n + 1, dtype=np.int64) * 7)
+    comm = _AsyncRecorder(n)
+    op = DistributedOperator(_SpyOperator(comm), comm, layout, layout, n_buffers=k)
+    for _ in range(2):  # a second call reuses the buffers of the first
+        op.matvec(np.ones((2, 7)))
+    assert comm.violations == []

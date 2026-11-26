@@ -1,0 +1,166 @@
+"""Checkpoint generations of distributed solves, with ranks run as threads (no GPU)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+
+from cosmo_gpu import checkpoint as ck
+from cosmo_gpu.distributed import RunOptions, ThreadComm
+from cosmo_gpu.lanczos import LanczosState
+
+from .test_distributed import run_ranks
+
+META: dict[str, object] = {"dim": 20, "ranks": 2, "fingerprint": "A"}
+
+
+def _state(rank: int, restart: int, k: int = 6) -> LanczosState:
+    basis = np.arange(k * 10, dtype=np.float64).reshape(k, 10) + 1000 * rank + restart
+    T = np.diag(np.arange(k, dtype=np.float64)) + restart
+    return LanczosState(basis, T, k, k - 4, 100 * restart, restart)
+
+
+def _save(directory: Path, comm: ThreadComm, restarts: list[int], fp: str = "A") -> None:
+    saver = ck._Checkpointer(directory, fp, META, comm, every=0.0)
+    for r in restarts:
+        saver(_state(comm.rank, r))
+
+
+def test_saves_keep_two_generations_and_resume_the_newest(tmp_path: Path):
+    def rank(comm: ThreadComm):
+        _save(tmp_path, comm, [1, 2, 3])
+        gens = ck._complete_generations(tmp_path, comm.rank, "A")
+        gen = ck.common_generation(tmp_path, comm, "A")
+        st = ck._load_state(tmp_path, "A", gen, comm, META) if gen is not None else None
+        return gens, gen, st
+
+    for r, (gens, gen, st) in enumerate(run_ranks(2, rank)):
+        assert gens == [2, 3]
+        assert gen == 3
+        np.testing.assert_array_equal(np.asarray(st.basis), _state(r, 3).basis)
+        assert (st.k, st.cur, st.n_matvec, st.restart) == (6, 2, 300, 3)
+
+
+def test_kill_mid_save_falls_back_to_the_newest_common(tmp_path: Path):
+    def setup(comm: ThreadComm):
+        _save(tmp_path, comm, [2])
+
+    run_ranks(2, setup)
+    # rank 0 finished generation 3; rank 1 was killed after writing only its basis (orphan)
+    run_ranks(1, lambda c: _save(tmp_path, c, [3]))
+    small, raw = ck._gen_paths(tmp_path, 1, "A", 3)
+    raw.write_bytes(b"partial")
+
+    def rank(comm: ThreadComm):
+        gen = ck.common_generation(tmp_path, comm, "A")
+        assert gen is not None
+        st = ck._load_state(tmp_path, "A", gen, comm, META)
+        _save(tmp_path, comm, [3, 4])  # a later save rewrites 3 and prunes the orphan
+        return gen, st.restart, sorted(p.name for p in tmp_path.glob(f"rank{comm.rank}.*"))
+
+    out = run_ranks(2, rank)
+    assert [o[:2] for o in out] == [(2, 2), (2, 2)]
+    for r, (_, _, names) in enumerate(out):
+        assert names == [f"rank{r}.A.g{g}.{x}" for g in (3, 4) for x in ("basis.npy", "npz")]
+
+
+def test_cold_start_clears_own_files_only(tmp_path: Path):
+    run_ranks(2, lambda c: _save(tmp_path, c, [7, 8], fp="A"))
+    run_ranks(2, lambda c: _save(tmp_path, c, [50], fp="B"))
+
+    def rank(comm: ThreadComm):
+        run = RunOptions(tmp_path, checkpoint_every=0.0)
+        saver, state = ck.checkpointing(run, comm, "A", META, [])
+        assert state is None
+        assert saver is not None
+        saver(_state(comm.rank, 1))  # restart numbers start again from a cold start
+        return ck._complete_generations(tmp_path, comm.rank, "A"), ck._complete_generations(
+            tmp_path, comm.rank, "B"
+        )
+
+    for own, other in run_ranks(2, rank):
+        assert own == [1]
+        assert other == [50]
+
+
+def test_save_failure_on_one_rank_raises_everywhere(tmp_path: Path, monkeypatch):
+    real = ck.write_rows
+
+    def flaky(path: Path, rows: object) -> None:
+        if path.name.startswith("rank1."):
+            raise OSError(28, "No space left on device")
+        real(path, rows)
+
+    monkeypatch.setattr(ck, "write_rows", flaky)
+    errors: list[str] = []
+
+    def rank(comm: ThreadComm):
+        try:
+            _save(tmp_path, comm, [1])
+        except RuntimeError as e:
+            errors.append(str(e))
+
+    run_ranks(2, rank)
+    assert len(errors) == 2
+    assert all("rank(s) [1]" in e for e in errors)
+
+
+def test_metadata_mismatch_raises_everywhere(tmp_path: Path):
+    run_ranks(2, lambda c: _save(tmp_path, c, [1]))
+    errors: list[str] = []
+
+    def rank(comm: ThreadComm):
+        try:
+            ck._load_state(tmp_path, "A", 1, comm, {**META, "dim": 21})
+        except RuntimeError as e:
+            errors.append(str(e))
+
+    run_ranks(2, rank)
+    assert len(errors) == 2
+
+
+def test_fingerprint_tracks_the_hamiltonian():
+    from cosmo_gpu.basis import build_basis
+    from cosmo_gpu.interaction import read_interaction, to_mscheme
+    from cosmo_gpu.modelspace import load_hamiltonian_spec, load_model_space
+
+    sd = load_model_space("sd")
+    b = build_basis(sd, 2, 2)
+    usdb = to_mscheme(read_interaction(load_hamiltonian_spec("usdb", "sd"), sd, 4))
+    usda = to_mscheme(read_interaction(load_hamiltonian_spec("usda", "sd"), sd, 4))
+    fp = ck.run_fingerprint(b, usdb, 2, 4, 10, 60)
+    assert fp == ck.run_fingerprint(b, usdb, 2, 4, 10, 60)
+    assert fp != ck.run_fingerprint(b, usda, 2, 4, 10, 60)
+    assert fp != ck.run_fingerprint(b, usdb, 4, 4, 10, 60)
+
+
+def test_damaged_newest_generation_falls_back_to_older(tmp_path: Path):
+    """A truncated small file on one rank: every rank skips to the older common generation."""
+    run_ranks(2, lambda c: _save(tmp_path, c, [1, 2]))
+    small, _ = ck._gen_paths(tmp_path, 1, "A", 2)
+    small.write_bytes(small.read_bytes()[:40])  # np.load raises BadZipFile, not OSError
+
+    def rank(comm: ThreadComm):
+        gens = ck.common_generations(tmp_path, comm, "A")
+        _, st = ck.checkpointing(RunOptions(tmp_path, True, 0.0), comm, "A", META, gens, 10)
+        return gens, st.restart if st is not None else None
+
+    assert run_ranks(2, rank) == [([2, 1], 1), ([2, 1], 1)]
+
+
+def test_wrong_shard_layout_is_refused_on_every_rank(tmp_path: Path):
+    """A shard that does not have this rank's width (the layout moved) loads nowhere."""
+    run_ranks(2, lambda c: _save(tmp_path, c, [1]))
+    errors: list[str] = []
+
+    def rank(comm: ThreadComm):
+        width = 10 if comm.rank == 0 else 12  # rank 1's share changed
+        try:
+            ck.checkpointing(RunOptions(tmp_path, True, 0.0), comm, "A", META, [1], width)
+        except RuntimeError as e:
+            errors.append(str(e))
+
+    run_ranks(2, rank)
+    assert len(errors) == 2
+    assert all("no checkpoint generation could be loaded" in e for e in errors)

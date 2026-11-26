@@ -179,3 +179,36 @@ def test_default_kernel_other_block_sizes(nvec: int):
     cpu = hamiltonian_operator(s.basis, s.inter).matvec(X)
     gpu = cp.asnumpy(hamiltonian_cuda(s.basis, s.inter).matvec(cp.asarray(X)))
     assert float(np.max(np.abs(gpu - cpu)) / np.max(np.abs(cpu))) < 1e-13
+
+
+@pytest.mark.parametrize(("chunk", "span"), [(7, 120), (1 << 26, (1 << 31) - 1)])
+def test_backend_gemms_in_pieces(monkeypatch, chunk: int, span: int):
+    """Products split by rows and columns equal NumPy's, on whole blocks and column slices."""
+    from cosmo_gpu import backend_cupy
+    from cosmo_gpu.backend import NumpyBackend
+
+    monkeypatch.setattr(backend_cupy, "COL_CHUNK", chunk)
+    monkeypatch.setattr(backend_cupy, "MAX_SPAN", span)  # 120: groups of 3 rows of 50
+    be, ref = backend_cupy.CupyBackend(), NumpyBackend()
+    rng = np.random.default_rng(3)
+    V = rng.standard_normal((9, 50))
+    w = rng.standard_normal((4, 50))
+    C = rng.standard_normal((4, 9))
+    Vd, wd = cp.asarray(V), cp.asarray(w)
+    np.testing.assert_allclose(be.inner(Vd, wd), ref.inner(V, w), rtol=1e-13)
+    np.testing.assert_allclose(be.inner(Vd[:3, 5:41], wd[:, 5:41]), V[:3, 5:41] @ w[:, 5:41].T)
+    np.testing.assert_allclose(cp.asnumpy(be.combine(C, Vd)), C @ V, rtol=1e-13)
+    np.testing.assert_allclose(
+        cp.asnumpy(be.combine(C[:, :5], Vd[:5, 3:30])), C[:, :5] @ V[:5, 3:30]
+    )
+    out = wd.copy()
+    be.subtract_combine(out, C, Vd)
+    np.testing.assert_allclose(cp.asnumpy(out), w - C @ V, rtol=1e-12)
+    part = Vd.copy()
+    be.subtract_combine(part[:4, 10:40], C[:, :4], Vd[4:8, 10:40])  # strided rows in place
+    want = V.copy()
+    want[:4, 10:40] -= C[:, :4] @ V[4:8, 10:40]
+    np.testing.assert_allclose(cp.asnumpy(part), want, rtol=1e-12)
+    into = cp.empty((4, 50))
+    be.combine_into(into, C, Vd)
+    np.testing.assert_allclose(cp.asnumpy(into), C @ V, rtol=1e-13)

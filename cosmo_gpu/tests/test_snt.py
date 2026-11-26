@@ -105,3 +105,15 @@ def test_cli_snt_matches_cosmo_names(tmp_path: Path):
     via_snt = compute_levels("20Ne", None, None, nev=5, snt=f)
     np.testing.assert_allclose(via_snt.energies, via_names.energies, atol=1e-10)
     np.testing.assert_allclose(via_snt.spins, via_names.spins, atol=1e-8)
+
+
+def test_rejects_neutron_orbits_first(tmp_path: Path):
+    """Neutron orbits listed first would swap protons and neutrons silently; KSHELL stops."""
+    protons = "  1  0 2 3 -1\n  2  0 2 5 -1\n  3  1 0 1 -1\n"
+    neutrons = "  4  0 2 3  1\n  5  0 2 5  1\n  6  1 0 1  1\n"
+    swapped = neutrons.replace("  4", "  1", 1).replace("  5", "  2", 1).replace("  6", "  3", 1)
+    swapped += protons.replace("  1", "  4", 1).replace("  2", "  5", 1).replace("  3", "  6", 1)
+    f = tmp_path / "t.snt"
+    f.write_text(_tiny_snt([]).replace(protons + neutrons, swapped))
+    with pytest.raises(ValueError, match="proton orbits"):
+        read_snt(f, 2)

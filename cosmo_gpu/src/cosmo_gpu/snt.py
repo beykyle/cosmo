@@ -99,8 +99,14 @@ def _read_orbits(rows: _Rows) -> tuple[ModelSpace, Where]:
     n_p, n_n, core_z, core_n = (int(x) for x in rows.take()[:4])
     proton_nlj: list[tuple[int, int, int]] = []
     neutron_nlj: list[tuple[int, int, int]] = []
-    for _ in range(n_p + n_n):
-        _k, n, l, j2, tz = (int(x) for x in rows.take()[:5])
+    for i in range(n_p + n_n):
+        k, n, l, j2, tz = (int(x) for x in rows.take()[:5])
+        if k != i + 1 or tz != (-1 if i < n_p else 1):  # KSHELL's read_sps stops here too
+            msg = (
+                f"{rows.path.name}: orbit line {i + 1} is k={k}, tz={tz}; the {n_p} proton "
+                "orbits (tz=-1) must come first, numbered from 1"
+            )
+            raise ValueError(msg)
         (proton_nlj if tz == -1 else neutron_nlj).append((n, l, j2))
     if len(proton_nlj) != n_p or sorted(proton_nlj) != sorted(neutron_nlj):
         msg = f"{rows.path.name}: protons and neutrons must share one set of orbits"

@@ -50,3 +50,89 @@ def test_default_ncv_is_capped_by_dimension():
     A = A + A.T
     res = block_lanczos(lambda X: X @ A, 20, 4, NumpyBackend())
     np.testing.assert_allclose(res.eigenvalues, np.linalg.eigvalsh(A)[:4], atol=1e-8)
+
+
+@pytest.mark.parametrize("block", [1, 4])
+def test_eigenvalue_change_criterion(block):
+    """KSHELL's test (Ritz values settle) stops earlier than the residual test, same levels."""
+    H = _random_symmetric(3000, 0.004, 21)
+
+    def mv(X):
+        return np.ascontiguousarray((H @ X.T).T)
+
+    kw = {"block": block, "ncv": 40, "n_keep": 12}
+    by_res = block_lanczos(mv, 3000, 6, NumpyBackend(), tol=1e-10, **kw)
+    by_eig = block_lanczos(mv, 3000, 6, NumpyBackend(), tol=1e-10, criterion="eigenvalue", **kw)
+    assert by_eig.converged
+    np.testing.assert_allclose(by_eig.eigenvalues, by_res.eigenvalues, atol=1e-8)
+    assert by_eig.n_matvec <= by_res.n_matvec
+    with pytest.raises(ValueError, match="criterion"):
+        block_lanczos(mv, 3000, 6, NumpyBackend(), criterion="other")
+
+
+def _rand_sym(n, seed):
+    rng = np.random.default_rng(seed)
+    a = rng.standard_normal((n, n))
+    return (a + a.T) / 2
+
+
+def _true_residuals(H, res):
+    Y = np.asarray(res.eigenvectors)
+    HY = (H @ Y.T).T
+    return np.linalg.norm(HY - res.eigenvalues[:, None] * Y, axis=1)
+
+
+@pytest.mark.parametrize("eps", [1e-8, 1e-7, 3e-7])
+def test_near_eigenvector_start_reports_honest_residuals(eps):
+    """A start row that is nearly an eigenvector gives a block with a tiny Gram eigenvalue;
+    its small but real direction must be kept, or residuals are undercounted (review fix)."""
+    H = _rand_sym(1500, 3)
+    w, v = np.linalg.eigh(H)
+    rng = np.random.default_rng(4)
+    start = rng.standard_normal((4, 1500))
+    start[0] = v[:, 0] + eps * rng.standard_normal(1500)
+
+    def mv(X):
+        return np.ascontiguousarray((H @ X.T).T)
+
+    res = block_lanczos(mv, 1500, 4, NumpyBackend(), ncv=24, tol=1e-10, start=start)
+    assert res.converged
+    tol = 1e-10 * np.maximum(1.0, np.abs(res.eigenvalues))
+    assert np.all(_true_residuals(H, res) <= 10 * tol)
+    np.testing.assert_allclose(res.eigenvalues, w[:4], atol=1e-8)
+
+
+def test_repeated_start_vectors_still_converge():
+    """Identical start rows (true rank loss) get random replacements and converge correctly."""
+    H = _rand_sym(800, 5)
+    start = np.tile(np.random.default_rng(6).standard_normal(800), (4, 1))
+
+    def mv(X):
+        return np.ascontiguousarray((H @ X.T).T)
+
+    res = block_lanczos(mv, 800, 4, NumpyBackend(), ncv=24, tol=1e-10, start=start)
+    assert res.converged
+    np.testing.assert_allclose(res.eigenvalues, np.linalg.eigvalsh(H)[:4], atol=1e-8)
+    assert np.all(_true_residuals(H, res) <= 1e-8)
+
+
+def test_resume_past_max_restarts_raises():
+    from cosmo_gpu.lanczos import LanczosState
+
+    H = _rand_sym(300, 7)
+    saved: list[LanczosState] = []
+
+    def mv(X):
+        return np.ascontiguousarray((H @ X.T).T)
+
+    def keep(st):
+        if not saved:
+            saved.append(
+                LanczosState(st.basis.copy(), st.T.copy(), st.k, st.cur, st.n_matvec, st.restart)
+            )
+
+    block_lanczos(mv, 300, 4, NumpyBackend(), ncv=16, tol=1e-12, checkpoint=keep)
+    with pytest.raises(ValueError, match="max_restarts"):
+        block_lanczos(
+            mv, 300, 4, NumpyBackend(), ncv=16, max_restarts=saved[0].restart, resume=saved[0]
+        )

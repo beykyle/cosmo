@@ -1,0 +1,21 @@
+#!/bin/bash
+# One KSHELL reference case (tests/data/kshell/run_kshell.py) on a full amd24 node; the record
+# goes into tests/data/kshell/kshell_reference.json. Submit from cosmo_gpu/, e.g.
+#   sbatch --time=12:00:00 tools/kshell/kshell_case.sb 52Fe_kb3g
+#SBATCH --job-name=kshell-case
+#SBATCH --partition=general-long
+#SBATCH --constraint=amd24
+#SBATCH --exclusive
+#SBATCH --cpus-per-task=192
+#SBATCH --mem=0
+#SBATCH --time=16:00:00
+#SBATCH --output=kshell-case-%j.out
+set -uo pipefail
+export OMP_NUM_THREADS=192 OMP_STACKSIZE=1g OPENBLAS_NUM_THREADS=1
+ulimit -s unlimited
+export KSHELL_DIR=${KSHELL_DIR:-$HOME/kshell}
+cat "$KSHELL_DIR/BUILD_INFO"
+free -g | head -2
+/usr/bin/time -v uv run --locked python tests/data/kshell/run_kshell.py "$@" 2>&1 \
+  | grep -E "^[0-9]+[A-Z][a-z]?|Maximum resident|Elapsed|Error|Traceback"
+exit "${PIPESTATUS[0]}"

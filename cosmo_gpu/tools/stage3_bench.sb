@@ -15,3 +15,4 @@ ulimit -s unlimited
 export KSHELL_DIR=${KSHELL_DIR:-$HOME/kshell}
 lscpu | grep -E "Model name|^CPU\(s\)"
 uv run --locked python tools/stage3_bench.py "$@" 2>&1 | grep -v -i "numbawarning\|warnings.warn\|tbb"
+exit "${PIPESTATUS[0]}"  # the run's status, not grep's

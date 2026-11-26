@@ -1,0 +1,16 @@
+#!/bin/bash
+# Stage-5 capacity report on a large-memory CPU node. Submit from cosmo_gpu/:
+#   sbatch tools/capacity.sb [nuclei ...]
+#SBATCH --job-name=capacity
+#SBATCH --partition=general-short
+#SBATCH --constraint=[amd20|amd22|amd24]
+#SBATCH --cpus-per-task=32
+#SBATCH --mem=240G
+#SBATCH --time=3:59:00
+#SBATCH --output=capacity-%j.out
+set -uo pipefail
+export NUMBA_NUM_THREADS=${SLURM_CPUS_PER_TASK:-96}
+free -g | head -2
+/usr/bin/time -v uv run --locked python tools/capacity.py "$@" 2>&1 \
+  | grep --line-buffered -v -i "numbawarning\|warnings.warn\|tbb" | grep --line-buffered -E "^[0-9A-Z]|Maximum resident|Elapsed|Error|Traceback|Killed|MemoryError"
+exit "${PIPESTATUS[0]}"  # the run's status, not grep's

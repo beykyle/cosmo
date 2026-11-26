@@ -8,7 +8,7 @@ KSHELL as numerical oracles. The design and staged plan are in
 
 ## Status
 
-Stages 1 (CPU reference), 0b (GPU smoke test), 2 (operator layer), 3 (on-the-fly CPU kernel) and 4 (GPU kernel) are complete; stage 5 (multi-GPU) is next. The code has:
+Stages 1 (CPU reference), 0b (GPU smoke test), 2 (operator layer), 3 (on-the-fly CPU kernel) and 4 (GPU kernel) are complete; stage 5 (multi-GPU) is in validation. The code has:
 
 - valence spaces and OXBASH isospin interactions (multi-file, scaled, mass-dependent) from
   CoSMo's `int.xml`, KSHELL `.snt` proton-neutron interactions (`--snt`), and CoSMo system
@@ -24,8 +24,15 @@ Stages 1 (CPU reference), 0b (GPU smoke test), 2 (operator layer), 3 (on-the-fly
   the kernel ABI's source/destination ranges and accumulate flag (`--matvec otf`, automatic above
   2 x 10^5 states); 48Cr in the pf shell (D = 1,963,461) matches KSHELL to 1e-8 MeV;
 - the same matvec as one CUDA kernel with the Lanczos solve on the GPU (`--matvec gpu`, needs the
-  `gpu` extra): 28Si spsdpf 1ħω (D = 3.8 x 10^6, 10 states) in 14 s on one H200, against 607 s
-  for our CPU kernel and 661 s for KSHELL on 16 cores;
+  `gpu` extra): 28Si spsdpf 1ħω (D = 3.8 x 10^6, 10 states) in 21 s on one A100, 31x faster
+  than KSHELL on 16 cores and 7.9x faster than KSHELL on a 192-core node, with both codes on
+  KSHELL's stopping rule and solver sizes;
+- multi-GPU solves (one process per GPU in an `srun` step, NCCL ring exchange, single node and
+  across nodes) with checkpoint/resume, a Lanczos basis partly in host RAM, and warm starts from
+  smaller truncations: 56Ni in the full pf shell (D = 1.09 x 10^9) solves in 11 minutes on 8
+  H200; 52Fe and 54Fe (pf) and 24Mg spsdpf 1-3ħω (D up to 3.5 x 10^8) match KSHELL with
+  identical J and run 13 to 17x faster on 4 H200 than KSHELL on a 192-core node (same stopping
+  rule and solver sizes);
 - E2, M1, Gamow-Teller, occupations, one-body densities and spectroscopic factors with reduced
   matrix elements, and Lanczos strength functions.
 
@@ -63,6 +70,29 @@ uv run cosmo-gpu strength 20Ne sd usdb --op M1 --steps 100
 
 Interaction files are found through `$SMINTPATH` (as set by CoSMo's `cosmovar.sh`), otherwise
 in `$COSMO/interactions`, otherwise in this repository's `interactions/`.
+
+## Multi-GPU runs
+
+Inside an `srun` step with several tasks, `--matvec gpu` distributes the solve over one GPU per
+task. `tools/gpu/levels.sb` wraps this with checkpoints; resubmitting the same command resumes:
+
+```bash
+sbatch --nodes=1 --ntasks-per-node=4 --gpus-per-node=h200:4 tools/gpu/levels.sb CKPT_DIR \
+  56Ni fp gx1a -n 10 --host-basis auto --start-rejection 0f5,1p3,1p1:pn:0:5 --max-restarts 20000
+```
+
+Solver options (all paths): `--ncv` (Lanczos basis size), `--n-keep` (Ritz vectors kept at a
+restart), `--block`, `--tol`, `--criterion residual|eigenvalue` (`eigenvalue` is KSHELL's
+stopping rule, for like-for-like comparisons), `--start-hw MIN:MAX` and `--start-rejection ...`
+(start from the lowest states of a smaller truncation), `--max-restarts`, `--vectors DIR`.
+Multi-GPU only: `--checkpoint DIR`, `--resume`, `--checkpoint-every SECONDS` (default 3600), `--host-basis N|auto` (Lanczos basis rows in
+host RAM, sized from free device memory with `auto`), `--ring-buffers 2|3`. The solver warns
+when the basis is too small for the number of states (fewer than two new blocks per restart
+cycle), which can stall convergence. Multi-GPU tests: `tools/gpu/dist_tests.sb`.
+
+For scale: 56Ni in the full pf shell (GXPF1A, D = 1.09 x 10^9, 10 states) takes 11 minutes on
+one 8x H200 node. A checkpoint at that size is about 25 GB per rank and takes 6 to 8 minutes to
+write, so keep the default hourly interval unless the job is short of time.
 
 ## Checks
 

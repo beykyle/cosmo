@@ -90,7 +90,7 @@ extern "C" __global__ void __launch_bounds__(TPB, MINBLOCKS) apply_tables(
     const long long* __restrict__ ss_start, const long long* __restrict__ ss_row_ptr,
     const int* __restrict__ ss_col, const double* __restrict__ ss_val,
     const double* __restrict__ x, double* __restrict__ y,
-    const long long x_len, const long long y_len, const long long x0,
+    const long long x_len, const long long y_len, const long long x0, const long long y0,
     const int src_first, const int src_last, const int accumulate)
 {
     const int lane = threadIdx.x & 31;
@@ -104,7 +104,7 @@ extern "C" __global__ void __launch_bounds__(TPB, MINBLOCKS) apply_tables(
         if (k >= dpd * dnd) continue;
         const long long ip = k / dnd;
         const long long jn = k - ip * dnd;
-        const long long out = dst_block_offset[B] + k;
+        const long long out = dst_block_offset[B] + k - y0;
         double acc[NVEC];
         #pragma unroll
         for (int v = 0; v < NVEC; ++v) acc[v] = 0.0;
@@ -257,6 +257,9 @@ def _kernel(
     return mod.get_function("apply_tables")
 
 
+_TASK_ARGS = 8  # position of task_ptr in CudaOperator._args (the six task arrays follow)
+
+
 def default_launch() -> tuple[int, int]:
     """Threads per block and minimum resident blocks (register cap) for this GPU.
 
@@ -269,18 +272,23 @@ def default_launch() -> tuple[int, int]:
 
 
 def _work_items(
-    t: OperatorTables,
+    t: OperatorTables, b0: int, b1: int
 ) -> tuple[NDArray[np.int32], NDArray[np.int32], NDArray[np.int64]]:
-    """Items (block, first amplitude) of 32 outputs each, in block order; and items per block."""
+    """Items (block, first amplitude) of 32 outputs each for blocks ``[b0, b1)``, in block order.
+
+    The third array gives the first item of each block, relative to ``b0`` (length
+    ``b1 - b0 + 1``).
+    """
     dst = t.dst
-    sizes = (dst.protons.sub_dim[dst.block_psub] * dst.neutrons.sub_dim[dst.block_nsub]).astype(
-        np.int64
-    )
+    sl = slice(b0, b1)
+    sizes = (
+        dst.protons.sub_dim[dst.block_psub[sl]] * dst.neutrons.sub_dim[dst.block_nsub[sl]]
+    ).astype(np.int64)
     n_items = (sizes + WARP - 1) // WARP
-    block = np.repeat(np.arange(dst.n_blocks, dtype=np.int32), n_items)
+    local = np.repeat(np.arange(b1 - b0, dtype=np.int64), n_items)
     first = np.concatenate([[0], np.cumsum(n_items)]).astype(np.int64)
-    k0 = (np.arange(len(block), dtype=np.int64) - first[block]) * WARP
-    return block, k0.astype(np.int32), first
+    k0 = (np.arange(len(local), dtype=np.int64) - first[local]) * WARP
+    return (local + b0).astype(np.int32), k0.astype(np.int32), first
 
 
 class CudaOperator:
@@ -294,8 +302,18 @@ class CudaOperator:
         threads: int | None = None,
         lean: bool = True,
         min_blocks: int | None = None,
+        dst_blocks: tuple[int, int] | None = None,
+        src_bounds: NDArray[np.int64] | None = None,
     ) -> None:
-        """Upload ``tables``; the keyword options select kernel variants (see the module)."""
+        """Upload ``tables``; the keyword options select kernel variants (see the module).
+
+        ``dst_blocks`` limits the operator to a range of destination blocks (one rank of a
+        distributed run): work items exist only there, and ``apply`` accepts only sub-ranges.
+
+        ``src_bounds`` (source blocks of each rank, ``bounds[o]:bounds[o+1]``) splits the task
+        list by source owner, so a ring step reads only the tasks of the chunk it holds instead
+        of skipping the others; ``apply`` then accepts exactly those source ranges.
+        """
         if layout not in ("rows", "interleaved"):
             msg = f"layout must be 'rows' or 'interleaved', not {layout!r}"
             raise ValueError(msg)
@@ -309,7 +327,8 @@ class CudaOperator:
         self.min_blocks = d_min_blocks if min_blocks is None else min_blocks
         t = tables
         dst, src = t.dst, t.src
-        block, k0, self.items_first = _work_items(t)
+        self.dst_blocks = dst_blocks if dst_blocks is not None else (0, dst.n_blocks)
+        block, k0, self.items_first = _work_items(t, *self.dst_blocks)
         dev = cp.asarray
 
         def i32(a: DeviceArray) -> DeviceArray:
@@ -353,12 +372,43 @@ class CudaOperator:
             i32(t.ss_col),
             dev(np.ascontiguousarray(t.ss_val, dtype=np.float64)),
         )
+        self._chunk_tasks: dict[tuple[int, int], tuple[DeviceArray, ...]] = {}
+        if src_bounds is not None:
+            self._split_tasks_by_source(np.asarray(src_bounds, dtype=np.int64))
         cp.cuda.Device().synchronize()
         self.upload_seconds = time.perf_counter() - t0
         self.setup_seconds = self.upload_seconds
-        self.device_bytes = sum(int(a.nbytes) for a in self._args) + int(
-            self._item_block.nbytes + self._item_k0.nbytes
+        self.device_bytes = (
+            sum(int(a.nbytes) for a in self._args)
+            + int(self._item_block.nbytes + self._item_k0.nbytes)
+            + sum(int(a.nbytes) for v in self._chunk_tasks.values() for a in v)
         )
+
+    def _split_tasks_by_source(self, bounds: NDArray[np.int64]) -> None:
+        """Per source range, a task CSR over all destination blocks (replaces the full list)."""
+        t = self.tables
+        nb = t.dst.n_blocks
+        block_of = np.repeat(np.arange(nb, dtype=np.int64), np.diff(t.task_ptr))
+        owner_of = np.searchsorted(bounds, t.task_src_block, side="right") - 1
+        for o in range(len(bounds) - 1):
+            sel = np.flatnonzero(owner_of == o)  # task order within a block is kept
+            ptr = np.zeros(nb + 1, dtype=np.int64)
+            np.cumsum(np.bincount(block_of[sel], minlength=nb), out=ptr[1:])
+            self._chunk_tasks[(int(bounds[o]), int(bounds[o + 1]))] = (
+                cp.asarray(ptr),
+                cp.asarray(np.ascontiguousarray(t.task_src_block[sel], dtype=np.int32)),
+                cp.asarray(np.ascontiguousarray(t.task_pjump[sel], dtype=np.int32)),
+                cp.asarray(np.ascontiguousarray(t.task_njump[sel], dtype=np.int32)),
+                cp.asarray(np.ascontiguousarray(t.task_coupling[sel], dtype=np.int32)),
+                cp.asarray(np.ascontiguousarray(t.task_kind[sel], dtype=np.int8)),
+            )
+        # the full list is not needed on the device any more
+        dummies = (
+            cp.zeros(nb + 1, dtype=cp.int64),
+            *(cp.zeros(1, dtype=cp.int32) for _ in range(4)),
+            cp.zeros(1, dtype=cp.int8),
+        )
+        self._args = self._args[:_TASK_ARGS] + dummies + self._args[_TASK_ARGS + 6 :]
 
     @property
     def shape(self) -> tuple[int, int]:
@@ -381,22 +431,33 @@ class CudaOperator:
         """Raw ABI call on device arrays.
 
         ``x`` holds the source blocks of ``src_range`` only; layout ``(nvec, width)`` for "rows"
-        or ``(width, nvec)`` for "interleaved", and ``y`` likewise with the full destination
-        dimension. Outputs outside ``dst_range`` are untouched.
+        or ``(width, nvec)`` for "interleaved". ``y`` likewise holds either the full destination
+        dimension or exactly the blocks of ``dst_range`` (a shard, as on one rank of a
+        distributed run). Outputs outside ``dst_range`` are untouched.
         """
         t = self.tables
         dst, src = t.dst, t.src
-        d0, d1 = dst_range if dst_range is not None else (0, dst.n_blocks)
+        d0, d1 = dst_range if dst_range is not None else self.dst_blocks
         s0, s1 = src_range if src_range is not None else (0, src.n_blocks)
         width = int(src.block_offset[s1] - src.block_offset[s0])
         inter = self.layout == "interleaved"
         nvec = x.shape[1] if inter else x.shape[0]
         want_x = (width, nvec) if inter else (nvec, width)
-        want_y = (dst.dim, nvec) if inter else (nvec, dst.dim)
-        if x.shape != want_x or y.shape != want_y:
-            msg = f"x must be {want_x} and y {want_y}; got {x.shape}, {y.shape}"
+        y_len = int(y.shape[0] if inter else y.shape[1])
+        shard = int(dst.block_offset[d1] - dst.block_offset[d0])
+        y0 = int(dst.block_offset[d0]) if y_len == shard and y_len != dst.dim else 0
+        want_y = (y_len, nvec) if inter else (nvec, y_len)
+        if x.shape != want_x or y.shape != want_y or y_len not in (dst.dim, shard):
+            msg = (
+                f"x must be {want_x} and y must hold {dst.dim} (full) or {shard} (dst_range) "
+                f"states; got {x.shape}, {y.shape}"
+            )
             raise ValueError(msg)
-        i0, i1 = int(self.items_first[d0]), int(self.items_first[d1])
+        b0, b1 = self.dst_blocks
+        if d0 < b0 or d1 > b1:
+            msg = f"dst_range {(d0, d1)} outside this operator's blocks {self.dst_blocks}"
+            raise ValueError(msg)
+        i0, i1 = int(self.items_first[d0 - b0]), int(self.items_first[d1 - b0])
         n_items = i1 - i0
         if n_items == 0:
             return
@@ -405,6 +466,13 @@ class CudaOperator:
         if nvec > CAP_MAX_NVEC:  # more accumulators: a register cap would spill (3-6x slower)
             threads, min_blocks = THREADS, 1
         blocks = min((n_items * WARP + threads - 1) // threads, 65535 * 8)
+        args = self._args
+        if self._chunk_tasks:
+            tasks = self._chunk_tasks.get((s0, s1))
+            if tasks is None:
+                msg = f"src_range {(s0, s1)} is not one of {sorted(self._chunk_tasks)}"
+                raise ValueError(msg)
+            args = args[:_TASK_ARGS] + tasks + args[_TASK_ARGS + 6 :]
         _kernel(nvec, inter, self.packed, self.lean, threads, min_blocks)(
             (blocks,),
             (threads,),
@@ -412,12 +480,13 @@ class CudaOperator:
                 item_block,
                 item_k0,
                 np.int64(n_items),
-                *self._args,
+                *args,
                 cp.ascontiguousarray(x, dtype=cp.float64),
                 y,
                 np.int64(width),
-                np.int64(dst.dim),
+                np.int64(y_len),
                 np.int64(src.block_offset[s0]),
+                np.int64(y0),
                 np.int32(s0),
                 np.int32(s1),
                 np.int32(1 if accumulate else 0),
