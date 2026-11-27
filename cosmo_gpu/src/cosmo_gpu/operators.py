@@ -22,7 +22,6 @@ from functools import cache
 from math import pi, sqrt
 
 import numpy as np
-import scipy.sparse as sp
 from numpy.typing import NDArray
 from scipy import integrate
 from scipy.special import eval_genlaguerre, gammaln
@@ -31,14 +30,14 @@ from cosmo_gpu.basis import MBasis, SpeciesBasis, build_mbasis
 from cosmo_gpu.interaction import clebsch_gordan
 from cosmo_gpu.modelspace import ModelSpace
 from cosmo_gpu.onthefly import OnTheFlyOperator
-from cosmo_gpu.operator_tables import jplus_tables, one_body_tables
-from cosmo_gpu.transfer import (
+from cosmo_gpu.operator_tables import (
     CREATE_N,
     CREATE_P,
     CX_NP,
     CX_PN,
-    TransferTerms,
-    transfer_operator,
+    jplus_tables,
+    one_body_tables,
+    transfer_tables,
 )
 from cosmo_gpu.truncation import make_truncation
 
@@ -55,6 +54,12 @@ def threej(j1: int, j2: int, j3: int, m1: int, m2: int, m3: int) -> float:
         return 0.0
     phase = -1.0 if ((j1 - j2 - m3) // 2) % 2 else 1.0
     return phase / sqrt(j3 + 1) * clebsch_gordan(j1, m1, j2, m2, j3, -m3)
+
+
+def wigner_eckart(jf2: int, k2: int, ji2: int, mf2: int, q2: int, mi2: int) -> float:
+    """``<J_f M_f|T^k_q|J_i M_i> / <f||T^k||i> = (-1)^(J_f - M_f) (J_f k J_i; -M_f q M_i)``."""
+    phase = -1.0 if ((jf2 - mf2) // 2) % 2 else 1.0
+    return phase * threej(jf2, k2, ji2, -mf2, q2, mi2)
 
 
 @cache
@@ -307,42 +312,37 @@ def _basis_at(
     return build_mbasis(template.space, P, N, m2, parity, trunc)
 
 
-type Operator = sp.csr_matrix | OnTheFlyOperator  # either applies to a vector with ``@``
-
-
 def _jplus(basis: MBasis) -> tuple[OnTheFlyOperator, MBasis]:
     """J+ on the fly from ``basis`` and the basis with 2M + 2."""
     tables, up = jplus_tables(basis)
     return OnTheFlyOperator(tables), up
 
 
-def tensor_matrix(op: Tensor, q2: int, dst: MBasis, src: MBasis) -> Operator:
+def tensor_matrix(op: Tensor, q2: int, dst: MBasis, src: MBasis) -> OnTheFlyOperator:
     """Return component ``q2`` of ``op`` from ``src`` to ``dst``.
 
-    Particle-conserving operators are applied on the fly from operator tables; charge
-    exchange is a stored matrix (until the rectangular tables of stage 6b).
+    Applied on the fly from operator tables (``one_body_tables``; ``transfer_tables`` for
+    charge exchange): no stored matrix.
     """
     mp, mn = op.matrices(q2)
-    if op.kind == "conserving":  # on the fly from operator tables: no stored matrix
+    if op.kind == "conserving":
         p_terms = [(int(c), int(a), float(mp[c, a])) for c, a in np.argwhere(np.abs(mp) > ZERO)]
         n_terms = [(int(c), int(a), float(mn[c, a])) for c, a in np.argwhere(np.abs(mn) > ZERO)]
         return OnTheFlyOperator(one_body_tables(dst, src, p_terms, n_terms))
     kind = CX_PN if op.kind == "cx_pn" else CX_NP
     idx = np.argwhere(np.abs(mp) > ZERO).astype(np.int32)
-    return transfer_operator(
-        dst, src, TransferTerms(kind, idx[:, 0], idx[:, 1], mp[idx[:, 0], idx[:, 1]])
+    return OnTheFlyOperator(
+        transfer_tables(dst, src, kind, idx[:, 0], idx[:, 1], mp[idx[:, 0], idx[:, 1]])
     )
 
 
 def creation_matrix(
     space: ModelSpace, orbit: int, m2: int, proton: bool, dst: MBasis, src: MBasis
-) -> sp.csr_matrix:
-    """``a+_(orbit, m2)`` for one species from ``src`` to ``dst``."""
+) -> OnTheFlyOperator:
+    """``a+_(orbit, m2)`` for one species from ``src`` to ``dst``, applied from its tables."""
     k = int(np.flatnonzero((space.morb_orbit == orbit) & (space.morb_m2 == m2))[0])
-    terms = TransferTerms(
-        CREATE_P if proton else CREATE_N, np.array([k], np.int32), np.zeros(1, np.int32), np.ones(1)
-    )
-    return transfer_operator(dst, src, terms)
+    kind = CREATE_P if proton else CREATE_N
+    return OnTheFlyOperator(transfer_tables(dst, src, kind, [k], [0], [1.0]))
 
 
 def ladder_up(state: State, cache: MatrixCache | None = None) -> State:
@@ -391,7 +391,7 @@ def _basis_key(b: MBasis) -> BasisKey:
 
 
 class MatrixCache:
-    """Stored operator components and J+ matrices, reused across reduced matrix elements.
+    """Operator components and J+ operators, reused across reduced matrix elements.
 
     Keys identify a basis by its M, parity, species bases, truncation and dimension (bases
     rebuilt from the same parts are identical). Each entry keeps its bases alive, so the
@@ -399,7 +399,7 @@ class MatrixCache:
     """
 
     def __init__(self) -> None:
-        self._ops: dict[tuple[int, ...], tuple[MBasis, MBasis, Operator]] = {}
+        self._ops: dict[tuple[int, ...], tuple[MBasis, MBasis, OnTheFlyOperator]] = {}
         self._jp: dict[BasisKey, tuple[MBasis, OnTheFlyOperator, MBasis]] = {}
         # raised states and T|i>, by the id of the vector they came from (kept alive here)
         self._up: dict[tuple[int, int], tuple[State, State]] = {}
@@ -416,7 +416,9 @@ class MatrixCache:
             self._up[key] = hit
         return hit[1]
 
-    def applied(self, q2: int, dst: MBasis, state: State, op: Operator) -> NDArray[np.float64]:
+    def applied(
+        self, q2: int, dst: MBasis, state: State, op: OnTheFlyOperator
+    ) -> NDArray[np.float64]:
         """``T_q |state>`` into ``dst``, computed once per (state, q2, dst)."""
         key = (id(state.vector), q2, _basis_key(dst))
         hit = self._applied.get(key)
@@ -430,8 +432,8 @@ class MatrixCache:
         q2: int,
         dst: MBasis,
         src: MBasis,
-        build: Callable[[int, MBasis, MBasis], Operator],
-    ) -> Operator:
+        build: Callable[[int, MBasis, MBasis], OnTheFlyOperator],
+    ) -> OnTheFlyOperator:
         """Component ``q2`` from ``src`` to ``dst``, built once."""
         key = (q2, *_basis_key(dst), *_basis_key(src))
         hit = self._ops.get(key)
@@ -454,13 +456,13 @@ class MatrixCache:
 def reduced_matrix_element(
     i: State,
     f: State,
-    component: Callable[[int, MBasis, MBasis], Operator],
+    component: Callable[[int, MBasis, MBasis], OnTheFlyOperator],
     k2: int,
     cache: MatrixCache | None = None,
 ) -> float:
     """``<f||T^k||i>`` from one m-scheme matrix element, using ladders when needed.
 
-    ``component(q2, dst, src)`` returns the stored matrix of ``T^k_q`` between two bases;
+    ``component(q2, dst, src)`` returns ``T^k_q`` between two bases as an operator;
     ``cache`` (optional, one per operator) keeps those matrices and the J+ ladders.
     """
     di, df, q2, w = _choose_components(k2, i, f)
@@ -503,7 +505,7 @@ def spectroscopic_factor(
     if f.basis.parity != i.basis.parity * space.orbits[orbit].parity:
         return 0.0
 
-    def comp(q2: int, dst: MBasis, src: MBasis) -> sp.csr_matrix:
+    def comp(q2: int, dst: MBasis, src: MBasis) -> OnTheFlyOperator:
         return creation_matrix(space, orbit, q2, proton, dst, src)
 
     rme = reduced_matrix_element(i, f, comp, j2, cache)

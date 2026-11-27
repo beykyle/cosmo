@@ -20,14 +20,17 @@ from cosmo_gpu.interaction import MSchemeInteraction
 from cosmo_gpu.onthefly import j_expectation, j_from_jsq
 
 from .reference_kernels import build_csc
+from .reference_transfer import TransferTerms, transfer_operator
 
 __all__ = [
     "OperatorTerms",
+    "TransferTerms",
     "build_operator",
     "hamiltonian_csr",
     "j_expectation",
     "j_from_jsq",
     "jplus_csr",
+    "transfer_operator",
 ]
 
 _EMPTY4 = np.zeros((0, 4), dtype=np.int32)

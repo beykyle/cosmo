@@ -1,0 +1,182 @@
+"""One-nucleon addition and removal strength where the full spectrum is out of reach.
+
+For initial states ``|i>`` of good J and each orbit j, a pivot ``p = a+_(j m)|i>`` (addition)
+or ``p = a_(j m)|i>`` (removal) is formed in the A +- 1 basis with the rectangular operator
+tables (``transfer_tables``), at the one m that takes M_i to the final basis's M. Each pivot
+is split into its parts of good final J (``strength.split_by_j``); by the Wigner-Eckart
+theorem the part with final J carries ``WE^2 |<f||T||i>|^2`` for every final state f of that J,
+with ``WE`` the phase times the 3j factor at these M. So one final basis gives the reduced
+strengths of every J_f, and:
+
+* the norm of each part is the total reduced strength into that J_f (both sum rules hold by
+  construction, however many final states converge);
+* a Lanczos run from each part (``strength.lanczos_strengths``, all parts in one block)
+  gives the strength function in that J_f;
+* overlaps with the lowest final states give their reduced amplitudes; the rest of the norm is
+  the strength not in those states.
+
+Removal uses ``a~_(j mu) = (-1)^(j + mu) a_(j, -mu)``, a tensor of rank j:
+``<f||a~_j||i>``; the sum rules are ``sum_f |<f||a+_j||i>|^2 / (2 J_i + 1) = (2j + 1) - n_j`` and
+``sum_f |<f||a~_j||i>|^2 / (2 J_i + 1) = n_j``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import numpy as np
+from numpy.typing import NDArray
+
+from cosmo_gpu.backend import Array, VectorBackend
+from cosmo_gpu.basis import MBasis
+from cosmo_gpu.operator_tables import (
+    ANNIHILATE_N,
+    ANNIHILATE_P,
+    CREATE_N,
+    CREATE_P,
+    OperatorTables,
+    transfer_tables,
+)
+from cosmo_gpu.operators import wigner_eckart
+from cosmo_gpu.strength import Strength, lanczos_strengths, split_by_j
+
+THREEJ_SAFE = 1e-3  # below this the J_f part cannot be turned into a reduced strength at this M
+
+
+@dataclass(frozen=True)
+class Channel:
+    """Strength from initial state ``initial`` in ``orbit`` into the final states of 2J = jf2.
+
+    ``strength`` holds m-scheme weights; multiply by ``scale`` (``1 / WE^2``) for reduced
+    strengths ``|<f||T||i>|^2``. ``total`` is the reduced strength summed over every final
+    state of this J; ``resolved`` the reduced amplitudes ``<f||T||i>`` of the final states
+    given (0 for those of other J) and ``remainder`` the reduced strength not in them.
+    ``scale`` is NaN when the 3j factor (nearly) vanishes at these M: the part exists, but its
+    reduced strength needs another M.
+    """
+
+    orbit: int
+    initial: int
+    jf2: int
+    scale: float
+    total: float
+    strength: Strength | None
+    resolved: NDArray[np.float64]
+    remainder: float
+
+
+def transfer_terms(
+    src: MBasis, dst: MBasis, orbit: int, proton: bool
+) -> tuple[int, list[int], list[int], int]:
+    """Operator kind, the (c, a) term, and doubled m of a+ (addition) or a (removal)."""
+    space = src.space
+    add = dst.protons.n_particles + dst.neutrons.n_particles > (
+        src.protons.n_particles + src.neutrons.n_particles
+    )
+    m2 = dst.m2 - src.m2 if add else src.m2 - dst.m2
+    sel = np.flatnonzero((space.morb_orbit == orbit) & (space.morb_m2 == m2))
+    if len(sel) == 0:
+        msg = f"orbit {space.orbits[orbit].name} has no m = {m2}/2 (the two bases' M differ)"
+        raise ValueError(msg)
+    k = int(sel[0])
+    if add:
+        return (CREATE_P if proton else CREATE_N), [k], [0], m2
+    return (ANNIHILATE_P if proton else ANNIHILATE_N), [0], [k], m2
+
+
+def _max_two_m(basis: MBasis) -> int:
+    """Largest 2M of any state of the basis's species (an upper bound on its 2J)."""
+    return int(basis.protons.sub_m2.max(initial=0) + basis.neutrons.sub_m2.max(initial=0))
+
+
+def _n_final_j(ji2: int, j2: int, mf2: int) -> int:
+    """Count the final J in J_i x j that a basis at 2M = ``mf2`` holds (J_f >= |M_f|)."""
+    return sum(1 for jf2 in range(abs(ji2 - j2), ji2 + j2 + 1, 2) if jf2 >= abs(mf2))
+
+
+def _factor(add: bool, jf2: int, j2: int, ji2: int, mf2: int, m2: int, mi2: int) -> float:
+    """``<J_f M_f|T|J_i M_i> / <f||T||i>`` for T = a+_(j m) or a_(j m)."""
+    if add:
+        return wigner_eckart(jf2, j2, ji2, mf2, m2, mi2)
+    phase = -1.0 if ((j2 - m2) // 2) % 2 else 1.0  # a_(j m) = (-1)^(j - m) a~_(j, -m)
+    return phase * wigner_eckart(jf2, j2, ji2, mf2, -m2, mi2)
+
+
+def one_nucleon_strength(
+    src: MBasis,
+    dst: MBasis,
+    proton: bool,
+    initial: Array,
+    initial_j2: NDArray[np.int64],
+    apply: Callable[[OperatorTables], Callable[[Array], Array]],
+    h_matvec: Callable[[Array], Array],
+    j2_matvec: Callable[[Array], Array],
+    backend: VectorBackend,
+    *,
+    orbits: list[int] | None = None,
+    n_steps: int = 0,
+    final: Array | None = None,
+    final_j2: NDArray[np.int64] | None = None,
+) -> list[Channel]:
+    """Addition (``dst`` has one more nucleon) or removal strength from each initial state.
+
+    ``initial`` holds the initial states as rows (host, device or rank shards: whatever
+    ``backend`` and the matvecs use) with doubled spins ``initial_j2``. ``apply(tables)``
+    returns the matvec of an operator from ``src`` to ``dst`` on that backend; ``h_matvec``
+    and ``j2_matvec`` apply H and J^2 on ``dst``. ``n_steps`` > 0 adds Lanczos strength
+    functions; ``final`` (rows, with ``final_j2``) adds resolved amplitudes. ``orbits``
+    defaults to every orbit of the space; orbits that parity forbids give no channels.
+    """
+    space = src.space
+    add = dst.protons.n_particles + dst.neutrons.n_particles > (
+        src.protons.n_particles + src.neutrons.n_particles
+    )
+    n_i = int(initial.shape[0])
+    rows: list[Array] = []
+    meta: list[tuple[int, int, int]] = []  # (orbit, initial state, doubled m) per pivot
+    m2_abs = abs(dst.m2 - src.m2)
+    for orb in range(space.n_orbits) if orbits is None else orbits:
+        if dst.parity != src.parity * space.orbits[orb].parity or space.orbits[orb].j2 < m2_abs:
+            continue
+        kind, c, a, m2 = transfer_terms(src, dst, orb, proton)
+        rows.append(apply(transfer_tables(dst, src, kind, c, a, [1.0]))(initial))
+        meta += [(orb, i, m2) for i in range(n_i)]
+    if not rows:
+        return []
+    pivots = backend.zeros(len(meta), dst.dim)
+    for r, block in enumerate(rows):
+        pivots[r * n_i : (r + 1) * n_i] = block
+    n_values = np.array(
+        [_n_final_j(int(initial_j2[i]), space.orbits[o].j2, dst.m2) for o, i, _ in meta]
+    )
+    split = split_by_j(pivots, j2_matvec, backend, n_values, (abs(dst.m2), _max_two_m(dst)))
+    jf2s = np.rint(2 * split.spins).astype(np.int64)
+    norm2 = np.diag(backend.inner(split.vectors, split.vectors))
+    strengths = lanczos_strengths(h_matvec, split.vectors, n_steps, backend) if n_steps else None
+    amps = None if final is None else backend.inner(final, split.vectors)  # (K, parts)
+    out: list[Channel] = []
+    for c_, (owner, jf2) in enumerate(zip(split.owner, jf2s, strict=True)):
+        orb, i, m2 = meta[int(owner)]
+        j2 = space.orbits[orb].j2
+        w = _factor(add, int(jf2), j2, int(initial_j2[i]), dst.m2, m2, src.m2)
+        scale = 1.0 / w**2 if abs(w) > THREEJ_SAFE else float("nan")
+        resolved = np.zeros(0)
+        remainder = float(norm2[c_]) * scale
+        if amps is not None and final_j2 is not None:
+            col = np.where(np.asarray(final_j2) == jf2, amps[:, c_], 0.0)
+            resolved = col / w if abs(w) > THREEJ_SAFE else np.full(len(col), np.nan)
+            remainder = (float(norm2[c_]) - float(col @ col)) * scale
+        out.append(
+            Channel(
+                orbit=orb,
+                initial=i,
+                jf2=int(jf2),
+                scale=scale,
+                total=float(norm2[c_]) * scale,
+                strength=None if strengths is None else strengths[c_],
+                resolved=resolved,
+                remainder=remainder,
+            )
+        )
+    return out

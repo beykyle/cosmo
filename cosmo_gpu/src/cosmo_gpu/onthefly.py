@@ -12,9 +12,9 @@ import time
 
 import numba
 import numpy as np
-import scipy.sparse as sp
 from numpy.typing import NDArray
 
+from cosmo_gpu.backend import Array
 from cosmo_gpu.basis import MBasis
 from cosmo_gpu.distribution import block_costs, partition_blocks
 from cosmo_gpu.interaction import MSchemeInteraction
@@ -29,14 +29,26 @@ def j_from_jsq(jsq: NDArray[np.float64]) -> NDArray[np.float64]:
     return 0.5 * (np.sqrt(1.0 + 4.0 * np.maximum(jsq, 0.0)) - 1.0)
 
 
-def j_expectation(
-    vectors: NDArray[np.float64], jplus: sp.csr_matrix, m2: int
+def j_from_squares(
+    jp_sq: NDArray[np.float64], norm_sq: NDArray[np.float64], m2: int
 ) -> NDArray[np.float64]:
-    """``J`` of each row of ``vectors`` from ``<J^2> = |J+ psi|^2 + M (M + 1)``."""
+    """J from ``|J+ psi|^2`` and ``|psi|^2`` via ``<J^2> = |J+ psi|^2 / |psi|^2 + M (M + 1)``."""
     M = m2 / 2.0
-    jp = jplus @ vectors.T
-    jsq = np.einsum("ij,ij->j", jp, jp) / np.einsum("ij,ij->i", vectors, vectors) + M * (M + 1)
-    return j_from_jsq(np.asarray(jsq, dtype=np.float64))
+    return j_from_jsq(np.asarray(jp_sq / norm_sq + M * (M + 1), dtype=np.float64))
+
+
+def _host(x: Array) -> NDArray[np.float64]:
+    return np.asarray(x.get() if hasattr(x, "get") else x, dtype=np.float64)
+
+
+def j_expectation(vectors: Array, jplus: Array, m2: int) -> NDArray[np.float64]:
+    """``J`` of each row of ``vectors`` (host or device) from ``<J^2> = |J+ psi|^2 + M (M + 1)``.
+
+    ``jplus`` is an operator with ``matvec`` (on the fly, CPU or GPU) or a sparse matrix.
+    """
+    jp = jplus.matvec(vectors) if hasattr(jplus, "matvec") else (jplus @ vectors.T).T
+    sq = _host(np.einsum("ij,ij->i", jp, jp))  # dispatches to CuPy for device arrays
+    return j_from_squares(sq, _host(np.einsum("ij,ij->i", vectors, vectors)), m2)
 
 
 class OnTheFlyOperator:
@@ -163,13 +175,3 @@ def jplus_operator(basis: MBasis) -> OnTheFlyOperator:
     """J+ from ``basis`` (2M) to the basis with 2M + 2."""
     tables, _ = jplus_tables(basis)
     return OnTheFlyOperator(tables)
-
-
-def j_expectation_otf(
-    vectors: NDArray[np.float64], jplus: OnTheFlyOperator, m2: int
-) -> NDArray[np.float64]:
-    """``J`` of each row of ``vectors`` from ``<J^2> = |J+ psi|^2 + M (M + 1)``."""
-    M = m2 / 2.0
-    jp = jplus.matvec(vectors)
-    jsq = np.einsum("ij,ij->i", jp, jp) / np.einsum("ij,ij->i", vectors, vectors) + M * (M + 1)
-    return j_from_jsq(np.asarray(jsq, dtype=np.float64))

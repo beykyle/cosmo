@@ -25,10 +25,71 @@ def _occupied(s: np.uint64, nm: int, occ: NDArray[np.int64]) -> int:
     return z
 
 
+#: What one move of a jump table does to a determinant (``jump_entries``).
+MODE_PAIR, MODE_ANNIHILATE, MODE_CREATE, MODE_IDENTITY = 0, 1, 2, 3
+
+
+@njit(cache=True, inline="always")
+def _visit(
+    i: int,
+    s: np.uint64,
+    nm: int,
+    mode: int,
+    move_ptr: NDArray[np.int64],
+    move_c: NDArray[np.int32],
+    dst_sorted: NDArray[np.uint64],
+    dst_sub: NDArray[np.int32],
+    dst_local: NDArray[np.int32],
+    occ: NDArray[np.int64],
+    fill: bool,
+    w: int,
+    move_class: NDArray[np.int32],
+    move_label: NDArray[np.int32],
+    e_src: NDArray[np.int64],
+    e_dsub: NDArray[np.int32],
+    e_dloc: NDArray[np.int32],
+    e_cls: NDArray[np.int32],
+    e_lab: NDArray[np.int32],
+    e_sgn: NDArray[np.int8],
+) -> int:
+    """Count the entries of source determinant ``i`` and, with ``fill``, write them from ``w``.
+
+    Pair and annihilation moves are grouped by annihilated m-orbit (``move_ptr``); creation and
+    identity moves annihilate nothing and run over the whole move list.
+    """
+    count = 0
+    n_first = 1 if mode >= MODE_CREATE else _occupied(s, nm, occ)
+    for k in range(n_first):
+        if mode >= MODE_CREATE:
+            s1, g1, t0, t1 = s, 1, 0, move_c.shape[0]
+        else:
+            a = occ[k]
+            s1, g1 = annihilate(s, a)
+            t0, t1 = move_ptr[a], move_ptr[a + 1]
+        for t in range(t0, t1):
+            if mode == MODE_PAIR or mode == MODE_CREATE:  # noqa: PLR1714, SIM109 (Numba)
+                s2, g2 = create(s1, move_c[t])
+            else:
+                s2, g2 = s1, 1
+            if g2 != 0:
+                sub, loc = find_det(s2, dst_sorted, dst_sub, dst_local)
+                if sub >= 0:
+                    if fill:
+                        e_src[w + count] = i
+                        e_dsub[w + count] = sub
+                        e_dloc[w + count] = loc
+                        e_cls[w + count] = move_class[t]
+                        e_lab[w + count] = move_label[t]
+                        e_sgn[w + count] = g1 * g2
+                    count += 1
+    return count
+
+
 @njit(cache=True, parallel=True)
 def jump_entries(
     src_dets: NDArray[np.uint64],
     nm: int,
+    mode: int,
     move_ptr: NDArray[np.int64],
     move_c: NDArray[np.int32],
     move_class: NDArray[np.int32],
@@ -44,28 +105,44 @@ def jump_entries(
     NDArray[np.int32],
     NDArray[np.int8],
 ]:
-    """All single moves ``a+_c a_a`` applied to every source determinant.
+    """All single moves applied to every source determinant.
 
-    Moves are grouped by annihilated m-orbit ``a`` (``move_ptr``). Returns, per entry, the
-    source determinant index, destination sub-block and local index, class, label and sign.
+    ``mode``: ``a+_c a_a`` (``MODE_PAIR``), ``a_a``, ``a+_c`` or the identity; the last three
+    connect species bases of different particle number or truncation. Returns, per entry,
+    the source determinant index, destination sub-block and local index, class, label and sign.
     """
     n = src_dets.shape[0]
     counts = np.zeros(n + 1, dtype=np.int64)
+    e_src = np.empty(0, dtype=np.int64)
+    e_dsub = np.empty(0, dtype=np.int32)
+    e_dloc = np.empty(0, dtype=np.int32)
+    e_cls = np.empty(0, dtype=np.int32)
+    e_lab = np.empty(0, dtype=np.int32)
+    e_sgn = np.empty(0, dtype=np.int8)
     for i in prange(n):
         occ = np.empty(nm, dtype=np.int64)
-        s = src_dets[i]
-        z = _occupied(s, nm, occ)
-        c_ = 0
-        for k in range(z):
-            a = occ[k]
-            s1, g1 = annihilate(s, a)
-            for t in range(move_ptr[a], move_ptr[a + 1]):
-                s2, g2 = create(s1, move_c[t])
-                if g2 != 0:
-                    sub, _ = find_det(s2, dst_sorted, dst_sub, dst_local)
-                    if sub >= 0:
-                        c_ += 1
-        counts[i + 1] = c_
+        counts[i + 1] = _visit(
+            i,
+            src_dets[i],
+            nm,
+            mode,
+            move_ptr,
+            move_c,
+            dst_sorted,
+            dst_sub,
+            dst_local,
+            occ,
+            False,
+            0,
+            move_class,
+            move_label,
+            e_src,
+            e_dsub,
+            e_dloc,
+            e_cls,
+            e_lab,
+            e_sgn,
+        )
     ptr = np.cumsum(counts)
     total = ptr[-1]
     e_src = np.empty(total, dtype=np.int64)
@@ -76,24 +153,28 @@ def jump_entries(
     e_sgn = np.empty(total, dtype=np.int8)
     for i in prange(n):
         occ = np.empty(nm, dtype=np.int64)
-        s = src_dets[i]
-        z = _occupied(s, nm, occ)
-        w = ptr[i]
-        for k in range(z):
-            a = occ[k]
-            s1, g1 = annihilate(s, a)
-            for t in range(move_ptr[a], move_ptr[a + 1]):
-                s2, g2 = create(s1, move_c[t])
-                if g2 != 0:
-                    sub, loc = find_det(s2, dst_sorted, dst_sub, dst_local)
-                    if sub >= 0:
-                        e_src[w] = i
-                        e_dsub[w] = sub
-                        e_dloc[w] = loc
-                        e_cls[w] = move_class[t]
-                        e_lab[w] = move_label[t]
-                        e_sgn[w] = g1 * g2
-                        w += 1
+        _visit(
+            i,
+            src_dets[i],
+            nm,
+            mode,
+            move_ptr,
+            move_c,
+            dst_sorted,
+            dst_sub,
+            dst_local,
+            occ,
+            True,
+            ptr[i],
+            move_class,
+            move_label,
+            e_src,
+            e_dsub,
+            e_dloc,
+            e_cls,
+            e_lab,
+            e_sgn,
+        )
     return e_src, e_dsub, e_dloc, e_cls, e_lab, e_sgn
 
 

@@ -17,7 +17,7 @@ from numpy.typing import NDArray
 from cosmo_gpu.backend import NumpyBackend
 from cosmo_gpu.basis import MBasis, SpeciesBasis, build_basis
 from cosmo_gpu.interaction import MSchemeInteraction
-from cosmo_gpu.lanczos import block_lanczos
+from cosmo_gpu.lanczos import SolverOptions, block_lanczos
 from cosmo_gpu.onthefly import hamiltonian_operator
 from cosmo_gpu.operator_tables import expand_to_csr, hamiltonian_tables
 from cosmo_gpu.truncation import make_truncation, parse_rejection
@@ -132,13 +132,15 @@ def window_start(
         from cosmo_gpu.onthefly_cuda import hamiltonian_cuda
 
         H = hamiltonian_cuda(small, inter)
-        res = block_lanczos(H.matvec, small.dim, nvec, CupyBackend(), tol=1e-6)
+        res = block_lanczos(H.matvec, small.dim, nvec, CupyBackend(), SolverOptions(tol=1e-6))
         vecs = np.asarray(cp.asnumpy(res.eigenvectors), dtype=np.float64)
         del H, res
         cp.get_default_memory_pool().free_all_blocks()
     else:
         op = hamiltonian_operator(small, inter)
         vecs = np.asarray(
-            block_lanczos(op.matvec, small.dim, nvec, NumpyBackend(), tol=1e-6).eigenvectors
+            block_lanczos(
+                op.matvec, small.dim, nvec, NumpyBackend(), SolverOptions(tol=1e-6)
+            ).eigenvectors
         )
     return vecs, embed_positions(small, large)

@@ -1,7 +1,7 @@
 """Particle-number-changing operators as stored matrices: a+, a and charge exchange.
 
-Used by spectroscopic factors and Gamow-Teller strength until stage 6b's rectangular operator
-tables replace them.
+The oracle for the rectangular operator tables (``operator_tables.transfer_tables``), for
+tests only.
 """
 
 from __future__ import annotations
@@ -14,18 +14,9 @@ import scipy.sparse as sp
 from numpy.typing import NDArray
 
 from cosmo_gpu.basis import MBasis
-from cosmo_gpu.transfer_kernels import build_csc_transfer
+from cosmo_gpu.operator_tables import TRANSFER_DELTA as _DELTA
 
-#: Kinds of single-nucleon and charge-exchange terms (``transfer_operator``).
-CREATE_P, ANNIHILATE_P, CREATE_N, ANNIHILATE_N, CX_PN, CX_NP = range(6)
-_DELTA = {
-    CREATE_P: (1, 0),
-    ANNIHILATE_P: (-1, 0),
-    CREATE_N: (0, 1),
-    ANNIHILATE_N: (0, -1),
-    CX_PN: (1, -1),
-    CX_NP: (-1, 1),
-}
+from .reference_transfer_kernels import build_csc_transfer
 
 
 @dataclass(frozen=True)

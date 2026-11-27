@@ -76,7 +76,7 @@ def test_window_start_same_levels_fewer_matvecs(
     Fewer matvecs is asserted for 12C only; for 46Ti at 6 states it is not (the CLI test in
     test_solver_options checks it at 4 states)."""
     from cosmo_gpu.backend import NumpyBackend
-    from cosmo_gpu.lanczos import block_lanczos
+    from cosmo_gpu.lanczos import SolverOptions, block_lanczos
     from cosmo_gpu.start_vectors import window_start
 
     sys_ = request.getfixturevalue(system)
@@ -86,8 +86,10 @@ def test_window_start_same_levels_fewer_matvecs(
     start = np.zeros((4, big.dim))
     start[: len(vecs), pos] = vecs
     be = NumpyBackend()
-    cold = block_lanczos(op.matvec, big.dim, nev, be, block=4, ncv=40, tol=tol)
-    warm = block_lanczos(op.matvec, big.dim, nev, be, block=4, ncv=40, tol=tol, start=start)
+    cold = block_lanczos(op.matvec, big.dim, nev, be, SolverOptions(block=4, tol=tol, ncv=40))
+    warm = block_lanczos(
+        op.matvec, big.dim, nev, be, SolverOptions(block=4, tol=tol, ncv=40), start=start
+    )
     assert warm.converged
     np.testing.assert_allclose(warm.eigenvalues, cold.eigenvalues, atol=tol)
     if fewer:
@@ -101,7 +103,7 @@ def test_warm_start_finds_levels_of_other_j(c12):
     solver reported convergence with the J = 4 level missing (review of Nov 25, 2026).
     """
     from cosmo_gpu.backend import NumpyBackend
-    from cosmo_gpu.lanczos import block_lanczos
+    from cosmo_gpu.lanczos import SolverOptions, block_lanczos
     from cosmo_gpu.start_vectors import window_start
 
     _, inter, big, _ = c12
@@ -110,17 +112,24 @@ def test_warm_start_finds_levels_of_other_j(c12):
     start = np.zeros((4, big.dim))
     start[:, pos] = vecs
     be = NumpyBackend()
-    cold = block_lanczos(op.matvec, big.dim, 6, be, block=4, tol=1e-8)
-    warm = block_lanczos(op.matvec, big.dim, 6, be, block=4, tol=1e-8, start=start)
+    cold = block_lanczos(op.matvec, big.dim, 6, be, SolverOptions(block=4, tol=1e-8))
+    warm = block_lanczos(op.matvec, big.dim, 6, be, SolverOptions(block=4, tol=1e-8), start=start)
     assert warm.converged
     np.testing.assert_allclose(warm.eigenvalues, cold.eigenvalues, atol=1e-8)  # was 0.45 MeV off
 
 
 def test_start_block_must_match_the_lanczos_block(c12):
     from cosmo_gpu.backend import NumpyBackend
-    from cosmo_gpu.lanczos import block_lanczos
+    from cosmo_gpu.lanczos import SolverOptions, block_lanczos
 
     _, inter, big, _ = c12
     op = hamiltonian_operator(big, inter)
     with pytest.raises(ValueError, match="start block"):
-        block_lanczos(op.matvec, big.dim, 2, NumpyBackend(), block=4, start=np.ones((2, big.dim)))
+        block_lanczos(
+            op.matvec,
+            big.dim,
+            2,
+            NumpyBackend(),
+            SolverOptions(block=4),
+            start=np.ones((2, big.dim)),
+        )

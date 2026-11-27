@@ -66,6 +66,87 @@ class Strength:
         return np.asarray(kern @ self.weights, dtype=np.float64)
 
 
+def _strength(alpha: list[float], beta: list[float], norm2: float) -> Strength:
+    al, be = np.array(alpha), np.array(beta)
+    if len(al) == 0:
+        return Strength(al, be, norm2, np.zeros(0), np.zeros(0))
+    theta, y = sla.eigh_tridiagonal(al, be) if len(al) > 1 else (al.copy(), np.ones((1, 1)))
+    return Strength(al, be, norm2, theta, norm2 * y[0, :] ** 2)
+
+
+def _krylov(
+    matvec: Callable[[Array], Array],
+    pivots: Array,
+    n_steps: int,
+    backend: VectorBackend,
+    keep_basis: bool,
+    breakdown: float,
+    limits: NDArray[np.int64] | None = None,
+) -> tuple[list[list[float]], list[list[float]], NDArray[np.float64], Array | None]:
+    """Three-term Lanczos recurrences of every pivot row at once, one block matvec per step.
+
+    Rows are independent: a row whose recurrence breaks down (``beta <= breakdown * max(1,
+    |alpha|)``) is frozen at zero and stops recording. With ``keep_basis`` every row is fully
+    reorthogonalized against its own earlier vectors (twice), and the basis (step-major:
+    row ``r`` of step ``s`` at ``s * k + r``) is returned. ``limits`` caps the steps of each
+    row. Returns per-row alphas and betas, the pivots' squared norms and the basis.
+    """
+    k, dim = pivots.shape
+    norm2 = np.diag(backend.inner(pivots, pivots)).copy()
+    live = norm2 > 0.0
+    scale = np.where(live, 1.0 / np.sqrt(np.where(live, norm2, 1.0)), 0.0)
+    v = backend.combine(np.diag(scale), pivots)
+    steps = min(n_steps, dim)
+    basis = backend.zeros(steps * k, dim) if keep_basis else None
+    mine = np.arange(steps * k) % k  # pivot row of each basis vector
+    alpha: list[list[float]] = [[] for _ in range(k)]
+    beta: list[list[float]] = [[] for _ in range(k)]
+    v_prev, b_prev = None, np.zeros(k)
+    for step in range(steps):
+        if basis is not None:
+            basis[step * k : (step + 1) * k] = v
+        w = matvec(v)
+        a = np.diag(backend.inner(v, w)).copy()
+        backend.subtract_combine(w, np.diag(a), v)
+        if v_prev is not None:
+            backend.subtract_combine(w, np.diag(b_prev), v_prev)
+        if basis is not None:
+            past = basis[: (step + 1) * k]
+            for _ in range(2):  # each row against its own vectors only
+                c = backend.inner(w, past) * (mine[None, : (step + 1) * k] == np.arange(k)[:, None])
+                backend.subtract_combine(w, c, past)
+        b = np.sqrt(np.maximum(np.diag(backend.inner(w, w)), 0.0))
+        for r in np.flatnonzero(live):
+            alpha[r].append(float(a[r]))
+        stop = b <= breakdown * np.maximum(1.0, np.abs(a))
+        if limits is not None:
+            stop |= limits <= step + 1
+        live &= ~stop if step < steps - 1 else np.zeros(k, dtype=bool)
+        for r in np.flatnonzero(live):
+            beta[r].append(float(b[r]))
+        if not live.any():
+            break
+        v_prev, b_prev = v, np.where(live, b, 0.0)
+        v = backend.combine(np.diag(np.where(live, 1.0 / np.where(live, b, 1.0), 0.0)), w)
+    return alpha, beta, norm2, basis
+
+
+def lanczos_strengths(
+    matvec: Callable[[Array], Array],
+    pivots: Array,
+    n_steps: int,
+    backend: VectorBackend,
+    reorthogonalize: bool = False,
+) -> list[Strength]:
+    """Strength functions of every row of ``pivots`` (``(k, D)``) in one block of recurrences.
+
+    Each step applies ``matvec`` once to all k rows (block throughput on the GPU kernel), but
+    every row keeps its own tridiagonal, exactly as k separate runs of ``lanczos_strength``.
+    """
+    alpha, beta, norm2, _ = _krylov(matvec, pivots, n_steps, backend, reorthogonalize, BREAKDOWN)
+    return [_strength(alpha[r], beta[r], float(norm2[r])) for r in range(len(alpha))]
+
+
 def lanczos_strength(
     matvec: Callable[[Array], Array],
     pivot: Array,
@@ -78,35 +159,99 @@ def lanczos_strength(
     Stops early when the Krylov space becomes invariant
     (``beta <= BREAKDOWN * max(1, |alpha|)``).
     """
-    norm2 = float(backend.inner(pivot, pivot)[0, 0])
-    if norm2 <= 0.0:
-        return Strength(np.zeros(0), np.zeros(0), 0.0, np.zeros(0), np.zeros(0))
-    v = backend.combine(np.array([[1.0 / np.sqrt(norm2)]]), pivot)
-    dim = v.shape[1]
-    keep = backend.zeros(min(n_steps, dim), dim) if reorthogonalize else None
-    v_prev = None
-    alpha: list[float] = []
-    beta: list[float] = []
-    for k in range(min(n_steps, dim)):
-        if keep is not None:
-            keep[k : k + 1] = v
-        w = matvec(v)
-        a = float(backend.inner(v, w)[0, 0])
-        alpha.append(a)
-        backend.subtract_combine(w, np.array([[a]]), v)
-        if v_prev is not None:
-            backend.subtract_combine(w, np.array([[beta[-1]]]), v_prev)
-        if keep is not None:
-            for _ in range(2):
-                c = backend.inner(w, keep[: k + 1])
-                backend.subtract_combine(w, c, keep[: k + 1])
-        b = float(np.sqrt(max(backend.inner(w, w)[0, 0], 0.0)))
-        if k == min(n_steps, dim) - 1 or b <= BREAKDOWN * max(1.0, abs(a)):
-            break
-        beta.append(b)
-        v_prev = v
-        v = backend.combine(np.array([[1.0 / b]]), w)
-    al = np.array(alpha)
-    be = np.array(beta)
-    theta, y = sla.eigh_tridiagonal(al, be) if len(al) > 1 else (al.copy(), np.ones((1, 1)))
-    return Strength(al, be, norm2, theta, norm2 * y[0, :] ** 2)
+    return lanczos_strengths(matvec, pivot, n_steps, backend, reorthogonalize)[0]
+
+
+J_SPLIT_BREAKDOWN = 1e-10  # J^2 Krylov spaces end at the number of J components present
+J_SPLIT_DROP = 1e-20  # parts below this share of |p|^2 are rounding-level directions, not J parts
+J_SPLIT_INTEGRAL = 1e-6  # tolerance on 2J of a part that carries weight
+
+
+@dataclass(frozen=True)
+class JSplit:
+    """Pivots split into J sectors: row ``i`` is the J = ``spins[i]`` part of pivot ``owner[i]``."""
+
+    vectors: Array
+    owner: NDArray[np.int64]
+    spins: NDArray[np.float64]
+
+
+def split_by_j(
+    pivots: Array,
+    j2_matvec: Callable[[Array], Array],
+    backend: VectorBackend,
+    n_values: NDArray[np.int64],
+    basis_j2: tuple[int, int],
+) -> JSplit:
+    """Split every pivot into its components of good J, which sum back to the pivot.
+
+    The Krylov space of J^2 from a pivot is spanned by its J components, so a fully
+    reorthogonalized Lanczos run on J^2 ends after as many steps as there are J values (at most
+    2j + 1 for a nucleon of angular momentum j added to a state of good J). Its Ritz vectors
+    are the normalized components, and ``|p| y_0`` their weights: orthogonal, so stable however
+    many J values occur. ``n_values`` caps each pivot's run at the number of J values it can
+    hold: past them the run would only normalize rounding (a part of tiny weight leaves a
+    residual of 1e-9 instead of 1e-16) and return ghost copies of parts already found. Parts
+    below ``J_SPLIT_DROP`` of ``|p|^2`` are rounding-level Krylov directions and are dropped.
+    ``j2_matvec`` applies J^2 (``spectroscopy.j2_interaction``).
+
+    The Krylov parts are accurate to about 1e-10 (22Ne: rounding in each J^2 application is
+    amplified across its spectrum, up to J(J+1) = 156), so each is then filtered with
+    ``prod_(J' != J) (J^2 - J'(J'+1)) / (J(J+1) - J'(J'+1))`` over every J' the basis holds
+    (``basis_j2`` = (2J_min, 2J_max), with 2J_min = |2M|), lowest J' first: starting from a
+    nearly pure part this removes the rest to 1e-13 (lowest first is 10 to 100 times more
+    accurate than highest first; filtering over the pivot's own J values only, not all of
+    the basis's, makes it worse: 1e-5).
+
+    Raises
+    ------
+    ValueError
+        If a part that carries weight has no integral 2J (a source state without good J).
+    """
+    limits = np.asarray(n_values, dtype=np.int64)
+    alpha, beta, norm2, basis = _krylov(
+        j2_matvec, pivots, int(limits.max(initial=1)), backend, True, J_SPLIT_BREAKDOWN, limits
+    )
+    assert basis is not None
+    k = len(alpha)
+    rows: list[NDArray[np.float64]] = []  # coefficients over the basis, one per component
+    owner: list[int] = []
+    spins: list[float] = []
+    for r in range(k):
+        if not alpha[r]:
+            continue
+        al, be = np.array(alpha[r]), np.array(beta[r])
+        theta, y = sla.eigh_tridiagonal(al, be) if len(al) > 1 else (al.copy(), np.ones((1, 1)))
+        n = len(alpha[r])
+        for c in range(n):
+            if y[0, c] ** 2 < J_SPLIT_DROP:
+                continue
+            two_j = np.sqrt(1.0 + 4.0 * max(theta[c], 0.0)) - 1.0
+            if abs(two_j - round(two_j)) > J_SPLIT_INTEGRAL:
+                msg = f"pivot {r} has a part with 2J = {two_j:.8f}: is its source state J-pure?"
+                raise ValueError(msg)
+            coef = np.zeros(basis.shape[0])
+            coef[np.arange(n) * k + r] = np.sqrt(norm2[r]) * y[0, c] * y[:, c]
+            rows.append(coef)
+            owner.append(r)
+            spins.append(0.5 * round(two_j))
+    if not rows:
+        return JSplit(backend.zeros(0, pivots.shape[1]), np.zeros(0, np.int64), np.zeros(0))
+    vectors = backend.combine(np.array(rows), basis)
+    spin = np.array(spins)
+    two_j_all = range(basis_j2[0], basis_j2[1] + 1, 2)
+    for two_j in sorted({round(2 * x) for x in spins}):
+        sel = np.flatnonzero(np.rint(2 * spin) == two_j)
+        v = vectors[sel]
+        lam = _jj(two_j)
+        for other in two_j_all:
+            if other != two_j:
+                w = j2_matvec(v)
+                backend.subtract_combine(w, np.eye(len(sel)) * _jj(other), v)
+                v = backend.combine(np.eye(len(sel)) / (lam - _jj(other)), w)
+        vectors[sel] = v
+    return JSplit(vectors, np.array(owner, dtype=np.int64), spin)
+
+
+def _jj(two_j: int) -> float:
+    return (two_j / 2.0) * (two_j / 2.0 + 1.0)

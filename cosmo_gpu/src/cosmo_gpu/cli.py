@@ -6,6 +6,7 @@ import argparse
 import os
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -15,7 +16,7 @@ import scipy.linalg as sla
 import scipy.sparse as sp
 from numpy.typing import NDArray
 
-from cosmo_gpu.backend import NumpyBackend
+from cosmo_gpu.backend import NumpyBackend, VectorBackend
 from cosmo_gpu.basis import MBasis, build_basis
 from cosmo_gpu.center_of_mass import cm_interaction, with_lawson
 from cosmo_gpu.cosmo_xml import CosmoSystem, read_cosmo_xml
@@ -28,25 +29,28 @@ from cosmo_gpu.modelspace import (
     load_model_space,
     parse_nucleus,
 )
+from cosmo_gpu.one_nucleon import Channel, one_nucleon_strength
 from cosmo_gpu.onthefly import (
     OnTheFlyOperator,
     hamiltonian_operator,
     j_expectation,
-    j_expectation_otf,
     jplus_operator,
 )
-from cosmo_gpu.operator_tables import expand_to_csr, hamiltonian_tables, jplus_tables
+from cosmo_gpu.operator_tables import OperatorTables, expand_to_csr, hamiltonian_tables
 from cosmo_gpu.operators import (
     MatrixCache,
     State,
     Tensor,
     e2,
+    expectation,
     m1,
+    number,
     spectroscopic_factor,
     tensor_matrix,
     transition_strength,
 )
 from cosmo_gpu.snt import read_snt, read_snt_space
+from cosmo_gpu.spectroscopy import j2_interaction
 from cosmo_gpu.strength import lanczos_strength
 from cosmo_gpu.truncation import OccupationRule, make_truncation, parse_hw, parse_rejection
 
@@ -133,46 +137,6 @@ def load_interaction(
     return space, zv, nv, to_mscheme(read_interaction(spec, space, zv + nv, cosmo_float32))
 
 
-def _levels_gpu(
-    basis: MBasis,
-    inter: MSchemeInteraction,
-    nev: int,
-    opts: SolverOptions,
-    t: dict[str, float],
-    start: NDArray[np.float64] | None = None,
-) -> Levels:
-    """Tables on the GPU, block Lanczos on the device; eigenvectors returned to the host."""
-    import cupy as cp
-
-    from cosmo_gpu.backend_cupy import CupyBackend
-    from cosmo_gpu.onthefly_cuda import (
-        hamiltonian_cuda,
-        j_expectation_cuda,
-        jplus_cuda,
-    )
-
-    t0 = time.perf_counter()
-    H = hamiltonian_cuda(basis, inter)
-    jop = jplus_cuda(basis)
-    cp.cuda.Device().synchronize()
-    t["build_tables"] = time.perf_counter() - t0
-    t0 = time.perf_counter()
-    res = block_lanczos(
-        H.matvec,
-        basis.dim,
-        min(nev, basis.dim),
-        CupyBackend(),
-        start=None if start is None else cp.asarray(start),
-        **opts.kwargs(),  # type: ignore[arg-type]
-    )
-    spins = j_expectation_cuda(res.eigenvectors, jop, basis.m2)
-    vectors = np.asarray(cp.asnumpy(res.eigenvectors), dtype=np.float64)
-    t["solve"] = time.perf_counter() - t0
-    return Levels(
-        basis, res.eigenvalues, spins, res.residuals, res.converged, res.n_matvec, t, vectors, H
-    )
-
-
 def _levels_multi_gpu(
     basis: MBasis,
     inter: MSchemeInteraction,
@@ -204,24 +168,6 @@ def _window_start(
     start = np.zeros((opts.block, basis.dim))
     start[: vecs.shape[0], pos] = vecs
     return start
-
-
-Solution = tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], bool, int]
-
-
-def _diagonalize(
-    H: sp.csr_matrix | OnTheFlyOperator,
-    dim: int,
-    nev: int,
-    opts: SolverOptions,
-    start: NDArray[np.float64] | None = None,
-) -> Solution:
-    """Lowest ``nev`` pairs: dense for a small stored H, block Lanczos otherwise."""
-    if isinstance(H, sp.csr_matrix):  # only built up to DENSE_LIMIT states
-        w, v = sla.eigh(H.toarray())
-        return w[:nev], np.ascontiguousarray(v[:, :nev].T), np.zeros(nev), True, 0
-    res = block_lanczos(H.matvec, dim, nev, NumpyBackend(), start=start, **opts.kwargs())  # type: ignore[arg-type]
-    return res.eigenvalues, res.eigenvectors, res.residuals, res.converged, res.n_matvec
 
 
 def compute_levels(
@@ -333,9 +279,20 @@ def _solve_levels(
     run: RunOptions,
     t: dict[str, float],
 ) -> Levels:
-    """Diagonalize on the chosen path: multi-GPU, one GPU, on the fly (CPU) or dense."""
-    multi = slurm_world()[1] > 1  # inside an srun step with several tasks
-    if matvec == "gpu" and basis.dim > DENSE_LIMIT and multi:  # it warns about the basis
+    """Diagonalize on the chosen path: dense (small), multi-GPU, one GPU or on the fly (CPU)."""
+    nev = min(nev, basis.dim)
+    t0 = time.perf_counter()
+    if basis.dim <= DENSE_LIMIT:  # every path: H from the tables, diagonalized densely
+        Hs = expand_to_csr(hamiltonian_tables(basis, inter))
+        t["build_H"] = time.perf_counter() - t0
+        t0 = time.perf_counter()
+        w, v = sla.eigh(Hs.toarray())
+        vecs = np.ascontiguousarray(v[:, :nev].T)
+        spins = j_expectation(vecs, jplus_operator(basis), basis.m2)
+        t["solve"] = time.perf_counter() - t0
+        return Levels(basis, w[:nev], spins, np.zeros(nev), True, 0, t, vecs, Hs)
+    gpu = matvec == "gpu"
+    if gpu and slurm_world()[1] > 1:  # inside an srun step with several tasks
         return _levels_multi_gpu(basis, inter, nev, opts, t, run)
     if run != RunOptions(vectors=run.vectors, checkpoint_every=run.checkpoint_every):
         print(
@@ -343,35 +300,39 @@ def _solve_levels(
             "multi-GPU runs only (inside an srun step of several tasks); ignored here",
             file=sys.stderr,
         )
-    if basis.dim > DENSE_LIMIT:
-        warn = cliff_warning(min(nev, basis.dim), opts.block, basis.dim, opts.ncv, opts.n_keep)
-        if warn:
-            print(f"# WARNING: {warn}", file=sys.stderr)
-    if matvec == "gpu" and basis.dim > DENSE_LIMIT:
-        return _levels_gpu(basis, inter, nev, opts, t, _window_start(basis, inter, opts, True))
-    otf = basis.dim > DENSE_LIMIT
-    t0 = time.perf_counter()
-    H: sp.csr_matrix | OnTheFlyOperator
-    if otf:
-        H = hamiltonian_operator(basis, inter)
-        jop = jplus_operator(basis)
-        t["build_tables"] = time.perf_counter() - t0
-    else:
-        H = expand_to_csr(hamiltonian_tables(basis, inter))  # small: dense solve
-        jplus = expand_to_csr(jplus_tables(basis)[0])
-        t["build_H"] = time.perf_counter() - t0
+    warn = cliff_warning(nev, opts.block, basis.dim, opts.ncv, opts.n_keep)
+    if warn:
+        print(f"# WARNING: {warn}", file=sys.stderr)
+    H: Any
+    jop: Any
+    backend: VectorBackend
+    if gpu:
+        import cupy as cp
 
+        from cosmo_gpu.backend_cupy import CupyBackend
+        from cosmo_gpu.onthefly_cuda import hamiltonian_cuda, jplus_cuda
+
+        H, jop, backend = hamiltonian_cuda(basis, inter), jplus_cuda(basis), CupyBackend()
+        cp.cuda.Device().synchronize()
+    else:
+        H, jop, backend = hamiltonian_operator(basis, inter), jplus_operator(basis), NumpyBackend()
+    t["build_tables"] = time.perf_counter() - t0
     t0 = time.perf_counter()
-    energies, vectors, residuals, converged, n_matvec = _diagonalize(
-        H, basis.dim, min(nev, basis.dim), opts, _window_start(basis, inter, opts, False)
+    start = _window_start(basis, inter, opts, gpu)
+    res = block_lanczos(
+        H.matvec,
+        basis.dim,
+        nev,
+        backend,
+        opts,
+        start=None if start is None else backend.from_host(start),
     )
+    spins = j_expectation(res.eigenvectors, jop, basis.m2)
+    vectors = backend.to_host(res.eigenvectors)
     t["solve"] = time.perf_counter() - t0
-    spins = (
-        j_expectation_otf(vectors, jop, basis.m2)
-        if otf
-        else j_expectation(vectors, jplus, basis.m2)
+    return Levels(
+        basis, res.eigenvalues, spins, res.residuals, res.converged, res.n_matvec, t, vectors, H
     )
-    return Levels(basis, energies, spins, residuals, converged, n_matvec, t, vectors, H)
 
 
 def _format_j(j: float) -> str:
@@ -418,7 +379,12 @@ def _system_args(p: argparse.ArgumentParser) -> None:
 
 def _solver_args(p: argparse.ArgumentParser) -> None:
     """Options of the eigensolver, shared by every subcommand."""
-    p.add_argument("--m2", type=int, default=None, help="doubled total M (default 0 or 1)")
+    p.add_argument(
+        "--m2",
+        type=int,
+        default=None,
+        help="doubled total M (default 0 or 1: every J; J < |M| is absent at larger M)",
+    )
     p.add_argument(
         "--matvec",
         choices=("auto", "otf", "gpu"),
@@ -486,22 +452,31 @@ def _operator_args(p: argparse.ArgumentParser) -> None:
 
 
 def _levels_for(
-    args: argparse.Namespace, nucleus: str, parity: int | None = None, final: bool = False
+    args: argparse.Namespace,
+    nucleus: str,
+    parity: int | None = None,
+    final: bool = False,
+    nev: int | None = None,
 ) -> Levels:
     """Return the levels of ``nucleus`` with the command's options.
 
-    ``final`` marks the A+1 nucleus of sf, whose 2M is ``--m2`` + 1, so that one nucleon
-    connects the two bases.
+    ``final`` marks the A +- 1 nucleus of sf and transfer, whose 2M is ``--m2`` +- 1 (so that
+    one nucleon connects the two bases) and whose window is ``--final-hw`` when given.
     """
-    m2 = args.m2 + 1 if (final and args.m2 is not None) else args.m2
+    m2 = args.m2
+    hw = args.hw
+    if final:
+        add = _mass(args.final) > _mass(args.nucleus)
+        m2 = None if args.m2 is None else args.m2 + (1 if add else -1)
+        hw = getattr(args, "final_hw", None) or args.hw
     return compute_levels(
         nucleus,
         args.space,
         args.hamiltonian,
-        args.nev,
+        args.nev if nev is None else nev,
         args.parity if parity is None else parity,
         m2,
-        hw=args.hw,
+        hw=hw,
         rejections=tuple(args.rejection),
         snt=args.snt,
         cosmo_float32=args.cosmo_float32,
@@ -637,6 +612,145 @@ def _cmd_strength(args: argparse.Namespace) -> int:
     return 0
 
 
+def _mass(nucleus: str) -> int:
+    z, n = parse_nucleus(nucleus)
+    return z + n
+
+
+MatVecFn = Callable[[Any], Any]
+
+
+def _device_ops(
+    gpu: bool, dst: MBasis, inter: MSchemeInteraction
+) -> tuple[VectorBackend, Callable[[OperatorTables], MatVecFn], MatVecFn, MatVecFn, MatVecFn]:
+    """Return the backend, rectangular-operator factory, H and J^2 on ``dst``, a host copier."""
+    if gpu:
+        import cupy as cp
+
+        from cosmo_gpu.backend_cupy import CupyBackend
+        from cosmo_gpu.onthefly_cuda import CudaOperator, hamiltonian_cuda
+
+        h, j2 = hamiltonian_cuda(dst, inter), hamiltonian_cuda(dst, j2_interaction(dst.space))
+        return CupyBackend(), lambda t: CudaOperator(t).matvec, h.matvec, j2.matvec, cp.asarray
+    h_c = hamiltonian_operator(dst, inter)
+    j2_c = hamiltonian_operator(dst, j2_interaction(dst.space))
+    return (
+        NumpyBackend(),
+        lambda t: OnTheFlyOperator(t).matvec,
+        h_c.matvec,
+        j2_c.matvec,
+        np.asarray,
+    )
+
+
+def _cmd_transfer(args: argparse.Namespace) -> int:
+    """One-nucleon addition or removal strength from the lowest states (``one_nucleon``)."""
+    li = _levels_for(args, args.nucleus, nev=max(args.initial, 1))
+    lf = _levels_for(args, args.final, args.final_parity, final=True, nev=max(args.resolved, 1))
+    si, sfin = _states_or_report(li), (_states_or_report(lf) if args.resolved else [])
+    if si is None or sfin is None:
+        return 1
+    si = si[: args.initial]
+    src, dst = li.basis, lf.basis
+    dz = dst.protons.n_particles - src.protons.n_particles
+    dn = dst.neutrons.n_particles - src.neutrons.n_particles
+    if abs(dz) + abs(dn) != 1:
+        print("the final nucleus must differ by one nucleon", file=sys.stderr)
+        return 2
+    proton = dz != 0
+    backend, apply, h, j2, to_dev = _device_ops(
+        args.matvec == "gpu", dst, _interaction(args, args.final, src.space)
+    )
+    chans = one_nucleon_strength(
+        src,
+        dst,
+        proton,
+        to_dev(np.array([st.vector for st in si])),
+        np.array([st.j2 for st in si]),
+        apply,
+        h,
+        j2,
+        backend,
+        n_steps=args.steps,
+        final=to_dev(np.array([st.vector for st in sfin])) if sfin else None,
+        final_j2=np.array([st.j2 for st in sfin]) if sfin else None,
+    )
+    _print_transfer(args, chans, si, li, sfin, lf, proton, dz + dn > 0)
+    return 0
+
+
+def _print_transfer(
+    args: argparse.Namespace,
+    chans: list[Channel],
+    si: list[State],
+    li: Levels,
+    sfin: list[State],
+    lf: Levels,
+    proton: bool,
+    add: bool,
+) -> None:
+    space = li.basis.space
+    what = f"{'proton' if proton else 'neutron'} {'added' if add else 'removed'}"
+    rule = "(2j+1) - n_j" if add else "n_j"
+    print(f"# {args.nucleus} -> {args.final}, one {what}")
+    print(f"# G = |<f||T||i>|^2 / (2J_i+1), summed over f: {rule}; S = |<f||T||i>|^2/(2J_f+1)")
+    for a, st in enumerate(si):
+        lab_i = _label(st, a, si, li.basis.parity)
+        for orb in sorted({c.orbit for c in chans}):
+            cs = [c for c in chans if c.initial == a and c.orbit == orb]
+            if not cs:
+                continue
+            n_j = expectation(number(space, orb, proton), st)
+            want = space.orbits[orb].j2 + 1 - n_j if add else n_j
+            got = sum(c.total for c in cs) / (st.j2 + 1)
+            print(f"{lab_i:>8} {space.orbits[orb].name:>4}  sum G {got:.10f}  (rule {want:.10f})")
+            for c in cs:
+                j = f"{c.jf2 // 2}" if c.jf2 % 2 == 0 else f"{c.jf2}/2"
+                print(
+                    f"           J_f = {j:<5} total G {c.total / (st.j2 + 1):12.8f}"
+                    f"  not in the {len(sfin)} lowest {c.remainder / (st.j2 + 1):12.8f}"
+                )
+                for b, f in enumerate(sfin):
+                    if f.j2 == c.jf2 and abs(c.resolved[b]) > 1e-8:
+                        print(
+                            f"             {_label(f, b, sfin, lf.basis.parity):<8} "
+                            f"Ex {lf.energies[b] - lf.energies[0]:9.4f}  "
+                            f"S {c.resolved[b] ** 2 / (f.j2 + 1):10.6f}"
+                        )
+                if c.strength is not None:
+                    for e, w in zip(c.strength.energies, c.strength.weights, strict=True):
+                        if w * c.scale > 1e-8:
+                            print(f"             E {e:12.4f}  G {w * c.scale / (st.j2 + 1):12.8f}")
+
+
+def _interaction(args: argparse.Namespace, nucleus: str, space: ModelSpace) -> MSchemeInteraction:
+    """Return the m-scheme interaction of ``nucleus`` as the command's options give it."""
+    _, _, _, inter = load_interaction(
+        nucleus, args.space, args.hamiltonian, args.snt, args.cosmo_float32
+    )
+    return with_lawson(inter, space, args.lawson) if args.lawson else inter
+
+
+def _transfer_parser(sub: Any) -> None:  # noqa: ANN401 (argparse's private subparsers type)
+    tr = sub.add_parser(
+        "transfer",
+        allow_abbrev=False,
+        help="one-nucleon addition or removal strength, resolved and as strength functions",
+    )
+    tr.add_argument("nucleus", help="initial nucleus (A)")
+    tr.add_argument("final", help="final nucleus (A + 1 or A - 1)")
+    _system_args(tr)
+    _solver_args(tr)
+    tr.add_argument("--final-parity", type=int, choices=(-1, 1), default=None)
+    tr.add_argument(
+        "--final-hw", type=parse_hw, default=None, metavar="MIN:MAX", help="default: --hw"
+    )
+    tr.add_argument("--initial", type=int, default=1, help="initial states (lowest)")
+    tr.add_argument("--resolved", type=int, default=10, help="lowest final states resolved")
+    tr.add_argument("--steps", type=int, default=0, help="Lanczos steps per strength function")
+    tr.set_defaults(func=_cmd_transfer)
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point of the ``cosmo-gpu`` command."""
     parser = argparse.ArgumentParser(prog="cosmo-gpu", allow_abbrev=False)
@@ -694,6 +808,8 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="parity of the A+1 states (default: both in mixed-parity spaces, else --parity)",
     )
+
+    _transfer_parser(sub)
 
     stp = sub.add_parser(
         "strength", allow_abbrev=False, help="Lanczos strength function from the ground state"
