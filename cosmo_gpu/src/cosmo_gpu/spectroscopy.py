@@ -28,7 +28,7 @@ from cosmo_gpu.operators import (
     State,
     creation_matrix,
     reduced_matrix_element,
-    threej,
+    wigner_eckart,
 )
 
 DENSE_MAX = 60_000  # about 3 D^2 float64 at the peak: 86 GB plus LAPACK workspace
@@ -127,6 +127,9 @@ def all_states(
 ) -> Spectrum:
     """Every eigenstate of ``inter`` on ``basis``, each with good J.
 
+    A basis at 2M holds only the states with J >= |M|: at the default M (0 or 1/2) that is every
+    state; at a larger M the states with J < |M|, and their share of any sum rule, are absent.
+
     ``alpha`` (MeV) shifts each J by ``alpha J(J+1)`` during the diagonalization only; any
     positive value splits degenerate states of different J. ``gpu`` diagonalizes with CuPy.
     Near-degenerate eigenvalues of the shifted matrix are then re-separated in J
@@ -192,7 +195,9 @@ def addition_amplitudes(
     amplitudes (rows: ``high`` states, columns: ``low``). Pairs whose 3j vanishes at these M
     are computed one by one with J+ ladders (``operators.reduced_matrix_element``); pairs that
     angular momentum or parity forbids are 0. ``S = A^2 / (2 J_f + 1)`` is the spectroscopic
-    factor for adding the nucleon.
+    factor for adding the nucleon. Final states with J_f < |M_f| are not in ``high`` (nor
+    initial ones with J_i < |M_i| in ``low``), so sum rules over f are complete only at the
+    smallest M.
     """
     j2 = space.orbits[orbit].j2
     m2 = high.basis.m2 - low.basis.m2
@@ -202,7 +207,7 @@ def addition_amplitudes(
     if high.basis.parity != low.basis.parity * space.orbits[orbit].parity:
         return np.zeros((len(high.energies), len(low.energies)))
     a = creation_matrix(space, orbit, m2, proton, high.basis, low.basis)
-    out: NDArray[np.float64] = high.vectors @ (a @ low.vectors.T)  # <f M_f| a+_(j,m) |i M_i>
+    out: NDArray[np.float64] = high.vectors @ a.matvec(low.vectors).T  # <f M_f|a+_(j,m)|i M_i>
     jf2 = np.rint(2 * high.spins).astype(int)
     ji2 = np.rint(2 * low.spins).astype(int)
     for spec, j2s in ((high, jf2), (low, ji2)):
@@ -216,20 +221,19 @@ def addition_amplitudes(
     cols = [np.flatnonzero(ki == y) for y in range(len(ui))]
     ladder: list[tuple[int, int]] = []
     for x, jf in enumerate(uf):  # turn each (J_f, J_i) block into reduced amplitudes in place
-        phase = -1.0 if ((int(jf) - mf2) // 2) % 2 else 1.0
         for y, ji in enumerate(ui):
             block = np.ix_(rows[x], cols[y])
-            w = threej(int(jf), j2, int(ji), -mf2, m2, mi2)
+            w = wigner_eckart(int(jf), j2, int(ji), mf2, m2, mi2)
             if not abs(int(jf) - int(ji)) <= j2 <= int(jf) + int(ji):
                 out[block] = 0.0
             elif abs(w) > THREEJ_SAFE:
-                out[block] /= phase * w
+                out[block] /= w
             else:  # allowed, but the 3j (nearly) vanishes at these M: ladders, pair by pair
                 out[block] = 0.0
                 ladder += [(int(f), int(i)) for f in rows[x] for i in cols[y]]
     cache = MatrixCache()
 
-    def comp(q2: int, dst: MBasis, src: MBasis) -> sp.csr_matrix:
+    def comp(q2: int, dst: MBasis, src: MBasis) -> OnTheFlyOperator:
         return creation_matrix(space, orbit, q2, proton, dst, src)
 
     for f, i in ladder:

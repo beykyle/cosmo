@@ -1,10 +1,12 @@
+from dataclasses import replace
+
 import numpy as np
 import pytest
 import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 
 from cosmo_gpu.backend import NumpyBackend
-from cosmo_gpu.lanczos import block_lanczos
+from cosmo_gpu.lanczos import SolverOptions, block_lanczos
 
 
 def _random_symmetric(n, density, seed):
@@ -16,7 +18,11 @@ def _random_symmetric(n, density, seed):
 def test_matches_eigsh(block, nev):
     H = _random_symmetric(2000, 0.002, 7)
     res = block_lanczos(
-        lambda X: (H @ X.T).T, H.shape[0], nev, NumpyBackend(), block=block, tol=1e-11
+        lambda X: (H @ X.T).T,
+        H.shape[0],
+        nev,
+        NumpyBackend(),
+        SolverOptions(block=block, tol=1e-11),
     )
     assert res.converged
     ref = np.sort(spla.eigsh(H, k=nev, which="SA", tol=1e-13)[0])
@@ -33,7 +39,9 @@ def test_degenerate_spectrum():
     rng = np.random.default_rng(3)
     Q, _ = np.linalg.qr(rng.standard_normal((900, 900)))
     Hd = Q @ H.toarray() @ Q.T
-    res = block_lanczos(lambda X: (Hd @ X.T).T, 900, 6, NumpyBackend(), block=4, tol=1e-10)
+    res = block_lanczos(
+        lambda X: (Hd @ X.T).T, 900, 6, NumpyBackend(), SolverOptions(block=4, tol=1e-10)
+    )
     assert res.converged
     np.testing.assert_allclose(res.eigenvalues, [0, 0, 0, 1, 1, 1], atol=1e-9)
 
@@ -60,14 +68,14 @@ def test_eigenvalue_change_criterion(block):
     def mv(X):
         return np.ascontiguousarray((H @ X.T).T)
 
-    kw = {"block": block, "ncv": 40, "n_keep": 12}
-    by_res = block_lanczos(mv, 3000, 6, NumpyBackend(), tol=1e-10, **kw)
-    by_eig = block_lanczos(mv, 3000, 6, NumpyBackend(), tol=1e-10, criterion="eigenvalue", **kw)
+    opts = SolverOptions(block=block, ncv=40, n_keep=12, tol=1e-10)
+    by_res = block_lanczos(mv, 3000, 6, NumpyBackend(), opts)
+    by_eig = block_lanczos(mv, 3000, 6, NumpyBackend(), replace(opts, criterion="eigenvalue"))
     assert by_eig.converged
     np.testing.assert_allclose(by_eig.eigenvalues, by_res.eigenvalues, atol=1e-8)
     assert by_eig.n_matvec <= by_res.n_matvec
     with pytest.raises(ValueError, match="criterion"):
-        block_lanczos(mv, 3000, 6, NumpyBackend(), criterion="other")
+        block_lanczos(mv, 3000, 6, NumpyBackend(), SolverOptions(criterion="other"))
 
 
 def _rand_sym(n, seed):
@@ -95,7 +103,7 @@ def test_near_eigenvector_start_reports_honest_residuals(eps):
     def mv(X):
         return np.ascontiguousarray((H @ X.T).T)
 
-    res = block_lanczos(mv, 1500, 4, NumpyBackend(), ncv=24, tol=1e-10, start=start)
+    res = block_lanczos(mv, 1500, 4, NumpyBackend(), SolverOptions(tol=1e-10, ncv=24), start=start)
     assert res.converged
     tol = 1e-10 * np.maximum(1.0, np.abs(res.eigenvalues))
     assert np.all(_true_residuals(H, res) <= 10 * tol)
@@ -110,7 +118,7 @@ def test_repeated_start_vectors_still_converge():
     def mv(X):
         return np.ascontiguousarray((H @ X.T).T)
 
-    res = block_lanczos(mv, 800, 4, NumpyBackend(), ncv=24, tol=1e-10, start=start)
+    res = block_lanczos(mv, 800, 4, NumpyBackend(), SolverOptions(tol=1e-10, ncv=24), start=start)
     assert res.converged
     np.testing.assert_allclose(res.eigenvalues, np.linalg.eigvalsh(H)[:4], atol=1e-8)
     assert np.all(_true_residuals(H, res) <= 1e-8)
@@ -131,8 +139,13 @@ def test_resume_past_max_restarts_raises():
                 LanczosState(st.basis.copy(), st.T.copy(), st.k, st.cur, st.n_matvec, st.restart)
             )
 
-    block_lanczos(mv, 300, 4, NumpyBackend(), ncv=16, tol=1e-12, checkpoint=keep)
+    block_lanczos(mv, 300, 4, NumpyBackend(), SolverOptions(tol=1e-12, ncv=16), checkpoint=keep)
     with pytest.raises(ValueError, match="max_restarts"):
         block_lanczos(
-            mv, 300, 4, NumpyBackend(), ncv=16, max_restarts=saved[0].restart, resume=saved[0]
+            mv,
+            300,
+            4,
+            NumpyBackend(),
+            SolverOptions(ncv=16, max_restarts=saved[0].restart),
+            resume=saved[0],
         )

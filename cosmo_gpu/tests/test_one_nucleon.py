@@ -1,0 +1,135 @@
+"""Stage 6b: one-nucleon strength from pivots, against the dense all-states results (5b)."""
+
+from __future__ import annotations
+
+from functools import cache
+
+import numpy as np
+import pytest
+
+from cosmo_gpu.backend import NumpyBackend
+from cosmo_gpu.one_nucleon import Channel, one_nucleon_strength
+from cosmo_gpu.onthefly import OnTheFlyOperator, hamiltonian_operator
+from cosmo_gpu.operators import State, expectation, number
+from cosmo_gpu.spectroscopy import Spectrum, addition_amplitudes, all_states, j2_interaction
+
+from .systems import build_system
+
+N_INITIAL = 3
+
+
+@cache
+def _spectrum(nucleus: str) -> Spectrum:
+    s = build_system(nucleus, "sd", "usdb")
+    return all_states(s.basis, s.inter)
+
+
+def _run(lo: str, hi: str, proton: bool, add: bool, n_steps: int = 0) -> list[Channel]:
+    a, b = (_spectrum(lo), _spectrum(hi)) if add else (_spectrum(hi), _spectrum(lo))
+    s_dst = build_system(hi if add else lo, "sd", "usdb")
+    dst = b.basis
+    return one_nucleon_strength(
+        a.basis,
+        dst,
+        proton,
+        a.vectors[:N_INITIAL],
+        np.rint(2 * a.spins[:N_INITIAL]).astype(np.int64),
+        lambda t: OnTheFlyOperator(t).matvec,
+        hamiltonian_operator(dst, s_dst.inter).matvec,
+        hamiltonian_operator(dst, j2_interaction(dst.space)).matvec,
+        NumpyBackend(),
+        n_steps=n_steps,
+        final=b.vectors,
+        final_j2=np.rint(2 * b.spins).astype(np.int64),
+    )
+
+
+CASES = [("20Ne", "21Ne", False), ("20Ne", "21Na", True), ("21Ne", "22Ne", False)]
+
+
+@pytest.mark.parametrize(("lo", "hi", "proton"), CASES)
+def test_addition_matches_dense_amplitudes_and_sum_rule(lo, hi, proton):
+    chans = _run(lo, hi, proton, add=True)
+    low, high = _spectrum(lo), _spectrum(hi)
+    space = low.basis.space
+    for orb in range(space.n_orbits):
+        ref = addition_amplitudes(space, orb, proton, low, high)  # (D_f, D_i)
+        mine = [c for c in chans if c.orbit == orb]
+        for i in range(N_INITIAL):
+            got = np.zeros(len(high.energies))
+            total = 0.0
+            for c in (c for c in mine if c.initial == i):
+                assert np.isfinite(c.scale)
+                got += c.resolved
+                total += c.total
+                assert abs(c.remainder) < 1e-10 * max(1.0, c.total)  # every final state given
+            np.testing.assert_allclose(got, ref[:, i], rtol=0, atol=1e-10)
+            st = State(low.vectors[i], low.basis, round(2 * low.spins[i]))
+            n_j = expectation(number(space, orb, proton), st)
+            j2 = space.orbits[orb].j2
+            assert total / (st.j2 + 1) == pytest.approx(j2 + 1 - n_j, abs=1e-10)
+
+
+@pytest.mark.parametrize(("lo", "hi", "proton"), CASES[:2])
+def test_removal_is_addition_reversed_and_closes_the_sum_rule(lo, hi, proton):
+    """|<f||a~_j||i>|^2 = |<i||a+_j||f>|^2, and sum_f |<f||a~||i>|^2 / (2J_i + 1) = n_j."""
+    chans = _run(lo, hi, proton, add=False)  # from the heavier nucleus down
+    low, high = _spectrum(lo), _spectrum(hi)
+    space = low.basis.space
+    for orb in range(space.n_orbits):
+        ref = addition_amplitudes(space, orb, proton, low, high)  # <i_high||a+||f_low>
+        for i in range(N_INITIAL):
+            got = np.zeros(len(low.energies))
+            total = 0.0
+            for c in (c for c in chans if c.orbit == orb and c.initial == i):
+                got += c.resolved**2
+                total += c.total
+            np.testing.assert_allclose(got, ref[i, :] ** 2, rtol=0, atol=1e-10)
+            st = State(high.vectors[i], high.basis, round(2 * high.spins[i]))
+            n_j = expectation(number(space, orb, proton), st)
+            assert total / (st.j2 + 1) == pytest.approx(n_j, abs=1e-10)
+
+
+def test_strength_function_moments_match_the_dense_distribution():
+    """Each J_f part's Lanczos weights reproduce the exact moments 0 .. 2N - 1."""
+    n = 8
+    chans = _run("20Ne", "21Ne", False, add=True, n_steps=n)
+    high = _spectrum("21Ne")
+    e = high.energies
+    for c in chans:
+        assert c.strength is not None
+        exact = c.resolved**2  # reduced strength of every final state
+        e0 = float(exact @ e / exact.sum())
+        red = c.strength.weights * c.scale
+        for k in range(2 * c.strength.n_steps):
+            want = float(exact @ (e - e0) ** k)
+            got = float(red @ (c.strength.energies - e0) ** k)
+            assert got == pytest.approx(want, rel=1e-9, abs=1e-10 * exact.sum() * 10.0**k), k
+
+
+def test_j_parts_sum_to_the_pivot_and_are_j_pure():
+    from cosmo_gpu.operator_tables import CREATE_N, transfer_tables
+    from cosmo_gpu.strength import split_by_j
+
+    low, high = _spectrum("21Ne"), _spectrum("22Ne")
+    space = low.basis.space
+    k = int(np.flatnonzero((space.morb_orbit == 1) & (space.morb_m2 == -1))[0])  # d5/2, m = -1/2
+    t = transfer_tables(high.basis, low.basis, CREATE_N, [k], [0], [1.0])
+    p = OnTheFlyOperator(t).matvec(low.vectors[:4])
+    j2op = hamiltonian_operator(high.basis, j2_interaction(space))
+    ji2 = np.rint(2 * low.spins[:4]).astype(np.int64)
+    n_values = np.array([len(range(abs(x - 5), x + 6, 2)) for x in ji2])
+    hb = high.basis
+    jmax = int(hb.protons.sub_m2.max() + hb.neutrons.sub_m2.max())
+    split = split_by_j(p, j2op.matvec, NumpyBackend(), n_values, (abs(hb.m2), jmax))
+    for r in range(4):
+        parts = split.vectors[split.owner == r]
+        np.testing.assert_allclose(parts.sum(axis=0), p[r], rtol=0, atol=1e-12)
+    jf = np.rint(2 * high.spins) / 2  # each part against the exact one from the dense solve
+    for r in range(4):
+        c = high.vectors @ p[r]
+        for v, j in zip(
+            split.vectors[split.owner == r], split.spins[split.owner == r], strict=True
+        ):
+            exact = (c * (jf == j)) @ high.vectors
+            assert np.linalg.norm(v - exact) < 1e-12 * max(1.0, np.linalg.norm(exact))

@@ -20,7 +20,7 @@ import pytest
 import scipy.linalg as sla
 
 from cosmo_gpu.backend import NumpyBackend
-from cosmo_gpu.lanczos import block_lanczos
+from cosmo_gpu.lanczos import SolverOptions, block_lanczos
 from cosmo_gpu.operators import (
     MatrixCache,
     State,
@@ -63,7 +63,7 @@ def _states(nucleus: str) -> dict[str, State]:
             s.basis.dim,
             nev,
             NumpyBackend(),
-            tol=1e-11,
+            SolverOptions(tol=1e-11),
         )
         vecs = res.eigenvectors
     jp, _ = jplus_csr(s.basis)

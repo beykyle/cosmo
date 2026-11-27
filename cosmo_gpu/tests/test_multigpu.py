@@ -105,17 +105,20 @@ def test_distributed_matches_single_gpu(comm, spec, nvec: int):
 
 
 def test_distributed_solve_matches_single_gpu_and_is_deterministic(comm):
-    from cosmo_gpu.cli import _levels_gpu
+    from cosmo_gpu.backend_cupy import CupyBackend
     from cosmo_gpu.distributed_cuda import solve_distributed
-    from cosmo_gpu.lanczos import SolverOptions
+    from cosmo_gpu.lanczos import block_lanczos
+    from cosmo_gpu.onthefly import j_expectation
+    from cosmo_gpu.onthefly_cuda import hamiltonian_cuda, jplus_cuda
 
     basis, inter = _system(MG24)
-    single = _levels_gpu(basis, inter, 10, SolverOptions(), {})
+    res = block_lanczos(hamiltonian_cuda(basis, inter).matvec, basis.dim, 10, CupyBackend())
+    single_spins = j_expectation(res.eigenvectors, jplus_cuda(basis), basis.m2)
     a = solve_distributed(basis, inter, 10, comm=comm)
     b = solve_distributed(basis, inter, 10, comm=comm)
     assert a.converged
-    np.testing.assert_allclose(a.energies, single.energies, atol=1e-9)
-    np.testing.assert_allclose(a.spins, single.spins, atol=1e-6)
+    np.testing.assert_allclose(a.energies, res.eigenvalues, atol=1e-9)
+    np.testing.assert_allclose(a.spins, single_spins, atol=1e-6)
     np.testing.assert_array_equal(a.energies, b.energies)
     # identical on every rank: gather each rank's row (exact, one nonzero term per entry)
     rows = np.zeros((comm.size, len(a.energies)))
@@ -224,3 +227,33 @@ def test_basis_that_does_not_fit_fails_early_on_every_rank(comm):
         pytest.skip("the case is too small to overfill a GPU")
     with pytest.raises(RuntimeError, match="use at least"):
         solve_distributed(basis, inter, 10, SolverOptions(ncv=ncv), RunOptions(), comm)
+
+
+def test_distributed_transfer_matches_single_gpu(comm):
+    """a+_n from 24Mg 0hw+ to 25Mg 1hw- (spsdpf) with both bases dealt by cost, as a pivot."""
+    from cosmo_gpu.basis import build_basis
+    from cosmo_gpu.distributed import Layout, dealt_order
+    from cosmo_gpu.distributed_cuda import distributed_cuda_operator
+    from cosmo_gpu.modelspace import load_model_space
+    from cosmo_gpu.onthefly_cuda import CudaOperator
+    from cosmo_gpu.operator_tables import CREATE_N, hamiltonian_tables, transfer_tables
+    from cosmo_gpu.truncation import make_truncation
+
+    space = load_model_space("spsdpf")
+    lo = build_basis(space, 12, 12, 0, 1, make_truncation(space, 12, 12, (0, 0)))
+    hi = build_basis(space, 12, 13, 1, -1, make_truncation(space, 12, 13, (1, 1)))
+    _, inter = _system(MG24)  # any interaction gives the costs used to deal the blocks
+    o_lo, b_lo = dealt_order(hamiltonian_tables(lo, inter), comm.size)
+    o_hi, b_hi = dealt_order(hamiltonian_tables(hi, inter), comm.size)
+    src, dst = lo.permuted(o_lo), hi.permuted(o_hi)
+    nm = space.n_morbits
+    c = np.arange(nm, dtype=np.int32)
+    t = transfer_tables(dst, src, CREATE_N, c, np.zeros(nm, np.int32), np.linspace(-1, 1, nm))
+    X = np.random.default_rng(13).standard_normal((4, src.dim))
+    want = cp.asnumpy(CudaOperator(t).matvec(cp.asarray(X)))
+    s_lay, d_lay = Layout(b_lo, src.block_offset), Layout(b_hi, dst.block_offset)
+    op, _ = distributed_cuda_operator(t, comm, s_lay, d_lay)
+    a, w = s_lay.start(comm.rank), s_lay.width(comm.rank)
+    y = op.matvec(cp.ascontiguousarray(cp.asarray(X[:, a : a + w])))
+    got = _gather(comm, d_lay, y)
+    assert float(np.max(np.abs(got - want)) / np.max(np.abs(want))) < 1e-13

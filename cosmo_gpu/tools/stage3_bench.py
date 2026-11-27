@@ -26,7 +26,7 @@ import numpy as np
 from cosmo_gpu.backend import NumpyBackend
 from cosmo_gpu.basis import build_basis
 from cosmo_gpu.cli import load_interaction
-from cosmo_gpu.lanczos import block_lanczos
+from cosmo_gpu.lanczos import SolverOptions, block_lanczos
 from cosmo_gpu.onthefly import hamiltonian_operator
 from cosmo_gpu.truncation import make_truncation
 
@@ -114,10 +114,7 @@ def ours(b: Bench) -> dict[str, object]:
             basis.dim,
             NEV,
             NumpyBackend(),
-            block=BLOCK,
-            ncv=NCV,
-            n_keep=KEEP,
-            tol=TOL,
+            SolverOptions(block=BLOCK, tol=TOL, ncv=NCV, n_keep=KEEP),
             history=lambda n, th, r: history.append([n, th.tolist(), r.tolist()]),
         )
         rec |= {

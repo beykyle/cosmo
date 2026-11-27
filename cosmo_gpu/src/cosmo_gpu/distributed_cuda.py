@@ -18,7 +18,7 @@ import hashlib
 import os
 import signal
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import cupy as cp
@@ -47,7 +47,7 @@ from cosmo_gpu.lanczos import (
     cliff_warning,
     planned_basis,
 )
-from cosmo_gpu.onthefly import j_from_jsq
+from cosmo_gpu.onthefly import j_from_squares
 from cosmo_gpu.onthefly_cuda import CudaOperator
 from cosmo_gpu.operator_tables import OperatorTables, hamiltonian_tables, jplus_tables
 from cosmo_gpu.progress import ProgressLog
@@ -201,8 +201,7 @@ def _spins(
         sq[0, a : a + block] = cp.asnumpy(cp.einsum("ij,ij->i", jp, jp))
         sq[1, a : a + block] = cp.asnumpy(cp.einsum("ij,ij->i", v, v))
     sums = comm.allreduce(sq)
-    M = basis.m2 / 2.0
-    return j_from_jsq(sums[0] / sums[1] + M * (M + 1)), jop.device_bytes
+    return j_from_squares(sums[0], sums[1], basis.m2), jop.device_bytes
 
 
 RING_BUFFERS = 3  # a rank can run one ring step ahead of a slower neighbour (~7% on 4 H200)
@@ -396,12 +395,7 @@ def solve_distributed(
         basis.dim,
         nev,
         backend,
-        block=opts.block,
-        ncv=ncv,
-        tol=opts.tol,
-        max_restarts=opts.max_restarts,
-        n_keep=opts.n_keep,
-        criterion=opts.criterion,
+        replace(opts, ncv=ncv),
         checkpoint=saver,
         resume=state,
         history=ProgressLog(opts.tol, comm.rank == 0),

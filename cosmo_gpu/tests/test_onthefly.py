@@ -4,7 +4,8 @@ import numpy as np
 import pytest
 
 from cosmo_gpu.lanczos import SolverOptions
-from cosmo_gpu.onthefly import hamiltonian_operator, j_expectation_otf, jplus_operator
+from cosmo_gpu.onthefly import hamiltonian_operator, jplus_operator
+from cosmo_gpu.onthefly import j_expectation as j_expectation_otf
 
 from .reference import j_expectation, jplus_csr
 from .systems import system
@@ -71,7 +72,11 @@ def test_compute_levels_otf_equals_stored(nucleus, space, ham, parity, hw):
     assert "build_tables" in b.timings
     H = hamiltonian_csr(b.basis, load_interaction(nucleus, space, ham, None, False)[3])
     a = block_lanczos(
-        lambda X: np.ascontiguousarray((H @ X.T).T), b.basis.dim, 6, NumpyBackend(), tol=1e-10
+        lambda X: np.ascontiguousarray((H @ X.T).T),
+        b.basis.dim,
+        6,
+        NumpyBackend(),
+        SolverOptions(tol=1e-10),
     )
     np.testing.assert_allclose(b.energies, a.eigenvalues, atol=1e-10)
     from .reference import j_expectation, jplus_csr
@@ -95,10 +100,7 @@ def test_lanczos_keep_and_history():
         s.basis.dim,
         5,
         NumpyBackend(),
-        block=4,
-        ncv=40,
-        n_keep=15,
-        tol=1e-10,
+        SolverOptions(block=4, tol=1e-10, ncv=40, n_keep=15),
         history=lambda n, th, r: calls.append((n, th, r)),
     )
     assert res.converged

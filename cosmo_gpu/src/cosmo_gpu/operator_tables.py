@@ -29,12 +29,16 @@ from math import sqrt
 
 import numpy as np
 import scipy.sparse as sp
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 from cosmo_gpu.basis import MBasis, SpeciesBasis, build_mbasis
 from cosmo_gpu.interaction import MSchemeInteraction
 from cosmo_gpu.modelspace import ModelSpace
 from cosmo_gpu.operator_tables_kernels import (
+    MODE_ANNIHILATE,
+    MODE_CREATE,
+    MODE_IDENTITY,
+    MODE_PAIR,
     build_tasks,
     expand_tasks,
     jump_entries,
@@ -95,11 +99,18 @@ class MoveSet:
         return int(np.count_nonzero(self.cls == k))
 
 
+NONE = -1  # no m-orbit: (c, NONE) is a+_c, (NONE, a) is a_a and (NONE, NONE) the identity
+
+
 def make_moves(space: ModelSpace, pairs: NDArray[np.int32]) -> MoveSet:
-    """Group distinct moves ``(c, a)`` into classes; labels follow sorted ``(c, a)`` order."""
+    """Group distinct moves ``(c, a)`` into classes; labels follow sorted ``(c, a)`` order.
+
+    Either side may be ``NONE`` (creation, annihilation or identity moves), but all moves of
+    one set must be of the same kind (``jump_tables``).
+    """
     pairs = np.unique(np.asarray(pairs, dtype=np.int32).reshape(-1, 2), axis=0)
-    m2 = space.morb_m2
-    par = space.orbit_parity[space.morb_orbit]
+    m2 = np.append(space.morb_m2, 0)  # index NONE = -1 picks the appended neutral entry
+    par = np.append(space.orbit_parity[space.morb_orbit], 1)
     d2m = m2[pairs[:, 0]] - m2[pairs[:, 1]]
     dpar = par[pairs[:, 0]] * par[pairs[:, 1]]
     keys = sorted({(int(x), int(y)) for x, y in zip(d2m, dpar, strict=True)})
@@ -191,15 +202,31 @@ def _group_by_pair(
 def jump_tables(
     dst: SpeciesBasis, src: SpeciesBasis, space: ModelSpace, moves: MoveSet
 ) -> JumpTables:
-    """All single-move connections from ``src`` to ``dst`` determinants of one species."""
+    """All single-move connections from ``src`` to ``dst`` determinants of one species.
+
+    The moves are all pair moves ``a+_c a_a``, all ``a_a``, all ``a+_c`` or the identity; the
+    last three connect species bases of different particle number or truncation.
+    """
     nm = space.n_morbits
+    no_c, no_a = moves.c == NONE, moves.a == NONE
+    kinds = {
+        MODE_PAIR: ~no_c & ~no_a,
+        MODE_ANNIHILATE: no_c & ~no_a,
+        MODE_CREATE: ~no_c & no_a,
+        MODE_IDENTITY: no_c & no_a,
+    }
+    modes = [m for m, sel in kinds.items() if sel.any()]
+    if len(modes) != 1:
+        msg = "a move set must hold moves of one kind (pair, a, a+ or identity)"
+        raise ValueError(msg)
     order_a = np.argsort(moves.a, kind="stable")
     move_ptr = np.zeros(nm + 1, dtype=np.int64)
-    np.add.at(move_ptr, moves.a.astype(np.int64) + 1, 1)
+    np.add.at(move_ptr, np.maximum(moves.a, 0).astype(np.int64) + 1, 1)
     move_ptr = np.cumsum(move_ptr)
     e_src, e_dsub, e_dloc, e_cls, e_lab, e_sgn = jump_entries(
         src.dets,
         nm,
+        modes[0],
         move_ptr,
         moves.c[order_a],
         moves.cls[order_a],
@@ -522,6 +549,84 @@ def jplus_tables(basis: MBasis) -> tuple[OperatorTables, MBasis]:
             j2, m2 = int(space.morb_j2[k]), int(space.morb_m2[k])
             terms.append((k + 1, k, sqrt((j2 * (j2 + 2) - m2 * (m2 + 2)) / 4.0)))
     return one_body_tables(up, basis, terms, terms), up
+
+
+#: Kinds of particle-number-changing operator (``transfer_tables``).
+CREATE_P, ANNIHILATE_P, CREATE_N, ANNIHILATE_N, CX_PN, CX_NP = range(6)
+#: Change of (Z, N) of each kind.
+TRANSFER_DELTA = {
+    CREATE_P: (1, 0),
+    ANNIHILATE_P: (-1, 0),
+    CREATE_N: (0, 1),
+    ANNIHILATE_N: (0, -1),
+    CX_PN: (1, -1),
+    CX_NP: (-1, 1),
+}
+
+
+def transfer_tables(
+    dst: MBasis,
+    src: MBasis,
+    kind: int,
+    c: ArrayLike,
+    a: ArrayLike,
+    v: ArrayLike,
+) -> OperatorTables:
+    """Tables of ``sum_t v_t O_t`` for operators that change particle numbers.
+
+    * ``CREATE_P`` / ``CREATE_N``: ``O = a+_c`` (``a`` unused); ``ANNIHILATE_*``: ``O = a_a``.
+    * ``CX_PN``: ``O = a+_(p,c) a_(n,a)``; ``CX_NP``: ``O = a+_(n,c) a_(p,a)``.
+
+    States are ``a+_(protons) a+_(neutrons) |0>``, so a neutron operator passes the proton
+    string: ``(-1)^Z`` with Z the proton number it meets. The species an operator does not
+    touch gets an identity table, since A and A +- 1 bases with truncations prune their
+    species bases differently. Every task couples a proton and a neutron jump table.
+    """
+    dz, dn = TRANSFER_DELTA[kind]
+    got = (
+        dst.protons.n_particles - src.protons.n_particles,
+        dst.neutrons.n_particles - src.neutrons.n_particles,
+    )
+    if got != (dz, dn):
+        msg = f"operator kind {kind} changes (Z, N) by {(dz, dn)}; the bases differ by {got}"
+        raise ValueError(msg)
+    c_ = np.asarray(c, dtype=np.int32).ravel()
+    a_ = np.asarray(a, dtype=np.int32).ravel()
+    v_ = np.asarray(v, dtype=np.float64).ravel()
+    none = np.full(len(v_), NONE, dtype=np.int32)
+    z = src.protons.n_particles
+    # per term: (proton move, neutron move) and the sign from passing the proton string
+    p_moves, n_moves, sign = {
+        CREATE_P: ((c_, none), (none, none), 1),
+        ANNIHILATE_P: ((none, a_), (none, none), 1),
+        CREATE_N: ((none, none), (c_, none), (-1) ** z),
+        ANNIHILATE_N: ((none, none), (none, a_), (-1) ** z),
+        CX_PN: ((c_, none), (none, a_), (-1) ** z),  # a_n passes Z protons, then a+_p
+        CX_NP: ((none, a_), (c_, none), (-1) ** (z - 1)),  # a_p first, then a+_n passes Z - 1
+    }[kind]
+    space = src.space
+    p_pairs = np.stack(p_moves, axis=1)
+    n_pairs = np.stack(n_moves, axis=1)
+    mp, mn = make_moves(space, p_pairs), make_moves(space, n_pairs)
+    jp = jump_tables(dst.protons, src.protons, space, mp)
+    jn = jump_tables(dst.neutrons, src.neutrons, space, mn)
+    p_index = {
+        (int(x), int(y)): (int(k), int(q))
+        for x, y, k, q in zip(mp.c, mp.a, mp.cls, mp.label, strict=True)
+    }
+    n_index = {
+        (int(x), int(y)): (int(k), int(q))
+        for x, y, k, q in zip(mn.c, mn.a, mn.cls, mn.label, strict=True)
+    }
+    couplings: dict[tuple[int, int], NDArray[np.float64]] = {}
+    for pm, nm_, val in zip(p_pairs, n_pairs, v_, strict=True):
+        pk, q = p_index[(int(pm[0]), int(pm[1]))]
+        nk, r = n_index[(int(nm_[0]), int(nm_[1]))]
+        V = couplings.get((pk, nk))
+        if V is None:
+            V = couplings[(pk, nk)] = np.zeros((mp.class_size(pk), mn.class_size(nk)))
+        V[q, r] += sign * val
+    return assemble(dst, src, jp, jn, mp.n_class, mn.n_class, couplings)
 
 
 def expand_to_csr(t: OperatorTables) -> sp.csr_matrix:

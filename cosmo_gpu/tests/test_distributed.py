@@ -20,11 +20,11 @@ from cosmo_gpu.distributed import (
     global_random,
     restrict_tables,
 )
-from cosmo_gpu.lanczos import LanczosState, block_lanczos
+from cosmo_gpu.lanczos import LanczosState, SolverOptions, block_lanczos
 from cosmo_gpu.onthefly import OnTheFlyOperator
 from cosmo_gpu.operator_tables import hamiltonian_tables, jplus_tables
 
-from .systems import dist_h, run_ranks
+from .systems import build_system, dist_h, run_ranks
 from .threadcomm import LockedOperator, ThreadComm
 
 
@@ -91,14 +91,14 @@ def test_global_random_slices_agree():
 def _solve(t, comm: ThreadComm, lock: threading.Lock, nev: int = 6, **kw: Any):
     op = dist_h(t, comm, lock)
     backend = DistributedBackend(NumpyBackend(), comm, op.src)
-    kw.setdefault("tol", 1e-9)
-    return block_lanczos(op, t.dst.dim, nev=nev, backend=backend, block=4, **kw)
+    opts = SolverOptions(block=4, tol=kw.pop("tol", 1e-9), ncv=kw.pop("ncv", None))
+    return block_lanczos(op, t.dst.dim, nev, backend, opts, **kw)
 
 
 def test_distributed_lanczos_matches_single_and_is_independent_of_ranks(al33):
     s, t = al33
     single = block_lanczos(
-        OnTheFlyOperator(t).matvec, s.basis.dim, nev=6, backend=NumpyBackend(), tol=1e-9
+        OnTheFlyOperator(t).matvec, s.basis.dim, 6, NumpyBackend(), SolverOptions(tol=1e-9)
     )
     lock = threading.Lock()
     by_n = {n: run_ranks(n, lambda c: _solve(t, c, lock)) for n in (2, 3)}
@@ -222,11 +222,11 @@ def test_dealt_block_order_gives_the_same_operator_and_levels(al33, tmp_path):
     def solve(comm: ThreadComm):
         op = dist_h(tp, comm, lock, layout)
         backend = DistributedBackend(NumpyBackend(), comm, layout)
-        return block_lanczos(op, s.basis.dim, nev=6, backend=backend, block=4, tol=1e-9)
+        return block_lanczos(op, s.basis.dim, 6, backend, SolverOptions(block=4, tol=1e-9))
 
     res = run_ranks(3, solve)
     single = block_lanczos(
-        OnTheFlyOperator(t).matvec, s.basis.dim, nev=6, backend=NumpyBackend(), tol=1e-9
+        OnTheFlyOperator(t).matvec, s.basis.dim, 6, NumpyBackend(), SolverOptions(tol=1e-9)
     )
     np.testing.assert_allclose(res[0].eigenvalues, single.eigenvalues, atol=1e-9)
 
@@ -263,3 +263,57 @@ def test_random_start_is_the_same_vector_for_any_rank_count(al33):
 
         permuted = np.concatenate(run_ranks(n, draw), axis=1)
         np.testing.assert_array_equal(permuted, full[:, idx])
+
+
+@pytest.mark.parametrize("n", [2, 3])
+def test_distributed_transfer_on_dealt_layouts_matches_single(n):
+    """a+_n from 20Ne to 21Ne (sd) on thread ranks, both bases dealt by cost and renumbered,
+    as a strength-function pivot is formed on several GPUs."""
+    from cosmo_gpu.distributed import Layout, dealt_order
+    from cosmo_gpu.operator_tables import CREATE_N, transfer_tables
+
+    lo, hi = build_system("20Ne"), build_system("21Ne")
+    o_lo, b_lo = dealt_order(hamiltonian_tables(lo.basis, lo.inter), n)
+    o_hi, b_hi = dealt_order(hamiltonian_tables(hi.basis, hi.inter), n)
+    src, dst = lo.basis.permuted(o_lo), hi.basis.permuted(o_hi)
+    nm = src.space.n_morbits
+    terms = (np.arange(nm, dtype=np.int32), np.zeros(nm, np.int32), np.linspace(-1, 1, nm))
+    t = transfer_tables(dst, src, CREATE_N, *terms)
+    X = np.random.default_rng(6).standard_normal((3, src.dim))
+    Yref = OnTheFlyOperator(t).matvec(X)
+    s_lay, d_lay = Layout(b_lo, src.block_offset), Layout(b_hi, dst.block_offset)
+    lock = threading.Lock()
+
+    def rank(comm: ThreadComm):
+        d0, d1 = d_lay.blocks(comm.rank)
+        op = LockedOperator(OnTheFlyOperator(restrict_tables(t, d0, d1)), lock)
+        dop = DistributedOperator(op, comm, s_lay, d_lay)
+        a, w = s_lay.start(comm.rank), s_lay.width(comm.rank)
+        return d_lay.start(comm.rank), dop.matvec(np.ascontiguousarray(X[:, a : a + w]))
+
+    Y = np.zeros_like(Yref)
+    for a, y in run_ranks(n, rank):
+        Y[:, a : a + y.shape[1]] = y
+    assert float(np.max(np.abs(Y - Yref)) / np.max(np.abs(Yref))) < 1e-13
+
+
+def test_distributed_block_strength_functions_match_single():
+    """Several pivots as one block of recurrences, on thread ranks."""
+    from cosmo_gpu.strength import lanczos_strengths
+
+    s = build_system("20Ne")
+    t = hamiltonian_tables(s.basis, s.inter)
+    P = np.random.default_rng(7).standard_normal((3, s.basis.dim))
+    single = lanczos_strengths(OnTheFlyOperator(t).matvec, P, 15, NumpyBackend())
+    lock = threading.Lock()
+
+    def rank(comm: ThreadComm):
+        op = dist_h(t, comm, lock)
+        backend = DistributedBackend(NumpyBackend(), comm, op.src)
+        a, w = op.src.start(comm.rank), op.src.width(comm.rank)
+        return lanczos_strengths(op, np.ascontiguousarray(P[:, a : a + w]), 15, backend)
+
+    for res in run_ranks(3, rank):
+        for got, want in zip(res, single, strict=True):
+            np.testing.assert_allclose(got.energies, want.energies, rtol=0, atol=1e-9)
+            np.testing.assert_allclose(got.weights, want.weights, rtol=1e-9, atol=1e-12)

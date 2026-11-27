@@ -21,7 +21,8 @@ from numba import njit, prange
 from numpy.typing import NDArray
 
 from cosmo_gpu.bits_kernels import ONE, annihilate, create
-from cosmo_gpu.transfer_kernels import _emit, _index, _merge, _state
+
+from .reference_transfer_kernels import _emit, _index, _merge, _state
 
 
 @njit(cache=True)

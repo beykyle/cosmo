@@ -98,6 +98,87 @@ def test_cuda_jplus_matches_stored():
     assert float(np.max(np.abs(got - want)) / np.max(np.abs(want))) < 1e-13
 
 
+@pytest.mark.parametrize("kind_name", ["CREATE_N", "ANNIHILATE_P", "CX_PN"])
+def test_cuda_transfer_matches_cpu(kind_name: str):
+    """Rectangular tables (A to A +- 1, parity-changing, truncated) in the CUDA kernel."""
+    from cosmo_gpu import operator_tables as ot
+    from cosmo_gpu.basis import build_basis
+    from cosmo_gpu.modelspace import load_model_space
+    from cosmo_gpu.onthefly import OnTheFlyOperator
+    from cosmo_gpu.onthefly_cuda import CudaOperator
+    from cosmo_gpu.truncation import make_truncation
+
+    kind = getattr(ot, kind_name)
+    space = load_model_space("spsdpf")
+    z, n = 10, 10  # 20Ne in a coreless space, 0hw+ to 1hw-: the terms must change parity
+    src = build_basis(space, z, n, 0, 1, make_truncation(space, z, n, (0, 0)))
+    dz, dn = ot.TRANSFER_DELTA[kind]
+    z2, n2 = z + dz, n + dn
+    trunc = make_truncation(space, z2, n2, (1, 1))
+    dst = build_basis(space, z2, n2, 1 if dz + dn else 0, -1, trunc)
+    rng = np.random.default_rng(3)
+    par = space.orbit_parity[space.morb_orbit]
+    odd, even = np.flatnonzero(par < 0), np.flatnonzero(par > 0)
+    c, a = rng.choice(odd, 40), rng.choice(even if kind == ot.CX_PN else odd, 40)
+    t = ot.transfer_tables(dst, src, kind, c, a, rng.standard_normal(40))
+    X = rng.standard_normal((4, src.dim))
+    want = OnTheFlyOperator(t).matvec(X)
+    assert float(np.abs(want).max()) > 0.1  # a nonzero operator
+    got = cp.asnumpy(CudaOperator(t).matvec(cp.asarray(X)))
+    assert float(np.max(np.abs(got - want)) / np.max(np.abs(want))) < 1e-13
+
+
+def test_one_nucleon_on_the_gpu_equals_cpu():
+    """Pivots, J split, strength functions and resolved amplitudes on the device."""
+    from cosmo_gpu.backend import NumpyBackend
+    from cosmo_gpu.backend_cupy import CupyBackend
+    from cosmo_gpu.one_nucleon import one_nucleon_strength
+    from cosmo_gpu.onthefly import OnTheFlyOperator, hamiltonian_operator
+    from cosmo_gpu.onthefly_cuda import CudaOperator, hamiltonian_cuda
+    from cosmo_gpu.spectroscopy import all_states, j2_interaction
+
+    lo, hi = build_system("20Ne"), build_system("21Ne")
+    a, b = all_states(lo.basis, lo.inter), all_states(hi.basis, hi.inter)
+    ji2, jf2 = np.rint(2 * a.spins[:2]).astype(np.int64), np.rint(2 * b.spins[:6]).astype(np.int64)
+    j2i = j2_interaction(hi.basis.space)
+    cpu = one_nucleon_strength(
+        lo.basis,
+        hi.basis,
+        False,
+        a.vectors[:2],
+        ji2,
+        lambda t: OnTheFlyOperator(t).matvec,
+        hamiltonian_operator(hi.basis, hi.inter).matvec,
+        hamiltonian_operator(hi.basis, j2i).matvec,
+        NumpyBackend(),
+        n_steps=10,
+        final=b.vectors[:6],
+        final_j2=jf2,
+    )
+    gpu = one_nucleon_strength(
+        lo.basis,
+        hi.basis,
+        False,
+        cp.asarray(a.vectors[:2]),
+        ji2,
+        lambda t: CudaOperator(t).matvec,
+        hamiltonian_cuda(hi.basis, hi.inter).matvec,
+        hamiltonian_cuda(hi.basis, j2i).matvec,
+        CupyBackend(),
+        n_steps=10,
+        final=cp.asarray(b.vectors[:6]),
+        final_j2=jf2,
+    )
+    assert len(cpu) == len(gpu)
+    for c, g in zip(cpu, gpu, strict=True):
+        assert (c.orbit, c.initial, c.jf2) == (g.orbit, g.initial, g.jf2)
+        assert g.total == pytest.approx(c.total, rel=1e-12)
+        np.testing.assert_allclose(g.resolved, c.resolved, rtol=0, atol=1e-11)
+        assert g.strength is not None
+        assert c.strength is not None
+        np.testing.assert_allclose(g.strength.energies, c.strength.energies, rtol=0, atol=1e-9)
+
+
 @pytest.mark.parametrize(
     ("nucleus", "space", "ham", "parity", "hw"),
     [("24Mg", "sd", "usdb", 1, None), ("20Ne", "spsdpf", "fsu9", -1, (1, 1))],

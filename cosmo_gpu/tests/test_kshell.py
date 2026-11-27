@@ -163,7 +163,11 @@ def _kshell_states(name: str) -> tuple[Any, tuple[State, ...]]:
         vecs = np.ascontiguousarray(V[:, :nev].T)
     else:
         res = block_lanczos(
-            lambda X: np.ascontiguousarray((H @ X.T).T), basis.dim, nev, NumpyBackend(), tol=1e-11
+            lambda X: np.ascontiguousarray((H @ X.T).T),
+            basis.dim,
+            nev,
+            NumpyBackend(),
+            SolverOptions(tol=1e-11),
         )
         vecs = res.eigenvectors
     jp, _ = jplus_csr(basis)

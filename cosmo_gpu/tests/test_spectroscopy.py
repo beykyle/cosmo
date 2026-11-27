@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from cosmo_gpu.backend import NumpyBackend
-from cosmo_gpu.lanczos import block_lanczos
+from cosmo_gpu.lanczos import SolverOptions, block_lanczos
 from cosmo_gpu.onthefly import hamiltonian_operator
 from cosmo_gpu.operator_tables import expand_to_csr, hamiltonian_tables
 from cosmo_gpu.spectroscopy import all_states
@@ -26,7 +26,7 @@ def test_all_states_have_good_j_and_match_lanczos(nucleus: str):
     assert float(np.abs(resid).max()) < 1e-9 * float(np.abs(H).max()) * s.basis.dim**0.5
     if s.basis.dim > 60:  # Lanczos for the lowest 10
         op = hamiltonian_operator(s.basis, s.inter)
-        low = block_lanczos(op.matvec, s.basis.dim, 10, NumpyBackend(), tol=1e-11)
+        low = block_lanczos(op.matvec, s.basis.dim, 10, NumpyBackend(), SolverOptions(tol=1e-11))
         np.testing.assert_allclose(sp.energies[:10], low.eigenvalues, atol=1e-10)
 
 

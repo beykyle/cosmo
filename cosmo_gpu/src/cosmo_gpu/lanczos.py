@@ -46,17 +46,6 @@ class SolverOptions:
         """Whether the start block comes from a smaller truncation."""
         return self.start_hw is not None or bool(self.start_rejections)
 
-    def kwargs(self) -> dict[str, object]:
-        """Keyword arguments for ``block_lanczos`` (``start_hw`` is handled by the caller)."""
-        return {
-            "block": self.block,
-            "tol": self.tol,
-            "ncv": self.ncv,
-            "n_keep": self.n_keep,
-            "criterion": self.criterion,
-            "max_restarts": self.max_restarts,
-        }
-
 
 @dataclass
 class LanczosState:
@@ -387,17 +376,13 @@ def block_lanczos(
     dim: int,
     nev: int,
     backend: VectorBackend,
-    block: int = 4,
-    ncv: int | None = None,
-    tol: float = 1e-8,
-    max_restarts: int = 1000,
+    opts: SolverOptions | None = None,
+    *,
     seed: int = 12345,
     start: Array | None = None,
-    n_keep: int | None = None,
     history: Callable[[int, NDArray[np.float64], NDArray[np.float64]], None] | None = None,
     checkpoint: Callable[[LanczosState], None] | None = None,
     resume: LanczosState | None = None,
-    criterion: str = "residual",
 ) -> LanczosResult:
     """Lowest ``nev`` eigenpairs of ``matvec`` by block thick-restart Lanczos.
 
@@ -411,27 +396,28 @@ def block_lanczos(
         Number of lowest eigenpairs wanted.
     backend
         Vector backend holding all ``dim``-sized arrays.
-    block
-        Block size ``b``.
+    opts
+        ``SolverOptions``: block size ``b``, basis size ``ncv``, ``tol`` read according to
+        ``criterion``, ``n_keep`` and ``max_restarts`` (fields documented below).
     ncv
         Maximum basis size before a restart; default ``max(6 nev, nev + 6 b)``, capped below
         ``dim - b``. A larger subspace means fewer restarts: on 33Al FSU9 1ħω (10 states,
         b = 4) it cut matvecs from 3356 at ``max(2 nev + 2 b, nev + 6 b)`` to 1260.
-    tol
+    opts.tol
         Convergence tolerance, read according to ``criterion``.
-    criterion
+    opts.criterion
         "residual" (default): every wanted pair has ``|H y - theta y| <= tol * max(1, |theta|)``,
         checked at each restart. "eigenvalue": the wanted Ritz values change by less than
         ``tol`` (absolute) between successive block steps, KSHELL's test
         (``max |teval - te_last| < tol``); use it, with KSHELL's block and basis sizes, for
         like-for-like comparisons. Residuals are reported either way.
-    max_restarts
+    opts.max_restarts
         Give up (``converged=False``) after this many restarts.
     seed
         Seed of the random start block and of replacement directions.
     start
         Optional ``(b, dim)`` start block.
-    n_keep
+    opts.n_keep
         Ritz vectors kept at a thick restart (KSHELL's ``n_restart_vec``); default
         ``max(nev + b, (ncv + nev) // 2)``.
     history
@@ -449,8 +435,9 @@ def block_lanczos(
     LanczosResult
         Ritz values ascending, Ritz vectors as rows, residual norms and counters.
     """
-    b = block
-    ncv = _basis_size(nev, b, dim, ncv)
+    o = opts or SolverOptions()
+    b, tol, criterion, n_keep, max_restarts = o.block, o.tol, o.criterion, o.n_keep, o.max_restarts
+    ncv = _basis_size(nev, b, dim, o.ncv)
     _check_criterion(criterion)
     last: NDArray[np.float64] | None = None  # Ritz values at the previous step ("eigenvalue")
     settled = False

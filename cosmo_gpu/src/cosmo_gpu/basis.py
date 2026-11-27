@@ -216,14 +216,27 @@ class MBasis:
         return int(order[i]) if i < self.n_blocks and keys[i] == key else -1
 
     def permuted(self, order: NDArray[np.int64]) -> MBasis:
-        """Return this basis with its blocks in ``order`` (new block ``i`` is old ``order[i]``)."""
+        """Return this basis with its blocks in ``order`` (new block ``i`` is old ``order[i]``).
+
+        A ``block_of`` table already built moves to the new basis, renumbered in place, rather
+        than being rebuilt beside the old one (1.3 GB per rank for 28Si spsdpf 1-3hw); this
+        basis rebuilds its own on next use.
+        """
         sizes = np.diff(self.block_offset)[order]
-        return replace(
+        new = replace(
             self,
             block_psub=self.block_psub[order],
             block_nsub=self.block_nsub[order],
             block_offset=np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64),
         )
+        table = self.__dict__.pop("block_of", None)
+        if table is not None:
+            inv = np.empty(len(order), dtype=np.int32)
+            inv[order] = np.arange(len(order), dtype=np.int32)
+            hit = table >= 0
+            table[hit] = inv[table[hit]]
+            new.__dict__["block_of"] = table
+        return new
 
     @cached_property
     def block_of(self) -> NDArray[np.int32]:

@@ -60,3 +60,21 @@ def test_only_levels_runs_on_several_tasks(monkeypatch):
     with pytest.raises(SystemExit) as e:
         main(["transitions", "20Ne", "sd", "usdb", "--matvec", "gpu"])
     assert e.value.code == 2
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["transfer", "20Ne", "21Ne", "sd", "usdb", "--initial", "2", "--resolved", "4"],
+        ["transfer", "21Ne", "20Ne", "sd", "usdb", "--resolved", "3", "--steps", "5"],
+    ],
+)
+def test_transfer_command_closes_the_sum_rules(capsys: pytest.CaptureFixture[str], argv):
+    assert main(argv) == 0
+    out = capsys.readouterr().out
+    rules = [line for line in out.splitlines() if "sum G" in line]
+    assert rules
+    for line in rules:  # "... sum G <got>  (rule <want>)"
+        got = float(line.split("sum G")[1].split()[0])
+        want = float(line.split("(rule")[1].rstrip(")"))
+        assert got == pytest.approx(want, abs=1e-9)

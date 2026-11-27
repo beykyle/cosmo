@@ -17,10 +17,14 @@ def _ground_state_pivot(name: str, op_name: str):
     s = build_system(name)
     w, V = sla.eigh(s.H.toarray()) if s.basis.dim <= 2000 else (None, None)
     if V is None:
-        from cosmo_gpu.lanczos import block_lanczos
+        from cosmo_gpu.lanczos import SolverOptions, block_lanczos
 
         res = block_lanczos(
-            lambda X: np.ascontiguousarray((s.H @ X.T).T), s.basis.dim, 1, NumpyBackend(), tol=1e-12
+            lambda X: np.ascontiguousarray((s.H @ X.T).T),
+            s.basis.dim,
+            1,
+            NumpyBackend(),
+            SolverOptions(tol=1e-12),
         )
         psi = res.eigenvectors[0]
     else:
