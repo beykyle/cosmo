@@ -291,12 +291,14 @@ def test_distributed_one_nucleon_matches_single_gpu(comm):
         hamiltonian_cuda(hi, inter).matvec,
         hamiltonian_cuda(hi, tj).matvec,
         CupyBackend(),
+        initial_j2_matvec=hamiltonian_cuda(lo, tj).matvec,
         n_steps=20,
     )
     th_lo, th_hi = hamiltonian_tables(lo, inter), hamiltonian_tables(hi, inter)
     s_lay, d_lay = cost_layout(th_lo, comm.size), cost_layout(th_hi, comm.size)
     h, _ = distributed_cuda_operator(th_hi, comm, d_lay, d_lay)
     j2, _ = distributed_cuda_operator(hamiltonian_tables(hi, tj), comm, d_lay, d_lay)
+    j2_lo, _ = distributed_cuda_operator(hamiltonian_tables(lo, tj), comm, s_lay, s_lay)
     a, w = s_lay.start(comm.rank), s_lay.width(comm.rank)
     dist = one_nucleon_strength(
         lo,
@@ -308,6 +310,7 @@ def test_distributed_one_nucleon_matches_single_gpu(comm):
         h.matvec,
         j2.matvec,
         DistributedBackend(CupyBackend(), comm, d_lay),
+        initial_j2_matvec=j2_lo.matvec,
         n_steps=20,
     )
     assert len(dist) == len(single) > 0

@@ -44,6 +44,7 @@ from cosmo_gpu.operator_tables import (
 )
 from cosmo_gpu.operators import wigner_eckart
 from cosmo_gpu.strength import Strength, lanczos_strengths, split_by_j
+from cosmo_gpu.strength import _jj as jj
 
 THREEJ_SAFE = 1e-3  # below this the J_f part cannot be turned into a reduced strength at this M
 
@@ -122,6 +123,7 @@ def one_nucleon_strength(
     j2_matvec: Callable[[Array], Array],
     backend: VectorBackend,
     *,
+    initial_j2_matvec: Callable[[Array], Array],
     orbits: list[int] | None = None,
     n_steps: int = 0,
     final: Array | None = None,
@@ -132,15 +134,22 @@ def one_nucleon_strength(
     ``initial`` holds the initial states as rows (host, device or rank shards: whatever
     ``backend`` and the matvecs use) with doubled spins ``initial_j2``. ``apply(tables)``
     returns the matvec of an operator from ``src`` to ``dst`` on that backend; ``h_matvec``
-    and ``j2_matvec`` apply H and J^2 on ``dst``. ``n_steps`` > 0 adds Lanczos strength
-    functions; ``final`` (rows, with ``final_j2``) adds resolved amplitudes. ``orbits``
-    defaults to every orbit of the space; orbits that parity forbids give no channels.
+    and ``j2_matvec`` apply H and J^2 on ``dst``, ``initial_j2_matvec`` J^2 on ``src``.
+    ``n_steps`` > 0 adds Lanczos strength functions; ``final`` (rows, with ``final_j2``) adds
+    resolved amplitudes. ``orbits`` defaults to every orbit of the space; orbits that parity
+    forbids give no channels.
+
+    The initial states are first projected onto their J (``_purify``): Lanczos states carry
+    higher-J impurity (4e-10 in 44Ti at tol 1e-8), which the J^2 Krylov run of the split
+    amplifies into parts of non-integral J. A final J that the triangle allows but whose 3j
+    factor vanishes at these M comes back as a channel with NaN ``scale`` and ``total``.
     """
     space = src.space
     add = dst.protons.n_particles + dst.neutrons.n_particles > (
         src.protons.n_particles + src.neutrons.n_particles
     )
     n_i = int(initial.shape[0])
+    initial = _purify(initial, initial_j2, initial_j2_matvec, backend, src)
     rows: list[Array] = []
     meta: list[tuple[int, int, int]] = []  # (orbit, initial state, doubled m) per pivot
     m2_abs = abs(dst.m2 - src.m2)
@@ -164,7 +173,7 @@ def one_nucleon_strength(
     norm2 = np.diag(backend.inner(split.vectors, split.vectors))
     strengths = lanczos_strengths(h_matvec, split.vectors, n_steps, backend) if n_steps else None
     amps = None if final is None else backend.inner(final, split.vectors)  # (K, parts)
-    out: list[Channel] = []
+    out: list[Channel] = _vanishing(meta, split.owner, jf2s, initial_j2, add, src, dst, jmax2)
     for c_, (owner, jf2) in enumerate(zip(split.owner, jf2s, strict=True)):
         orb, i, m2 = meta[int(owner)]
         j2 = space.orbits[orb].j2
@@ -188,4 +197,57 @@ def one_nucleon_strength(
                 remainder=remainder,
             )
         )
+    return out
+
+
+def _purify(
+    initial: Array,
+    initial_j2: NDArray[np.int64],
+    j2_matvec: Callable[[Array], Array],
+    backend: VectorBackend,
+    src: MBasis,
+) -> Array:
+    """Project each initial state on its J and renormalize.
+
+    The filter runs over every other J the basis holds, lowest first, as in ``split_by_j``.
+    """
+    out = backend.combine(np.eye(int(initial.shape[0])), initial)
+    for ji2 in sorted({int(x) for x in initial_j2}):
+        sel = np.flatnonzero(np.asarray(initial_j2) == ji2)
+        v = out[sel]
+        for other in range(abs(src.m2), _max_two_m(src) + 1, 2):
+            if other != ji2:
+                w = j2_matvec(v)
+                backend.subtract_combine(w, np.eye(len(sel)) * jj(other), v)
+                v = backend.combine(np.eye(len(sel)) / (jj(ji2) - jj(other)), w)
+        norm = np.sqrt(np.maximum(np.diag(backend.inner(v, v)), 1e-300))
+        out[sel] = backend.combine(np.diag(1.0 / norm), v)
+    return out
+
+
+def _vanishing(
+    meta: list[tuple[int, int, int]],
+    owner: NDArray[np.int64],
+    jf2s: NDArray[np.int64],
+    initial_j2: NDArray[np.int64],
+    add: bool,
+    src: MBasis,
+    dst: MBasis,
+    jmax2: int,
+) -> list[Channel]:
+    """NaN channels for the allowed final J whose 3j factor (nearly) vanishes at these M.
+
+    Their part of the pivot is (nearly) zero, so the split drops it; without this channel
+    that J's strength would be missing without notice (nonzero ``--m2``).
+    """
+    found = {(int(o), int(j)) for o, j in zip(owner, jf2s, strict=True)}
+    out: list[Channel] = []
+    for r, (orb, i, m2) in enumerate(meta):
+        j2, ji2 = src.space.orbits[orb].j2, int(initial_j2[i])
+        for jf2 in range(abs(ji2 - j2), ji2 + j2 + 1, 2):
+            if not abs(dst.m2) <= jf2 <= jmax2 or (r, jf2) in found:
+                continue
+            if abs(_factor(add, jf2, j2, ji2, dst.m2, m2, src.m2)) <= THREEJ_SAFE:
+                nan = float("nan")
+                out.append(Channel(orb, i, jf2, nan, nan, None, np.zeros(0), nan))
     return out

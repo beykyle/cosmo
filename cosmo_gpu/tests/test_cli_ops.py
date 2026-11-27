@@ -68,6 +68,7 @@ def test_only_levels_runs_on_several_tasks(monkeypatch):
         ["transfer", "20Ne", "21Ne", "sd", "usdb", "--initial", "2", "--resolved", "4"],
         ["transfer", "21Ne", "20Ne", "sd", "usdb", "--resolved", "3", "--steps", "5"],
         ["transfer", "21Ne", "22Ne", "sd", "usdb", "--m2", "1", "--resolved", "0"],
+        ["transfer", "44Ti", "45Ti", "fp", "kb3g", "--initial", "5", "--resolved", "0"],
         [
             "transfer",
             "16O",
@@ -107,3 +108,11 @@ def test_transfer_removal_s_equals_sf_of_the_reverse(capsys: pytest.CaptureFixtu
     sf = capsys.readouterr().out
     to_gs = sorted(float(x.split()[-1]) for x in sf.splitlines() if "-> 0+(1)" in x)
     assert removal == pytest.approx(to_gs, abs=2e-6)
+
+
+def test_transfer_flags_vanishing_3j_at_nonzero_m(capsys: pytest.CaptureFixture[str]):
+    """At --m2 2 some allowed J_f have a zero 3j factor: their strength is flagged, not lost."""
+    assert main(["transfer", "20Ne", "21Ne", "sd", "usdb", "--m2", "2", "--resolved", "0"]) == 0
+    out = capsys.readouterr().out
+    assert "vanishes at this M" in out
+    assert "incomplete at this M" in out

@@ -294,4 +294,5 @@ def _check_sum(
 
 
 def _jj(two_j: int) -> float:
+    """Return J(J+1) from 2J."""
     return (two_j / 2.0) * (two_j / 2.0 + 1.0)
