@@ -8,7 +8,7 @@ KSHELL as numerical oracles. The design and staged plan are in
 
 ## Status
 
-Stages 1 (CPU reference), 0b (GPU smoke test), 2 (operator layer), 3 (on-the-fly CPU kernel) and 4 (GPU kernel) are complete; stage 5 (multi-GPU) is in validation. The code has:
+Stages 1 (CPU reference), 0b (GPU smoke test), 2 (operator layer), 3 (on-the-fly CPU kernel) and 4 (GPU kernel) are complete; stage 5 (multi-GPU) is in validation, with its simplification (5.1) done, two of three multi-GPU speedups (5.2) in, all-states spectroscopy for small spaces (5b) done and the Lawson term (stage 6) in. The code has:
 
 - valence spaces and OXBASH isospin interactions (multi-file, scaled, mass-dependent) from
   CoSMo's `int.xml`, KSHELL `.snt` proton-neutron interactions (`--snt`), and CoSMo system
@@ -16,7 +16,6 @@ Stages 1 (CPU reference), 0b (GPU smoke test), 2 (operator layer), 3 (on-the-fly
 - Nħω and orbit-occupation truncations with CoSMo's semantics, and mixed-parity spaces;
 - M-scheme basis as proton × neutron blocks of (partition, M) sub-blocks, built partition by
   partition so a truncated space is never enumerated in full;
-- stored-CSR Hamiltonian and J+ built from bitstrings (the reference path, not for production);
 - block thick-restart Lanczos behind a vector-backend interface (NumPy and CuPy backends);
 - operator tables for H and J+ (jump, coupling, same-species and task tables) and the
   block costs for multi-GPU layouts;
@@ -34,7 +33,12 @@ Stages 1 (CPU reference), 0b (GPU smoke test), 2 (operator layer), 3 (on-the-fly
   identical J and run 13 to 17x faster on 4 H200 than KSHELL on a 192-core node (same stopping
   rule and solver sizes);
 - E2, M1, Gamow-Teller, occupations, one-body densities and spectroscopic factors with reduced
-  matrix elements, and Lanczos strength functions.
+  matrix elements (particle-conserving operators on the operator tables), and Lanczos strength
+  functions;
+- every state of a small space (D up to about 6 x 10^4) by dense diagonalization of H + alpha J^2
+  with exact J sectors, batched spectroscopic amplitudes and both sum rules
+  (`spectroscopy.py`): 23Mg, 24Mg, 25Mg sd in 2.1 h on one CPU node, sum rules to 1e-11;
+- the Lawson term (`--lawson BETA_CM`, KSHELL's beta_cm), checked against KSHELL.
 
 Agreement with CoSMo, to its printed precision (`tests/test_cosmo_*.py`):
 - sd USDB: 18O, 19O, 20Ne, 22Na, 24Mg, 25Mg, 26Al and 28Si;
