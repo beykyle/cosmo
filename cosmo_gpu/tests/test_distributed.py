@@ -297,26 +297,34 @@ def test_distributed_transfer_on_dealt_layouts_matches_single(n):
     assert float(np.max(np.abs(Y - Yref)) / np.max(np.abs(Yref))) < 1e-13
 
 
-def test_distributed_block_strength_functions_match_single():
-    """Several pivots as one block of recurrences, on thread ranks."""
+@pytest.mark.parametrize("n_steps", [15, 400])
+def test_distributed_block_strength_functions_match_single(n_steps):
+    """Several pivots as one block of recurrences, on thread ranks; 400 steps is more than
+    any rank's share of 20Ne (640 states on 3 ranks): every rank must stop together."""
     from cosmo_gpu.strength import lanczos_strengths
 
     s = build_system("20Ne")
     t = hamiltonian_tables(s.basis, s.inter)
     P = np.random.default_rng(7).standard_normal((3, s.basis.dim))
-    single = lanczos_strengths(OnTheFlyOperator(t).matvec, P, 15, NumpyBackend())
+    single = lanczos_strengths(OnTheFlyOperator(t).matvec, P, n_steps, NumpyBackend())
     lock = threading.Lock()
 
     def rank(comm: ThreadComm):
         op = dist_h(t, comm, lock)
         backend = DistributedBackend(NumpyBackend(), comm, op.src)
         a, w = op.src.start(comm.rank), op.src.width(comm.rank)
-        return lanczos_strengths(op, np.ascontiguousarray(P[:, a : a + w]), 15, backend)
+        return lanczos_strengths(op, np.ascontiguousarray(P[:, a : a + w]), n_steps, backend)
 
     for res in run_ranks(3, rank):
         for got, want in zip(res, single, strict=True):
-            np.testing.assert_allclose(got.energies, want.energies, rtol=0, atol=1e-9)
-            np.testing.assert_allclose(got.weights, want.weights, rtol=1e-9, atol=1e-12)
+            assert got.n_steps == want.n_steps
+            if (
+                n_steps < 100
+            ):  # long plain runs lose orthogonality: compare moments, not Ritz values
+                np.testing.assert_allclose(got.energies, want.energies, rtol=0, atol=1e-9)
+                np.testing.assert_allclose(got.weights, want.weights, rtol=1e-9, atol=1e-12)
+            else:
+                assert got.moment(2) == pytest.approx(want.moment(2), rel=1e-9)
 
 
 def test_distributed_one_nucleon_matches_single():
@@ -331,6 +339,7 @@ def test_distributed_one_nucleon_matches_single():
     jf2 = np.rint(2 * b.spins[:5]).astype(np.int64)
     th_lo, th_hi = hamiltonian_tables(lo.basis, lo.inter), hamiltonian_tables(hi.basis, hi.inter)
     tj = hamiltonian_tables(hi.basis, j2_interaction(hi.basis.space))
+    tj_lo = hamiltonian_tables(lo.basis, j2_interaction(lo.basis.space))
     single = one_nucleon_strength(
         lo.basis,
         hi.basis,
@@ -341,6 +350,7 @@ def test_distributed_one_nucleon_matches_single():
         OnTheFlyOperator(th_hi).matvec,
         OnTheFlyOperator(tj).matvec,
         NumpyBackend(),
+        initial_j2_matvec=OnTheFlyOperator(tj_lo).matvec,
         n_steps=8,
         final=b.vectors[:5],
         final_j2=jf2,
@@ -351,6 +361,7 @@ def test_distributed_one_nucleon_matches_single():
         s_lay, d_lay = cost_layout(th_lo, comm.size), cost_layout(th_hi, comm.size)
         h = dist_h(th_hi, comm, lock, d_lay)
         j2 = dist_h(tj, comm, lock, d_lay)
+        j2_lo = dist_h(tj_lo, comm, lock, s_lay)
 
         def apply(t):
             d0, d1 = d_lay.blocks(comm.rank)
@@ -369,6 +380,7 @@ def test_distributed_one_nucleon_matches_single():
             h.matvec,
             j2.matvec,
             DistributedBackend(NumpyBackend(), comm, d_lay),
+            initial_j2_matvec=j2_lo.matvec,
             n_steps=8,
             final=np.ascontiguousarray(b.vectors[:5, da : da + dw]),
             final_j2=jf2,

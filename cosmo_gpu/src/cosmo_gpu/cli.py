@@ -622,26 +622,33 @@ MatVecFn = Callable[[Any], Any]
 
 
 def _device_ops(
-    gpu: bool, dst: MBasis, inter: MSchemeInteraction
-) -> tuple[VectorBackend, Callable[[OperatorTables], MatVecFn], MatVecFn, MatVecFn, MatVecFn]:
-    """Return the backend, rectangular-operator factory, H and J^2 on ``dst``, a host copier."""
+    gpu: bool, src: MBasis, dst: MBasis, inter: MSchemeInteraction
+) -> tuple[
+    VectorBackend, Callable[[OperatorTables], MatVecFn], MatVecFn, MatVecFn, MatVecFn, MatVecFn
+]:
+    """Return the backend, an operator factory, H and J^2 on dst, J^2 on src, a copier."""
     if gpu:
         import cupy as cp
 
         from cosmo_gpu.backend_cupy import CupyBackend
         from cosmo_gpu.onthefly_cuda import CudaOperator, hamiltonian_cuda
 
-        h, j2 = hamiltonian_cuda(dst, inter), hamiltonian_cuda(dst, j2_interaction(dst.space))
-        return CupyBackend(), lambda t: CudaOperator(t).matvec, h.matvec, j2.matvec, cp.asarray
-    h_c = hamiltonian_operator(dst, inter)
-    j2_c = hamiltonian_operator(dst, j2_interaction(dst.space))
-    return (
-        NumpyBackend(),
-        lambda t: OnTheFlyOperator(t).matvec,
-        h_c.matvec,
-        j2_c.matvec,
-        np.asarray,
-    )
+        def op(b: MBasis, i: MSchemeInteraction) -> MatVecFn:
+            return hamiltonian_cuda(b, i).matvec
+
+        factory: Callable[[OperatorTables], MatVecFn] = lambda t: CudaOperator(t).matvec  # noqa: E731
+        backend: VectorBackend = CupyBackend()
+        copy: MatVecFn = cp.asarray
+    else:
+
+        def op(b: MBasis, i: MSchemeInteraction) -> MatVecFn:
+            return hamiltonian_operator(b, i).matvec
+
+        factory = lambda t: OnTheFlyOperator(t).matvec  # noqa: E731
+        backend = NumpyBackend()
+        copy = np.asarray
+    j2i = j2_interaction(dst.space)
+    return backend, factory, op(dst, inter), op(dst, j2i), op(src, j2i), copy
 
 
 def _cmd_transfer(args: argparse.Namespace) -> int:
@@ -672,14 +679,16 @@ def _cmd_transfer(args: argparse.Namespace) -> int:
         try:
             lf = _levels_for(args, args.final, par, final=True, nev=max(args.resolved, 1))
         except ValueError as err:  # no basis at this parity and window
+            if "basis is empty" not in str(err):
+                raise
             print(f"# final parity {par:+d}: {err}")
             continue
         sfin = _states_or_report(lf) if args.resolved else []
         if sfin is None:
             return 1
         dst = lf.basis
-        backend, apply, h, j2, to_dev = _device_ops(
-            args.matvec == "gpu", dst, _interaction(args, args.final, src.space)
+        backend, apply, h, j2, j2_src, to_dev = _device_ops(
+            args.matvec == "gpu", src, dst, _interaction(args, args.final, src.space)
         )
         chans = one_nucleon_strength(
             src,
@@ -691,6 +700,7 @@ def _cmd_transfer(args: argparse.Namespace) -> int:
             h,
             j2,
             backend,
+            initial_j2_matvec=j2_src,
             n_steps=args.steps,
             final=to_dev(np.array([st.vector for st in sfin])) if sfin else None,
             final_j2=np.array([st.j2 for st in sfin]) if sfin else None,
@@ -731,33 +741,36 @@ def _print_transfer(
             n_j = expectation(number(space, orb, proton), st)
             want = space.orbits[orb].j2 + 1 - n_j if add else n_j
             got = sum(c.total for c in cs) / (st.j2 + 1)
-            print(f"{lab_i:>8} {space.orbits[orb].name:>4}  sum G {got:.10f}  (rule {want:.10f})")
+            shown = "incomplete at this M" if np.isnan(got) else f"{got:.10f}"
+            print(f"{lab_i:>8} {space.orbits[orb].name:>4}  sum G {shown}  (rule {want:.10f})")
             for c in cs:
-                j = f"{c.jf2 // 2}" if c.jf2 % 2 == 0 else f"{c.jf2}/2"
-                if np.isnan(c.scale):
-                    print(
-                        f"           J_f = {j:<5} the 3j factor (nearly) vanishes at this M: "
-                        "rerun with another --m2 for this J_f"
-                    )
-                    continue
-                print(
-                    f"           J_f = {j:<5} total G {c.total / (st.j2 + 1):12.8f}"
-                    f"  not in the resolved states {c.remainder / (st.j2 + 1):12.8f}"
-                )
-                for b, f in enumerate(sfin):
-                    if f.j2 == c.jf2 and abs(c.resolved[b]) > 1e-8:
-                        print(
-                            f"             {_label(f, b, sfin, lf.basis.parity):<8} "
-                            f"Ex {lf.energies[b] - lf.energies[0]:9.4f}  "
-                            f"S {c.resolved[b] ** 2 / ((f.j2 if add else st.j2) + 1):10.6f}"
-                        )
-                if c.strength is not None:
-                    for e, w in zip(c.strength.energies, c.strength.weights, strict=True):
-                        if w * c.scale > 1e-8:
-                            ex = e - lf.energies[0]  # with --lawson: of H + beta_cm O
-                            print(
-                                f"             Ex {ex:11.4f}  G {w * c.scale / (st.j2 + 1):12.8f}"
-                            )
+                _print_channel(c, st, sfin, lf, add)
+
+
+def _print_channel(c: Channel, st: State, sfin: list[State], lf: Levels, add: bool) -> None:
+    j = f"{c.jf2 // 2}" if c.jf2 % 2 == 0 else f"{c.jf2}/2"
+    if np.isnan(c.scale):
+        print(
+            f"           J_f = {j:<5} the 3j factor (nearly) vanishes at this M: "
+            "rerun with another --m2 for this J_f"
+        )
+        return
+    print(
+        f"           J_f = {j:<5} total G {c.total / (st.j2 + 1):12.8f}"
+        f"  not in the resolved states {c.remainder / (st.j2 + 1):12.8f}"
+    )
+    for b, f in enumerate(sfin):
+        if f.j2 == c.jf2 and abs(c.resolved[b]) > 1e-8:
+            print(
+                f"             {_label(f, b, sfin, lf.basis.parity):<8} "
+                f"Ex {lf.energies[b] - lf.energies[0]:9.4f}  "
+                f"S {c.resolved[b] ** 2 / ((f.j2 if add else st.j2) + 1):10.6f}"
+            )
+    if c.strength is not None:
+        for e, w in zip(c.strength.energies, c.strength.weights, strict=True):
+            if w * c.scale > 1e-8:
+                ex = e - lf.energies[0]  # with --lawson: of H + beta_cm O
+                print(f"             Ex {ex:11.4f}  G {w * c.scale / (st.j2 + 1):12.8f}")
 
 
 def _interaction(args: argparse.Namespace, nucleus: str, space: ModelSpace) -> MSchemeInteraction:

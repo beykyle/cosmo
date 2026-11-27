@@ -89,7 +89,7 @@ def main(device: str) -> int:  # noqa: PLR0915 (one linear gate script)
         dense[a] = all_states(basis, inter, gpu=gpu)
     rec["dense_seconds"] = round(time.perf_counter() - t0, 1)
     mid_b, mid_i = _system(24)
-    be, h, _, _, (xp, jop) = _ops(gpu, mid_b, mid_i)
+    be, h, j2_mid, _, (xp, jop) = _ops(gpu, mid_b, mid_i)
     t0 = time.perf_counter()
     ini = block_lanczos(h.matvec, mid_b.dim, N_INITIAL, be, OPTS)
     ji2 = np.rint(2 * j_expectation(ini.eigenvectors, jop, mid_b.m2)).astype(np.int64)
@@ -117,6 +117,7 @@ def main(device: str) -> int:  # noqa: PLR0915 (one linear gate script)
             n_steps=N_STEPS,
             final=fin.eigenvectors,
             final_j2=fj2,
+            initial_j2_matvec=j2_mid.matvec,
         )
         rec[f"{a}Mg"] = {
             "dim": fb.dim,

@@ -38,6 +38,7 @@ def _run(lo: str, hi: str, proton: bool, add: bool, n_steps: int = 0) -> list[Ch
         hamiltonian_operator(dst, s_dst.inter).matvec,
         hamiltonian_operator(dst, j2_interaction(dst.space)).matvec,
         NumpyBackend(),
+        initial_j2_matvec=hamiltonian_operator(a.basis, j2_interaction(a.basis.space)).matvec,
         n_steps=n_steps,
         final=b.vectors,
         final_j2=np.rint(2 * b.spins).astype(np.int64),
@@ -160,6 +161,7 @@ def test_impure_initial_states_near_band_termination():
         hamiltonian_operator(high.basis, s_hi.inter).matvec,
         hamiltonian_operator(high.basis, j2_interaction(high.basis.space)).matvec,
         NumpyBackend(),
+        initial_j2_matvec=hamiltonian_operator(low.basis, j2_interaction(low.basis.space)).matvec,
     )
     space = low.basis.space
     for i in range(6):
@@ -200,6 +202,7 @@ def test_remainder_equals_the_dense_strength_above_the_resolved_states():
         hamiltonian_operator(high.basis, s_hi.inter).matvec,
         hamiltonian_operator(high.basis, j2_interaction(high.basis.space)).matvec,
         NumpyBackend(),
+        initial_j2_matvec=hamiltonian_operator(low.basis, j2_interaction(low.basis.space)).matvec,
         final=high.vectors[:10],
         final_j2=jf2_all[:10],
     )

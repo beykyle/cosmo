@@ -10,6 +10,7 @@ every eigenvector has good J. The energies are ``E = lambda - alpha J(J+1)``, wi
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 
 import numpy as np
@@ -31,6 +32,10 @@ from cosmo_gpu.operators import (
     wigner_eckart,
 )
 
+#: Largest dense solve cuSOLVER takes here: syevd fails with CUSOLVER_STATUS_INVALID_VALUE at
+#: D = 44,133 (25Mg sd, H200; 28,503 runs, in 233 s against 2,592 s on 32 CPU cores).
+#: Larger ``gpu`` solves go to LAPACK with a warning.
+DENSE_MAX_GPU = 40_000
 DENSE_MAX = 60_000  # about 3 D^2 float64 at the peak: 86 GB plus LAPACK workspace
 THREEJ_SAFE = 1e-3  # smaller 3j factors go through J+ ladders (division would amplify rounding)
 
@@ -153,6 +158,13 @@ def all_states(
     m = basis.m2 / 2.0
     A.flat[:: basis.dim + 1] += alpha * m * (m + 1.0)
     del J2
+    if gpu and basis.dim > DENSE_MAX_GPU:
+        warnings.warn(
+            f"dimension {basis.dim} is above DENSE_MAX_GPU={DENSE_MAX_GPU} (cuSOLVER's limit "
+            "here): diagonalizing on the CPU",
+            stacklevel=2,
+        )
+        gpu = False
     if gpu:
         import cupy as cp
 
