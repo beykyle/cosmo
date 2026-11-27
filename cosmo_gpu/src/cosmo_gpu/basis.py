@@ -222,6 +222,9 @@ class MBasis:
         than being rebuilt beside the old one (1.3 GB per rank for 28Si spsdpf 1-3hw); this
         basis rebuilds its own on next use.
         """
+        if len(order) != self.n_blocks or len(np.unique(order)) != self.n_blocks:
+            msg = f"order must be a permutation of the {self.n_blocks} blocks"
+            raise ValueError(msg)
         sizes = np.diff(self.block_offset)[order]
         new = replace(
             self,

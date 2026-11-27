@@ -281,6 +281,14 @@ def _solve_levels(
 ) -> Levels:
     """Diagonalize on the chosen path: dense (small), multi-GPU, one GPU or on the fly (CPU)."""
     nev = min(nev, basis.dim)
+    gpu = matvec == "gpu"
+    multi = gpu and basis.dim > DENSE_LIMIT and slurm_world()[1] > 1  # srun, several tasks
+    if not multi and run != RunOptions(vectors=run.vectors, checkpoint_every=run.checkpoint_every):
+        print(
+            "# WARNING: --checkpoint and --resume apply to "
+            "multi-GPU runs only (inside an srun step of several tasks); ignored here",
+            file=sys.stderr,
+        )
     t0 = time.perf_counter()
     if basis.dim <= DENSE_LIMIT:  # every path: H from the tables, diagonalized densely
         Hs = expand_to_csr(hamiltonian_tables(basis, inter))
@@ -291,18 +299,16 @@ def _solve_levels(
         spins = j_expectation(vecs, jplus_operator(basis), basis.m2)
         t["solve"] = time.perf_counter() - t0
         return Levels(basis, w[:nev], spins, np.zeros(nev), True, 0, t, vecs, Hs)
-    gpu = matvec == "gpu"
-    if gpu and slurm_world()[1] > 1:  # inside an srun step with several tasks
+    if multi:
         return _levels_multi_gpu(basis, inter, nev, opts, t, run)
-    if run != RunOptions(vectors=run.vectors, checkpoint_every=run.checkpoint_every):
-        print(
-            "# WARNING: --checkpoint and --resume apply to "
-            "multi-GPU runs only (inside an srun step of several tasks); ignored here",
-            file=sys.stderr,
-        )
     warn = cliff_warning(nev, opts.block, basis.dim, opts.ncv, opts.n_keep)
     if warn:
         print(f"# WARNING: {warn}", file=sys.stderr)
+    t0 = time.perf_counter()
+    start = _window_start(basis, inter, opts, gpu)  # before H's tables take device memory
+    if start is not None:
+        t["start"] = time.perf_counter() - t0
+    t0 = time.perf_counter()
     H: Any
     jop: Any
     backend: VectorBackend
@@ -318,7 +324,6 @@ def _solve_levels(
         H, jop, backend = hamiltonian_operator(basis, inter), jplus_operator(basis), NumpyBackend()
     t["build_tables"] = time.perf_counter() - t0
     t0 = time.perf_counter()
-    start = _window_start(basis, inter, opts, gpu)
     res = block_lanczos(
         H.matvec,
         basis.dim,
@@ -460,14 +465,15 @@ def _levels_for(
 ) -> Levels:
     """Return the levels of ``nucleus`` with the command's options.
 
-    ``final`` marks the A +- 1 nucleus of sf and transfer, whose 2M is ``--m2`` +- 1 (so that
-    one nucleon connects the two bases) and whose window is ``--final-hw`` when given.
+    ``final`` marks the A +- 1 nucleus of sf and transfer, whose window is ``--final-hw`` when
+    given and whose 2M is whichever of ``--m2`` +- 1 has the smaller |M| (one nucleon connects
+    the two bases either way; the smaller |M| keeps the most final J, since a basis at M lacks
+    every J < |M|).
     """
     m2 = args.m2
     hw = args.hw
     if final:
-        add = _mass(args.final) > _mass(args.nucleus)
-        m2 = None if args.m2 is None else args.m2 + (1 if add else -1)
+        m2 = None if args.m2 is None else min(args.m2 + 1, args.m2 - 1, key=lambda x: (abs(x), -x))
         hw = getattr(args, "final_hw", None) or args.hw
     return compute_levels(
         nucleus,
@@ -612,11 +618,6 @@ def _cmd_strength(args: argparse.Namespace) -> int:
     return 0
 
 
-def _mass(nucleus: str) -> int:
-    z, n = parse_nucleus(nucleus)
-    return z + n
-
-
 MatVecFn = Callable[[Any], Any]
 
 
@@ -644,38 +645,62 @@ def _device_ops(
 
 
 def _cmd_transfer(args: argparse.Namespace) -> int:
-    """One-nucleon addition or removal strength from the lowest states (``one_nucleon``)."""
+    """One-nucleon addition or removal strength from the lowest states (``one_nucleon``).
+
+    Every final parity one nucleon can reach is done in turn (``--final-parity`` picks one).
+    """
     li = _levels_for(args, args.nucleus, nev=max(args.initial, 1))
-    lf = _levels_for(args, args.final, args.final_parity, final=True, nev=max(args.resolved, 1))
-    si, sfin = _states_or_report(li), (_states_or_report(lf) if args.resolved else [])
-    if si is None or sfin is None:
+    si = _states_or_report(li)
+    if si is None:
         return 1
     si = si[: args.initial]
-    src, dst = li.basis, lf.basis
-    dz = dst.protons.n_particles - src.protons.n_particles
-    dn = dst.neutrons.n_particles - src.neutrons.n_particles
+    src = li.basis
+    z, n = parse_nucleus(args.final)
+    dz = z - src.space.core_z - src.protons.n_particles
+    dn = n - src.space.core_n - src.neutrons.n_particles
     if abs(dz) + abs(dn) != 1:
         print("the final nucleus must differ by one nucleon", file=sys.stderr)
         return 2
-    proton = dz != 0
-    backend, apply, h, j2, to_dev = _device_ops(
-        args.matvec == "gpu", dst, _interaction(args, args.final, src.space)
+    proton, add = dz != 0, dz + dn > 0
+    parities = (
+        [args.final_parity]
+        if args.final_parity is not None
+        else sorted({src.parity * int(p) for p in src.space.orbit_parity.tolist()})
     )
-    chans = one_nucleon_strength(
-        src,
-        dst,
-        proton,
-        to_dev(np.array([st.vector for st in si])),
-        np.array([st.j2 for st in si]),
-        apply,
-        h,
-        j2,
-        backend,
-        n_steps=args.steps,
-        final=to_dev(np.array([st.vector for st in sfin])) if sfin else None,
-        final_j2=np.array([st.j2 for st in sfin]) if sfin else None,
-    )
-    _print_transfer(args, chans, si, li, sfin, lf, proton, dz + dn > 0)
+    done = 0
+    for par in parities:
+        try:
+            lf = _levels_for(args, args.final, par, final=True, nev=max(args.resolved, 1))
+        except ValueError as err:  # no basis at this parity and window
+            print(f"# final parity {par:+d}: {err}")
+            continue
+        sfin = _states_or_report(lf) if args.resolved else []
+        if sfin is None:
+            return 1
+        dst = lf.basis
+        backend, apply, h, j2, to_dev = _device_ops(
+            args.matvec == "gpu", dst, _interaction(args, args.final, src.space)
+        )
+        chans = one_nucleon_strength(
+            src,
+            dst,
+            proton,
+            to_dev(np.array([st.vector for st in si])),
+            np.array([st.j2 for st in si]),
+            apply,
+            h,
+            j2,
+            backend,
+            n_steps=args.steps,
+            final=to_dev(np.array([st.vector for st in sfin])) if sfin else None,
+            final_j2=np.array([st.j2 for st in sfin]) if sfin else None,
+        )
+        print(f"# final parity {par:+d}")
+        _print_transfer(args, chans, si, li, sfin, lf, proton, add)
+        done += 1
+    if not done:
+        print("error: no final states", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -693,7 +718,10 @@ def _print_transfer(
     what = f"{'proton' if proton else 'neutron'} {'added' if add else 'removed'}"
     rule = "(2j+1) - n_j" if add else "n_j"
     print(f"# {args.nucleus} -> {args.final}, one {what}")
-    print(f"# G = |<f||T||i>|^2 / (2J_i+1), summed over f: {rule}; S = |<f||T||i>|^2/(2J_f+1)")
+    heavy = "J_f" if add else "J_i"  # S is normalized by the heavier nucleus's 2J + 1
+    print(f"# G = |<f||T||i>|^2 / (2J_i+1), summed over f: {rule}; S = |<f||T||i>|^2/(2{heavy}+1)")
+    if not add:
+        print("# removal: <f||a~_j||i> = -(-1)^(j + J_i - J_f) <i||a+_j||f>, S as for adding to f")
     for a, st in enumerate(si):
         lab_i = _label(st, a, si, li.basis.parity)
         for orb in sorted({c.orbit for c in chans}):
@@ -706,21 +734,30 @@ def _print_transfer(
             print(f"{lab_i:>8} {space.orbits[orb].name:>4}  sum G {got:.10f}  (rule {want:.10f})")
             for c in cs:
                 j = f"{c.jf2 // 2}" if c.jf2 % 2 == 0 else f"{c.jf2}/2"
+                if np.isnan(c.scale):
+                    print(
+                        f"           J_f = {j:<5} the 3j factor (nearly) vanishes at this M: "
+                        "rerun with another --m2 for this J_f"
+                    )
+                    continue
                 print(
                     f"           J_f = {j:<5} total G {c.total / (st.j2 + 1):12.8f}"
-                    f"  not in the {len(sfin)} lowest {c.remainder / (st.j2 + 1):12.8f}"
+                    f"  not in the resolved states {c.remainder / (st.j2 + 1):12.8f}"
                 )
                 for b, f in enumerate(sfin):
                     if f.j2 == c.jf2 and abs(c.resolved[b]) > 1e-8:
                         print(
                             f"             {_label(f, b, sfin, lf.basis.parity):<8} "
                             f"Ex {lf.energies[b] - lf.energies[0]:9.4f}  "
-                            f"S {c.resolved[b] ** 2 / (f.j2 + 1):10.6f}"
+                            f"S {c.resolved[b] ** 2 / ((f.j2 if add else st.j2) + 1):10.6f}"
                         )
                 if c.strength is not None:
                     for e, w in zip(c.strength.energies, c.strength.weights, strict=True):
                         if w * c.scale > 1e-8:
-                            print(f"             E {e:12.4f}  G {w * c.scale / (st.j2 + 1):12.8f}")
+                            ex = e - lf.energies[0]  # with --lawson: of H + beta_cm O
+                            print(
+                                f"             Ex {ex:11.4f}  G {w * c.scale / (st.j2 + 1):12.8f}"
+                            )
 
 
 def _interaction(args: argparse.Namespace, nucleus: str, space: ModelSpace) -> MSchemeInteraction:

@@ -74,6 +74,12 @@ def _strength(alpha: list[float], beta: list[float], norm2: float) -> Strength:
     return Strength(al, be, norm2, theta, norm2 * y[0, :] ** 2)
 
 
+def global_dim(backend: VectorBackend, rows: Array) -> int:
+    """Dimension of the whole space: the layout's on ranks (``rows`` is a shard), else the rows'."""
+    layout = getattr(backend, "layout", None)
+    return int(layout.dim) if layout is not None else int(rows.shape[1])
+
+
 def _krylov(
     matvec: Callable[[Array], Array],
     pivots: Array,
@@ -91,7 +97,8 @@ def _krylov(
     row ``r`` of step ``s`` at ``s * k + r``) is returned. ``limits`` caps the steps of each
     row. Returns per-row alphas and betas, the pivots' squared norms and the basis.
     """
-    k, dim = pivots.shape
+    k = pivots.shape[0]
+    dim = global_dim(backend, pivots)
     norm2 = np.diag(backend.inner(pivots, pivots)).copy()
     live = norm2 > 0.0
     scale = np.where(live, 1.0 / np.sqrt(np.where(live, norm2, 1.0)), 0.0)
@@ -206,7 +213,8 @@ def split_by_j(
     Raises
     ------
     ValueError
-        If a part that carries weight has no integral 2J (a source state without good J).
+        If a part that carries weight has no integral 2J (a source state without good J), or
+        the parts of a pivot do not add back to it (to ``SUM_TOL``).
     """
     limits = np.asarray(n_values, dtype=np.int64)
     alpha, beta, norm2, basis = _krylov(
@@ -228,7 +236,10 @@ def split_by_j(
                 continue
             two_j = np.sqrt(1.0 + 4.0 * max(theta[c], 0.0)) - 1.0
             if abs(two_j - round(two_j)) > J_SPLIT_INTEGRAL:
-                msg = f"pivot {r} has a part with 2J = {two_j:.8f}: is its source state J-pure?"
+                msg = (
+                    f"pivot {r} has a part with 2J = {two_j:.8f}: is its source state J-pure, "
+                    "and does n_values cover every J it holds?"
+                )
                 raise ValueError(msg)
             coef = np.zeros(basis.shape[0])
             coef[np.arange(n) * k + r] = np.sqrt(norm2[r]) * y[0, c] * y[:, c]
@@ -236,7 +247,8 @@ def split_by_j(
             owner.append(r)
             spins.append(0.5 * round(two_j))
     if not rows:
-        return JSplit(backend.zeros(0, pivots.shape[1]), np.zeros(0, np.int64), np.zeros(0))
+        empty = backend.zeros(0, global_dim(backend, pivots))
+        return JSplit(empty, np.zeros(0, np.int64), np.zeros(0))
     vectors = backend.combine(np.array(rows), basis)
     spin = np.array(spins)
     two_j_all = range(basis_j2[0], basis_j2[1] + 1, 2)
@@ -250,7 +262,35 @@ def split_by_j(
                 backend.subtract_combine(w, np.eye(len(sel)) * _jj(other), v)
                 v = backend.combine(np.eye(len(sel)) / (lam - _jj(other)), w)
         vectors[sel] = v
-    return JSplit(vectors, np.array(owner, dtype=np.int64), spin)
+    own = np.array(owner, dtype=np.int64)
+    _check_sum(pivots, vectors, own, norm2, backend)
+    return JSplit(vectors, own, spin)
+
+
+SUM_TOL = 1e-6  # parts must add back to the pivot (relative): far above J impurity (~1e-8)
+
+
+def _check_sum(
+    pivots: Array,
+    parts: Array,
+    owner: NDArray[np.int64],
+    norm2: NDArray[np.float64],
+    backend: VectorBackend,
+) -> None:
+    """Raise if some pivot is not the sum of its parts (a J value missing from ``n_values``)."""
+    k = pivots.shape[0]
+    member = (owner[None, :] == np.arange(k)[:, None]).astype(np.float64)  # (k, parts)
+    resid = backend.combine(np.eye(k), pivots)
+    backend.subtract_combine(resid, member, parts)
+    err = np.sqrt(np.maximum(np.diag(backend.inner(resid, resid)), 0.0))
+    bad = np.flatnonzero(err > SUM_TOL * np.sqrt(np.maximum(norm2, 1e-300)))
+    if len(bad):
+        r = int(bad[0])
+        msg = (
+            f"the J parts of pivot {r} leave {err[r]:.2e} of it: a J value it holds is "
+            "missing from n_values, or the basis J range (basis_j2) is too small"
+        )
+        raise ValueError(msg)
 
 
 def _jj(two_j: int) -> float:

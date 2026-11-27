@@ -398,7 +398,8 @@ def block_lanczos(
         Vector backend holding all ``dim``-sized arrays.
     opts
         ``SolverOptions``: block size ``b``, basis size ``ncv``, ``tol`` read according to
-        ``criterion``, ``n_keep`` and ``max_restarts`` (fields documented below).
+        ``criterion``, ``n_keep`` and ``max_restarts`` (fields documented below). Its warm-start
+        fields (``start_hw``, ``start_rejections``) are the caller's: pass the block as ``start``.
     ncv
         Maximum basis size before a restart; default ``max(6 nev, nev + 6 b)``, capped below
         ``dim - b``. A larger subspace means fewer restarts: on 33Al FSU9 1ħω (10 states,

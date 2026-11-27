@@ -43,7 +43,10 @@ def _assert_equal(dst: MBasis, src: MBasis, kind: int, seed: int = 0) -> None:
     ref = transfer_operator(dst, src, TransferTerms(kind, c, a, v))
     got = expand_to_csr(transfer_tables(dst, src, kind, c, a, v))
     assert got.shape == ref.shape
-    assert abs(ref - got).max() == 0.0 if ref.nnz else got.nnz == 0
+    if ref.nnz:
+        assert abs(ref - got).max() == 0.0
+    else:
+        assert got.nnz == 0
 
 
 def _sd(z: int, n: int, m2: int) -> MBasis:
@@ -64,18 +67,49 @@ def test_sd_equals_stored(kind, dm2):
         _assert_equal(dst, src, kind, seed=z + 3 * n)
 
 
-@pytest.mark.parametrize("kind", [CREATE_N, ANNIHILATE_P, CX_PN])
+@pytest.mark.parametrize("kind", KINDS)
 def test_truncated_parity_changing_bases(kind):
-    """0hw+ to 1hw- in spsdpf: the species bases are pruned differently on the two sides."""
+    """20Ne 0hw+ to 1hw- in spsdpf: the species bases are pruned differently on the two sides
+    and the operator changes parity; every kind gives a nonzero operator here."""
     space = load_model_space("spsdpf")
-    z, n = 8 - space.core_z, 9 - space.core_n  # 17O
+    z, n = 10, 10
     src = build_basis(space, z, n, None, 1, make_truncation(space, z, n, (0, 0)))
     dz, dn = TRANSFER_DELTA[kind]
     z2, n2 = z + dz, n + dn
+    par = space.orbit_parity[space.morb_orbit]
+    odd, even = np.flatnonzero(par < 0), np.flatnonzero(par > 0)
+    rng = np.random.default_rng(kind)
+    c = np.concatenate([odd, rng.choice(odd, 30)]).astype(np.int32)  # every odd m-orbit
+    pool = even if kind in (CX_PN, CX_NP) else odd
+    a = np.concatenate([odd if pool is odd else rng.choice(even, len(odd)), rng.choice(pool, 30)])
+    a = a.astype(np.int32)
+    v = rng.standard_normal(len(c))
     for m2 in (src.m2 - 1, src.m2 + 1) if dz + dn else (src.m2,):
         dst = build_basis(space, z2, n2, m2, -1, make_truncation(space, z2, n2, (1, 1)))
-        assert dst.protons is not src.protons or dst.neutrons is not src.neutrons
-        _assert_equal(dst, src, kind, seed=m2 + 7)
+        assert dst.dim > 0
+        ref = transfer_operator(dst, src, TransferTerms(kind, c, a, v))
+        got = expand_to_csr(transfer_tables(dst, src, kind, c, a, v))
+        assert ref.nnz > 0
+        assert abs(ref - got).max() == 0.0
+
+
+def test_no_protons_and_empty_or_bad_terms():
+    """The 17O-18O-19O chain (Z = 0); no terms is the zero operator; bad indices raise."""
+    for n in (1, 2):
+        for kind in (CREATE_N, ANNIHILATE_N):
+            dn = TRANSFER_DELTA[kind][1]
+            if n + dn < 0:
+                continue
+            src = _sd(0, n, n % 2)
+            _assert_equal(_sd(0, n + dn, (n + dn) % 2), src, kind, seed=n)
+    src, dst = _sd(2, 2, 0), _sd(2, 3, 1)
+    assert expand_to_csr(transfer_tables(dst, src, CREATE_N, [], [], [])).nnz == 0
+    with pytest.raises(ValueError, match="m-orbit"):
+        transfer_tables(dst, src, CREATE_N, [src.space.n_morbits], [0], [1.0])
+    with pytest.raises(ValueError, match="one entry per term"):
+        transfer_tables(dst, src, CREATE_N, [0, 1], [0], [1.0])
+    with pytest.raises(ValueError, match="permutation"):
+        src.permuted(np.arange(src.n_blocks - 1))
 
 
 def test_applied_on_the_fly_equals_stored():

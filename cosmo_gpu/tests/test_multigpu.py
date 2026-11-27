@@ -257,3 +257,63 @@ def test_distributed_transfer_matches_single_gpu(comm):
     y = op.matvec(cp.ascontiguousarray(cp.asarray(X[:, a : a + w])))
     got = _gather(comm, d_lay, y)
     assert float(np.max(np.abs(got - want)) / np.max(np.abs(want))) < 1e-13
+
+
+def test_distributed_one_nucleon_matches_single_gpu(comm):
+    """24Mg 0hw+ -> 25Mg 1hw- (spsdpf) neutron addition from the 24Mg ground state on all
+    ranks: pivots, J split, strength functions; totals and Lanczos energies as on one GPU."""
+    from cosmo_gpu.backend_cupy import CupyBackend
+    from cosmo_gpu.basis import build_basis
+    from cosmo_gpu.distributed import DistributedBackend, cost_layout
+    from cosmo_gpu.distributed_cuda import distributed_cuda_operator
+    from cosmo_gpu.lanczos import block_lanczos
+    from cosmo_gpu.modelspace import load_model_space
+    from cosmo_gpu.one_nucleon import one_nucleon_strength
+    from cosmo_gpu.onthefly_cuda import CudaOperator, hamiltonian_cuda
+    from cosmo_gpu.operator_tables import hamiltonian_tables
+    from cosmo_gpu.spectroscopy import j2_interaction
+    from cosmo_gpu.truncation import make_truncation
+
+    space = load_model_space("spsdpf")
+    lo = build_basis(space, 12, 12, 0, 1, make_truncation(space, 12, 12, (0, 0)))
+    hi = build_basis(space, 12, 13, 1, -1, make_truncation(space, 12, 13, (1, 1)))
+    _, inter = _system(MG24)
+    gs = block_lanczos(hamiltonian_cuda(lo, inter).matvec, lo.dim, 1, CupyBackend())
+    psi = cp.asnumpy(gs.eigenvectors)
+    tj = j2_interaction(space)
+    single = one_nucleon_strength(
+        lo,
+        hi,
+        False,
+        cp.asarray(psi),
+        np.array([0]),
+        lambda t: CudaOperator(t).matvec,
+        hamiltonian_cuda(hi, inter).matvec,
+        hamiltonian_cuda(hi, tj).matvec,
+        CupyBackend(),
+        n_steps=20,
+    )
+    th_lo, th_hi = hamiltonian_tables(lo, inter), hamiltonian_tables(hi, inter)
+    s_lay, d_lay = cost_layout(th_lo, comm.size), cost_layout(th_hi, comm.size)
+    h, _ = distributed_cuda_operator(th_hi, comm, d_lay, d_lay)
+    j2, _ = distributed_cuda_operator(hamiltonian_tables(hi, tj), comm, d_lay, d_lay)
+    a, w = s_lay.start(comm.rank), s_lay.width(comm.rank)
+    dist = one_nucleon_strength(
+        lo,
+        hi,
+        False,
+        cp.ascontiguousarray(cp.asarray(psi[:, a : a + w])),
+        np.array([0]),
+        lambda t: distributed_cuda_operator(t, comm, s_lay, d_lay)[0].matvec,
+        h.matvec,
+        j2.matvec,
+        DistributedBackend(CupyBackend(), comm, d_lay),
+        n_steps=20,
+    )
+    assert len(dist) == len(single) > 0
+    for got, want in zip(dist, single, strict=True):
+        assert (got.orbit, got.jf2) == (want.orbit, want.jf2)
+        assert got.total == pytest.approx(want.total, rel=1e-11)
+        assert got.strength is not None
+        assert want.strength is not None
+        np.testing.assert_allclose(got.strength.energies, want.strength.energies, atol=1e-8)
