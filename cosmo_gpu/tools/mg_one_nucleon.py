@@ -5,7 +5,8 @@ three 24Mg states. Every final state of 23Mg and 25Mg comes from the dense all-s
 (5b); the one-nucleon path (``one_nucleon``) instead uses the lowest 50 final states from
 block Lanczos, strength functions for the rest, and pivot norms for the sum rules. Checks:
 
-* resolved spectroscopic factors of the 50 lowest final states against the dense ones;
+* resolved |<f||T||i>|^2 of the 50 lowest final states against the dense ones (limited by
+  the Lanczos residual over the level gap: 2.7e-10 at tol 1e-12);
 * both sum rules from the pivots (no final states needed);
 * strength-function moments 0 .. 2N - 1 against the dense distribution.
 
@@ -36,7 +37,7 @@ from cosmo_gpu.spectroscopy import addition_amplitudes, all_states, j2_interacti
 
 ROOT = Path(__file__).resolve().parents[1]
 N_INITIAL, N_FINAL, N_STEPS = 3, 50, 40
-OPTS = SolverOptions(tol=1e-12, ncv=160)
+OPTS = SolverOptions(tol=1e-13, ncv=160)  # resolved |amp|^2 error ~ residual / level gap
 
 
 def _system(a: int) -> tuple[MBasis, MSchemeInteraction]:
@@ -72,6 +73,11 @@ def _ops(
     )
 
 
+def _worse(worst: dict[str, float], key: str, value: float) -> None:
+    """Keep the largest deviation; a NaN counts as infinitely bad."""
+    worst[key] = max(worst[key], float("inf") if np.isnan(value) else value)
+
+
 def main(device: str) -> int:  # noqa: PLR0915 (one linear gate script)
     """Run the gate on the CPU or one GPU."""
     gpu = device == "gpu"
@@ -89,7 +95,7 @@ def main(device: str) -> int:  # noqa: PLR0915 (one linear gate script)
     ji2 = np.rint(2 * j_expectation(ini.eigenvectors, jop, mid_b.m2)).astype(np.int64)
     rec["initial_seconds"] = round(time.perf_counter() - t0, 1)
     space = mid_b.space
-    worst: dict[str, float] = {"S": 0.0, "sum_rule": 0.0, "moment": 0.0}
+    worst: dict[str, float] = {"resolved_amp2": 0.0, "sum_rule": 0.0, "moment": 0.0}
     for a, add in ((25, True), (23, False)):
         fb, fi = _system(a)
         be, h, j2, apply, (xp, jop) = _ops(gpu, fb, fi)
@@ -140,14 +146,33 @@ def main(device: str) -> int:  # noqa: PLR0915 (one linear gate script)
                             want = float(np.sum(exact[sel] * (f_e[sel] - e0) ** m))
                             have = float(np.sum(red * (c.strength.energies - e0) ** m))
                             scale = max(float(exact[sel].sum()), 1e-300) * spread**m
-                            worst["moment"] = max(worst["moment"], abs(have - want) / scale)
-                # resolved S of the 50 lowest final states (|.|^2: eigenvector signs differ)
-                worst["S"] = max(worst["S"], float(np.abs(got - exact[:N_FINAL]).max()))
+                            _worse(worst, "moment", abs(have - want) / scale)
+                # |<f||T||i>|^2 of the 50 lowest final states (squares: eigenvector signs differ)
+                dev = np.abs(got - exact[:N_FINAL])
+                if dev.max() >= worst["resolved_amp2"]:  # where, and how close its J neighbours
+                    f = int(np.argmax(dev))
+                    fin_sp = hi if add else lo
+                    fj = np.rint(2 * fin_sp.spins)
+                    same = np.flatnonzero((fj == fj[f]) & (np.arange(len(fj)) != f))
+                    gap = float(np.abs(fin_sp.energies[same] - fin_sp.energies[f]).min())
+                    rec[f"{a}Mg_worst_state"] = {
+                        "orbit": orb,
+                        "initial": i,
+                        "final": f,
+                        "two_j": int(fj[f]),
+                        "amp2": float(exact[f]),
+                        "dev": float(dev[f]),
+                        "same_j_gap_mev": gap,
+                        "lanczos_residual": float(be.to_host(np.asarray(fin.residuals))[f])
+                        if hasattr(fin, "residuals")
+                        else None,
+                    }
+                _worse(worst, "resolved_amp2", float(dev.max()))
                 st = State(dense[24].vectors[k], dense[24].basis, int(ji2[i]))
                 n_j = expectation(number(space, orb, False), st)
                 rule = (space.orbits[orb].j2 + 1 - n_j) if add else n_j
                 total = sum(c.total for c in cs) / (ji2[i] + 1)
-                worst["sum_rule"] = max(worst["sum_rule"], abs(total - rule))
+                _worse(worst, "sum_rule", abs(total - rule))
         print(a, rec[f"{a}Mg"], worst, flush=True)
     rec["worst"] = worst
     out = ROOT / "tools" / f"mg_one_nucleon_{device}.json"

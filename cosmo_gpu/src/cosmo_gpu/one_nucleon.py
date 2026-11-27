@@ -16,7 +16,11 @@ strengths of every J_f, and:
   the strength not in those states.
 
 Removal uses ``a~_(j mu) = (-1)^(j + mu) a_(j, -mu)``, a tensor of rank j:
-``<f||a~_j||i>``; the sum rules are ``sum_f |<f||a+_j||i>|^2 / (2 J_i + 1) = (2j + 1) - n_j`` and
+``<f||a~_j||i> = -(-1)^(j + J_i - J_f) <i||a+_j||f>`` (checked against the addition
+amplitudes); the removal spectroscopic factor is ``|<f||a~_j||i>|^2 / (2 J_i + 1)``, the same
+number as adding the nucleon to f. A basis at M lacks the states with J < |M|: the final basis
+should have the smallest |M| (the CLI picks it), or that strength is missing. The sum rules
+are ``sum_f |<f||a+_j||i>|^2 / (2 J_i + 1) = (2j + 1) - n_j`` and
 ``sum_f |<f||a~_j||i>|^2 / (2 J_i + 1) = n_j``.
 """
 
@@ -90,9 +94,13 @@ def _max_two_m(basis: MBasis) -> int:
     return int(basis.protons.sub_m2.max(initial=0) + basis.neutrons.sub_m2.max(initial=0))
 
 
-def _n_final_j(ji2: int, j2: int, mf2: int) -> int:
-    """Count the final J in J_i x j that a basis at 2M = ``mf2`` holds (J_f >= |M_f|)."""
-    return sum(1 for jf2 in range(abs(ji2 - j2), ji2 + j2 + 1, 2) if jf2 >= abs(mf2))
+def _n_final_j(ji2: int, j2: int, mf2: int, jmax2: int) -> int:
+    """Count the final J in J_i x j that a basis at 2M = ``mf2`` holds (|M_f| <= J_f <= J_max).
+
+    Capping at the basis's largest J matters: past it the J^2 run would only pick up the
+    initial state's J impurity (1e-8 at Lanczos tol 1e-8) as spurious parts.
+    """
+    return sum(1 for jf2 in range(abs(ji2 - j2), ji2 + j2 + 1, 2) if abs(mf2) <= jf2 <= jmax2)
 
 
 def _factor(add: bool, jf2: int, j2: int, ji2: int, mf2: int, m2: int, mi2: int) -> float:
@@ -147,10 +155,11 @@ def one_nucleon_strength(
     pivots = backend.zeros(len(meta), dst.dim)
     for r, block in enumerate(rows):
         pivots[r * n_i : (r + 1) * n_i] = block
+    jmax2 = _max_two_m(dst)
     n_values = np.array(
-        [_n_final_j(int(initial_j2[i]), space.orbits[o].j2, dst.m2) for o, i, _ in meta]
+        [_n_final_j(int(initial_j2[i]), space.orbits[o].j2, dst.m2, jmax2) for o, i, _ in meta]
     )
-    split = split_by_j(pivots, j2_matvec, backend, n_values, (abs(dst.m2), _max_two_m(dst)))
+    split = split_by_j(pivots, j2_matvec, backend, n_values, (abs(dst.m2), jmax2))
     jf2s = np.rint(2 * split.spins).astype(np.int64)
     norm2 = np.diag(backend.inner(split.vectors, split.vectors))
     strengths = lanczos_strengths(h_matvec, split.vectors, n_steps, backend) if n_steps else None

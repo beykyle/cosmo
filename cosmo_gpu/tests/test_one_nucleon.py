@@ -85,6 +85,11 @@ def test_removal_is_addition_reversed_and_closes_the_sum_rule(lo, hi, proton):
                 got += c.resolved**2
                 total += c.total
             np.testing.assert_allclose(got, ref[i, :] ** 2, rtol=0, atol=1e-10)
+            amp = sum(c.resolved for c in chans if c.orbit == orb and c.initial == i)
+            j2, ji2 = space.orbits[orb].j2, round(2 * high.spins[i])
+            jf2 = np.rint(2 * low.spins).astype(int)
+            sign = -((-1.0) ** ((j2 + ji2 - jf2) // 2))  # <f||a~||i> = -(-1)^(j+Ji-Jf) <i||a+||f>
+            np.testing.assert_allclose(amp, sign * ref[i, :], rtol=0, atol=1e-10)
             st = State(high.vectors[i], high.basis, round(2 * high.spins[i]))
             n_j = expectation(number(space, orb, proton), st)
             assert total / (st.j2 + 1) == pytest.approx(n_j, abs=1e-10)
@@ -133,3 +138,75 @@ def test_j_parts_sum_to_the_pivot_and_are_j_pure():
         ):
             exact = (c * (jf == j)) @ high.vectors
             assert np.linalg.norm(v - exact) < 1e-12 * max(1.0, np.linalg.norm(exact))
+
+
+def test_impure_initial_states_near_band_termination():
+    """19O (3 neutrons) to 20O: J_i x j reaches past 20O's largest J. Initial states from
+    Lanczos carry J impurity (here 1e-8 added by hand); the parts must still close."""
+    low, high = _spectrum("19O"), _spectrum("20O")
+    s_hi = build_system("20O", "sd", "usdb")
+    rng = np.random.default_rng(4)
+    vecs = low.vectors[:6] + 1e-8 * rng.standard_normal((6, low.basis.dim))
+    vecs /= np.linalg.norm(vecs, axis=1)[:, None]
+    ji2 = np.rint(2 * low.spins[:6]).astype(np.int64)
+    assert ji2.max() >= 9  # a 9/2+ among them: 9/2 + 5/2 = 7 > J_max(20O)
+    chans = one_nucleon_strength(
+        low.basis,
+        high.basis,
+        False,
+        vecs,
+        ji2,
+        lambda t: OnTheFlyOperator(t).matvec,
+        hamiltonian_operator(high.basis, s_hi.inter).matvec,
+        hamiltonian_operator(high.basis, j2_interaction(high.basis.space)).matvec,
+        NumpyBackend(),
+    )
+    space = low.basis.space
+    for i in range(6):
+        st = State(vecs[i], low.basis, int(ji2[i]))
+        for orb in range(space.n_orbits):
+            total = sum(c.total for c in chans if c.orbit == orb and c.initial == i)
+            want = space.orbits[orb].j2 + 1 - expectation(number(space, orb, False), st)
+            assert total / (st.j2 + 1) == pytest.approx(want, abs=1e-7)
+
+
+def test_missing_j_values_are_caught():
+    from cosmo_gpu.operator_tables import CREATE_N, transfer_tables
+    from cosmo_gpu.strength import split_by_j
+
+    low, high = _spectrum("20Ne"), _spectrum("21Ne")
+    space = low.basis.space
+    k = int(np.flatnonzero((space.morb_orbit == 1) & (space.morb_m2 == 1))[0])
+    p = OnTheFlyOperator(transfer_tables(high.basis, low.basis, CREATE_N, [k], [0], [1.0]))
+    piv = p.matvec(low.vectors[1:2])  # a 2+ state times d5/2: five final J
+    j2op = hamiltonian_operator(high.basis, j2_interaction(space))
+    with pytest.raises(ValueError, match="n_values"):
+        split_by_j(piv, j2op.matvec, NumpyBackend(), np.array([3]), (1, 21))
+
+
+def test_remainder_equals_the_dense_strength_above_the_resolved_states():
+    """With only the 10 lowest final states given, each J_f's remainder is the dense strength
+    of all the other final states of that J_f (not just total minus resolved by construction)."""
+    low, high = _spectrum("20Ne"), _spectrum("21Ne")
+    s_hi = build_system("21Ne", "sd", "usdb")
+    jf2_all = np.rint(2 * high.spins).astype(np.int64)
+    chans = one_nucleon_strength(
+        low.basis,
+        high.basis,
+        False,
+        low.vectors[:2],
+        np.rint(2 * low.spins[:2]).astype(np.int64),
+        lambda t: OnTheFlyOperator(t).matvec,
+        hamiltonian_operator(high.basis, s_hi.inter).matvec,
+        hamiltonian_operator(high.basis, j2_interaction(high.basis.space)).matvec,
+        NumpyBackend(),
+        final=high.vectors[:10],
+        final_j2=jf2_all[:10],
+    )
+    space = low.basis.space
+    for orb in range(space.n_orbits):
+        ref = addition_amplitudes(space, orb, False, low, high)
+        for c in (c for c in chans if c.orbit == orb):
+            rest = (jf2_all == c.jf2) & (np.arange(len(jf2_all)) >= 10)
+            want = float(np.sum(ref[rest, c.initial] ** 2))
+            assert c.remainder == pytest.approx(want, abs=1e-10)

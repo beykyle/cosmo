@@ -67,6 +67,24 @@ def test_only_levels_runs_on_several_tasks(monkeypatch):
     [
         ["transfer", "20Ne", "21Ne", "sd", "usdb", "--initial", "2", "--resolved", "4"],
         ["transfer", "21Ne", "20Ne", "sd", "usdb", "--resolved", "3", "--steps", "5"],
+        ["transfer", "21Ne", "22Ne", "sd", "usdb", "--m2", "1", "--resolved", "0"],
+        [
+            "transfer",
+            "16O",
+            "17O",
+            "spsdpf",
+            "fsu9",
+            "--parity",
+            "1",
+            "--hw",
+            "0:0",
+            "--final-hw",
+            "1:1",
+            "--resolved",
+            "2",
+            "--steps",
+            "3",
+        ],
     ],
 )
 def test_transfer_command_closes_the_sum_rules(capsys: pytest.CaptureFixture[str], argv):
@@ -78,3 +96,14 @@ def test_transfer_command_closes_the_sum_rules(capsys: pytest.CaptureFixture[str
         got = float(line.split("sum G")[1].split()[0])
         want = float(line.split("(rule")[1].rstrip(")"))
         assert got == pytest.approx(want, abs=1e-9)
+
+
+def test_transfer_removal_s_equals_sf_of_the_reverse(capsys: pytest.CaptureFixture[str]):
+    """Removal from 20Ne to 19F prints the same S as adding a proton to 19F (sf)."""
+    assert main(["transfer", "20Ne", "19F", "sd", "usdb", "--resolved", "3"]) == 0
+    out = capsys.readouterr().out
+    removal = sorted(float(x.split("S")[-1]) for x in out.splitlines() if " Ex " in x)
+    assert main(["sf", "19F", "20Ne", "sd", "usdb", "-n", "3"]) == 0
+    sf = capsys.readouterr().out
+    to_gs = sorted(float(x.split()[-1]) for x in sf.splitlines() if "-> 0+(1)" in x)
+    assert removal == pytest.approx(to_gs, abs=2e-6)

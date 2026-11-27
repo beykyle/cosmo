@@ -593,6 +593,23 @@ def transfer_tables(
     c_ = np.asarray(c, dtype=np.int32).ravel()
     a_ = np.asarray(a, dtype=np.int32).ravel()
     v_ = np.asarray(v, dtype=np.float64).ravel()
+    if not len(c_) == len(a_) == len(v_):
+        msg = f"c, a and v must have one entry per term (got {len(c_)}, {len(a_)}, {len(v_)})"
+        raise ValueError(msg)
+    if len(v_) == 0:  # the zero operator: no tasks
+        return assemble(dst, src, None, None, 0, 0, {})
+    nm = src.space.n_morbits
+    used = {
+        CREATE_P: (c_,),
+        CREATE_N: (c_,),
+        ANNIHILATE_P: (a_,),
+        ANNIHILATE_N: (a_,),
+        CX_PN: (c_, a_),
+        CX_NP: (c_, a_),
+    }[kind]
+    if any(int(x.min()) < 0 or int(x.max()) >= nm for x in used):
+        msg = f"m-orbit indices must lie in [0, {nm})"
+        raise ValueError(msg)
     none = np.full(len(v_), NONE, dtype=np.int32)
     z = src.protons.n_particles
     # per term: (proton move, neutron move) and the sign from passing the proton string

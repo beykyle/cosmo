@@ -317,3 +317,71 @@ def test_distributed_block_strength_functions_match_single():
         for got, want in zip(res, single, strict=True):
             np.testing.assert_allclose(got.energies, want.energies, rtol=0, atol=1e-9)
             np.testing.assert_allclose(got.weights, want.weights, rtol=1e-9, atol=1e-12)
+
+
+def test_distributed_one_nucleon_matches_single():
+    """Pivots, J split (with its reorthogonalized J^2 runs), strength functions and resolved
+    amplitudes on thread ranks: 20Ne -> 21Ne (sd), both bases split by cost."""
+    from cosmo_gpu.one_nucleon import one_nucleon_strength
+    from cosmo_gpu.spectroscopy import all_states, j2_interaction
+
+    lo, hi = build_system("20Ne"), build_system("21Ne")
+    a, b = all_states(lo.basis, lo.inter), all_states(hi.basis, hi.inter)
+    ji2 = np.rint(2 * a.spins[:2]).astype(np.int64)
+    jf2 = np.rint(2 * b.spins[:5]).astype(np.int64)
+    th_lo, th_hi = hamiltonian_tables(lo.basis, lo.inter), hamiltonian_tables(hi.basis, hi.inter)
+    tj = hamiltonian_tables(hi.basis, j2_interaction(hi.basis.space))
+    single = one_nucleon_strength(
+        lo.basis,
+        hi.basis,
+        False,
+        a.vectors[:2],
+        ji2,
+        lambda t: OnTheFlyOperator(t).matvec,
+        OnTheFlyOperator(th_hi).matvec,
+        OnTheFlyOperator(tj).matvec,
+        NumpyBackend(),
+        n_steps=8,
+        final=b.vectors[:5],
+        final_j2=jf2,
+    )
+    lock = threading.Lock()
+
+    def rank(comm: ThreadComm):
+        s_lay, d_lay = cost_layout(th_lo, comm.size), cost_layout(th_hi, comm.size)
+        h = dist_h(th_hi, comm, lock, d_lay)
+        j2 = dist_h(tj, comm, lock, d_lay)
+
+        def apply(t):
+            d0, d1 = d_lay.blocks(comm.rank)
+            op = LockedOperator(OnTheFlyOperator(restrict_tables(t, d0, d1)), lock)
+            return DistributedOperator(op, comm, s_lay, d_lay).matvec
+
+        sa, sw = s_lay.start(comm.rank), s_lay.width(comm.rank)
+        da, dw = d_lay.start(comm.rank), d_lay.width(comm.rank)
+        return one_nucleon_strength(
+            lo.basis,
+            hi.basis,
+            False,
+            np.ascontiguousarray(a.vectors[:2, sa : sa + sw]),
+            ji2,
+            apply,
+            h.matvec,
+            j2.matvec,
+            DistributedBackend(NumpyBackend(), comm, d_lay),
+            n_steps=8,
+            final=np.ascontiguousarray(b.vectors[:5, da : da + dw]),
+            final_j2=jf2,
+        )
+
+    for res in run_ranks(3, rank):
+        assert len(res) == len(single)
+        for got, want in zip(res, single, strict=True):
+            assert (got.orbit, got.initial, got.jf2) == (want.orbit, want.initial, want.jf2)
+            assert got.total == pytest.approx(want.total, rel=1e-11)
+            np.testing.assert_allclose(got.resolved, want.resolved, rtol=0, atol=1e-11)
+            assert got.strength is not None
+            assert want.strength is not None
+            np.testing.assert_allclose(
+                got.strength.energies, want.strength.energies, rtol=0, atol=1e-9
+            )
