@@ -125,6 +125,17 @@ class HamiltonianSpec:
     name: str
     valence_space: str
     files: tuple[InteractionFile, ...]
+    lawson: float = 0.0  # CoSMo's ``Lawson="beta"`` attribute: beta_cm O added on reading
+
+    @property
+    def builtin_lawson(self) -> float:
+        """beta_cm (MeV, KSHELL's units) of the Lawson term this Hamiltonian already carries.
+
+        Either the ``Lawson`` attribute or a center-of-mass file (``com.int``, the Strasbourg
+        4He-core operator, equal to ``center_of_mass.cm_interaction``) added with a scale.
+        """
+        files = sum(f.tbme_scale for f in self.files if f.path.stem.lower() == "com")
+        return self.lawson + files
 
 
 def default_interactions_dir() -> Path:
@@ -233,7 +244,12 @@ def parse_hamiltonian(h: ET.Element, interactions_dir: Path | None = None) -> Ha
     if not files:
         msg = f"hamiltonian {name}: only OXBASH <file> entries are supported"
         raise NotImplementedError(msg)
-    return HamiltonianSpec(name=name, valence_space=h.get("valencespace", ""), files=tuple(files))
+    return HamiltonianSpec(
+        name=name,
+        valence_space=h.get("valencespace", ""),
+        files=tuple(files),
+        lawson=float(h.get("Lawson", "0") or 0.0),
+    )
 
 
 def load_hamiltonian_spec(

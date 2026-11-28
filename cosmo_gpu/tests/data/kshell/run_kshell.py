@@ -63,6 +63,9 @@ CASES = [
     Case("20Ne_1hw-", "20Ne", "fsu9_A20.snt", 10, 10, -1, (1, 1)),
     Case("22Na_1hw-", "22Na", "fsu9_A22.snt", 11, 11, -1, (1, 1), slow=True),
     Case("20Ne_1hw-_cm10", "20Ne", "fsu9_A20.snt", 10, 10, -1, (1, 1), beta_cm=10.0),
+    # 4He core: KSHELL folds the core into H_cm as cosmo_gpu does (PSDPF without com.int)
+    Case("17O_psdpf_1hw-_cm10", "17O", "psdpf_A17.snt", 6, 7, -1, (1, 1), beta_cm=10.0),
+    Case("20Ne_psdpf_1hw-_cm10", "20Ne", "psdpf_A20.snt", 8, 8, -1, (1, 1), beta_cm=10.0),
     # stage-5 checks at scale (several GPUs); a full CPU node each: tools/kshell/kshell_case.sb
     Case("24Mg_1-3hw-", "24Mg", "fsu9_A24.snt", 12, 12, -1, (1, 3), slow=True, max_lanc_vec=80),
     # stage-5 pf ladder below the 56Ni gate (full pf, KB3G): D = 1.1e8 and 3.5e8
@@ -241,6 +244,8 @@ def run_case(kshell_bin: Path, case: Case) -> dict[str, object]:
     converged = "H converged" in text
     m2, evals, jj = read_wav_header(wav)
     extra: dict[str, object] = {"occupations": read_occupations(text)}
+    if case.beta_cm:  # per-state <H_cm> as printed (5 decimals), in eigenvalue order
+        extra["hcm"] = [float(x) for x in re.findall(r"<Hcm>:\s*(-?[\d.]+)", text)]
     if case.transit:
         extra["transit"] = run_transit(kshell_bin, case, work)
     return {

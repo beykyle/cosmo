@@ -1,4 +1,4 @@
-"""Center-of-mass operator and the Lawson term (spsdpf, no core)."""
+"""Center-of-mass operator and the Lawson term, without and with an inert core."""
 
 from __future__ import annotations
 
@@ -68,9 +68,73 @@ def test_levels_report_h_and_n_cm(spsdpf):
     np.testing.assert_allclose(lev.energies, plain.energies, atol=0.02)
 
 
-def test_spaces_with_a_core_are_refused():
-    with pytest.raises(NotImplementedError, match="core"):
-        cm_interaction(load_model_space("sd"))
+def _o_dense(space, z, n, parity, hw, rules=()):
+    b = build_basis(space, z, n, None, parity, make_truncation(space, z, n, hw, rules))
+    return b, expand_to_csr(hamiltonian_tables(b, cm_interaction(space))).toarray()
+
+
+def test_core_fold_equals_the_strasbourg_com_int():
+    """CoSMo's psdpf Hamiltonian adds 10 x com.int ("CDM.HE4.JANV-2008"): the same operator
+    as the core-folded O, to the file's six printed digits."""
+    import dataclasses
+
+    from cosmo_gpu.onthefly import hamiltonian_operator
+
+    space = load_model_space("psdpf")
+    spec = load_hamiltonian_spec("psdpf", "psdpf")
+    com = next(f for f in spec.files if f.path.stem == "com")
+    one = dataclasses.replace(spec, files=(dataclasses.replace(com, spe_scale=1, tbme_scale=1),))
+    mine = cm_interaction(space)
+    for z, n in ((2, 2), (6, 7)):  # 8Be, 17O 1hw-
+        b = build_basis(space, z, n, None, -1, make_truncation(space, z, n, (1, 1)))
+        theirs = to_mscheme(read_interaction(one, space, z + n))
+        x = np.random.default_rng(1).standard_normal((3, b.dim))
+        got = hamiltonian_operator(b, mine).matvec(x)
+        want = hamiltonian_operator(b, theirs).matvec(x)
+        assert float(np.abs(got - want).max() / np.abs(want).max()) < 1e-5
+
+
+def test_inert_4he_core_equals_coreless_with_0s_held_full():
+    """psdpf (4He core, folded) and spsdpf with 0s held full are the same P O P: same spectra."""
+    from cosmo_gpu.truncation import parse_rejection
+
+    psdpf, spsdpf = load_model_space("psdpf"), load_model_space("spsdpf")
+    full_0s = (parse_rejection("0s1:pn:4:4", spsdpf),)
+    for zv, nv, par, hw in ((4, 4, -1, (1, 1)), (6, 6, 1, (0, 0)), (4, 5, -1, (1, 1))):
+        bc, oc = _o_dense(psdpf, zv, nv, par, hw)
+        bf, of = _o_dense(spsdpf, zv + 2, nv + 2, par, hw, full_0s)
+        assert bc.dim == bf.dim
+        np.testing.assert_allclose(sla.eigvalsh(oc), sla.eigvalsh(of), rtol=0, atol=1e-10)
+
+
+def test_one_major_shell_above_a_closed_core_has_o_zero():
+    """sd (16O core) and psdpf at 0hw (sd only above full p): no CM excitation is possible."""
+    _, o = _o_dense(load_model_space("sd"), 1, 2, 1, None)
+    assert float(np.abs(o).max()) < 1e-12
+    _, o = _o_dense(load_model_space("psdpf"), 6, 6, 1, (0, 0))
+    assert float(np.abs(sla.eigvalsh(o)).max()) < 1e-10
+
+
+def test_core_orbits_and_non_closed_cores():
+    from cosmo_gpu.center_of_mass import core_orbits
+
+    assert [o.name for o in core_orbits(load_model_space("psdpf"), True)] == ["0s1"]
+    assert [o.name for o in core_orbits(load_model_space("sd"), False)] == ["0s1", "0p3", "0p1"]
+    with pytest.warns(UserWarning, match="oscillator shells"):  # zbm: 12C core, 0p3/2 closed
+        cm_interaction(load_model_space("zbm"))
+
+
+def test_builtin_lawson_terms():
+    """psdpf carries 10 x com.int and fsux a Lawson attribute: --lawson is refused, and the
+    levels report N_cm with E unshifted, as CoSMo prints them."""
+    assert load_hamiltonian_spec("psdpf", "psdpf").builtin_lawson == 10.0
+    assert load_hamiltonian_spec("fsux", "spsdpfg9").lawson == 10.0
+    assert load_hamiltonian_spec("usdb", "sd").builtin_lawson == 0.0
+    with pytest.raises(ValueError, match="already carries a Lawson term"):
+        compute_levels("17O", "psdpf", "psdpf", 2, -1, hw=(1, 1), beta_cm=5.0)
+    lev = compute_levels("17O", "psdpf", "psdpf", 6, -1, hw=(1, 1))
+    assert lev.n_cm is not None
+    assert float(np.abs(lev.n_cm[:3]).max()) < 1e-2  # the lowest states are not spurious
 
 
 def test_cm_spectrum_in_complete_0_to_2hw_spaces():

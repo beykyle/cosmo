@@ -134,7 +134,8 @@ def load_interaction(
     space = load_model_space(space_name)
     spec = load_hamiltonian_spec(hamiltonian, space_name)
     zv, nv = Z - space.core_z, N - space.core_n
-    return space, zv, nv, to_mscheme(read_interaction(spec, space, zv + nv, cosmo_float32))
+    inter = to_mscheme(read_interaction(spec, space, zv + nv, cosmo_float32))
+    return space, zv, nv, with_lawson(inter, space, spec.lawson)  # CoSMo's Lawson attribute
 
 
 def _levels_multi_gpu(
@@ -211,7 +212,10 @@ def compute_levels(
     ``beta_cm`` (MeV) adds the Lawson term ``beta_cm O`` with ``O = A H_cm / hbar omega -
     3A/2`` (``center_of_mass``; KSHELL's ``beta_cm``, ``beta hbar omega / A``). The energies are
     then ``<H> = E - beta_cm <O>`` and ``Levels.n_cm = <O>/A``, as KSHELL reports them, where
-    the eigenvectors are at hand (not on several GPUs, where the raw ``E`` is returned).
+    the eigenvectors are at hand (not on several GPUs, where the raw ``E`` is returned). A
+    Hamiltonian that already carries a Lawson term (CoSMo's psdpf with ``com.int``, or a
+    ``Lawson`` attribute) refuses ``beta_cm``; its levels get ``n_cm`` with ``E`` unshifted,
+    as CoSMo reports them.
     """
     t: dict[str, float] = {}
     t0 = time.perf_counter()
@@ -222,7 +226,8 @@ def compute_levels(
             raise ValueError(msg)
         space, zv, nv = system.space, system.z_val, system.n_val
         coupled = read_interaction(system.hamiltonian, space, zv + nv, cosmo_float32)
-        inter = to_mscheme(coupled)
+        inter = with_lawson(to_mscheme(coupled), space, system.hamiltonian.lawson)
+        builtin = system.hamiltonian.builtin_lawson
         parity = system.parity if parity is None else parity
         m2 = system.m2 if m2 is None else m2
         hw, rules = system.hw, system.occupation
@@ -231,6 +236,15 @@ def compute_levels(
             nucleus, space_name, hamiltonian, snt, cosmo_float32
         )
         rules = tuple(parse_rejection(r, space) for r in rejections)
+        builtin = 0.0
+        if snt is None and hamiltonian is not None and space_name is not None:
+            builtin = load_hamiltonian_spec(hamiltonian, space_name).builtin_lawson
+    if beta_cm and builtin:
+        msg = (
+            f"the Hamiltonian already carries a Lawson term (beta_cm = {builtin:g} MeV); "
+            "--lawson would add a second one"
+        )
+        raise ValueError(msg)
     if beta_cm:
         inter = with_lawson(inter, space, beta_cm)
     t["interaction"] = time.perf_counter() - t0
@@ -252,22 +266,25 @@ def compute_levels(
     lev = _solve_levels(
         basis, inter, nev, matvec, solver or SolverOptions(), run or RunOptions(), t
     )
-    if beta_cm and lev.vectors is not None:
-        if matvec == "gpu" and basis.dim > DENSE_LIMIT:  # on the device, as the solve was
-            import cupy as cp
-
-            from cosmo_gpu.onthefly_cuda import hamiltonian_cuda
-
-            v = cp.asarray(lev.vectors)
-            ov = hamiltonian_cuda(basis, cm_interaction(space)).matvec(v)
-            expect = cp.asnumpy(cp.einsum("ij,ij->i", v, ov))
-            del v, ov
-        else:
-            o = hamiltonian_operator(basis, cm_interaction(space))
-            expect = np.einsum("ij,ij->i", lev.vectors, o.matvec(lev.vectors))
-        lev.energies = lev.energies - beta_cm * expect
+    if (beta_cm or builtin) and lev.vectors is not None:
+        expect = _cm_expectation(basis, lev.vectors, matvec == "gpu" and basis.dim > DENSE_LIMIT)
+        lev.energies = lev.energies - beta_cm * expect  # a built-in term stays in E, as CoSMo
         lev.n_cm = expect / (zv + nv)
     return lev
+
+
+def _cm_expectation(basis: MBasis, vectors: NDArray[np.float64], gpu: bool) -> NDArray[np.float64]:
+    """``<O>`` of every row of ``vectors`` (on the device when the solve was)."""
+    if gpu:
+        import cupy as cp
+
+        from cosmo_gpu.onthefly_cuda import hamiltonian_cuda
+
+        v = cp.asarray(vectors)
+        ov = hamiltonian_cuda(basis, cm_interaction(basis.space)).matvec(v)
+        return np.asarray(cp.asnumpy(cp.einsum("ij,ij->i", v, ov)), dtype=np.float64)
+    o = hamiltonian_operator(basis, cm_interaction(basis.space))
+    return np.asarray(np.einsum("ij,ij->i", vectors, o.matvec(vectors)), dtype=np.float64)
 
 
 def _solve_levels(
@@ -373,7 +390,8 @@ def _system_args(p: argparse.ArgumentParser) -> None:
         default=0.0,
         metavar="BETA_CM",
         help="add the Lawson term BETA_CM * (A H_cm / hw - 3A/2), BETA_CM in MeV as KSHELL's "
-        "beta_cm (beta hw / A); spaces without a core",
+        "beta_cm (= beta hw / A; Gloeckner-Lawson beta = 10 with hw = 41 A^-1/3 is "
+        "410 A^-4/3); an inert core is folded in as KSHELL does",
     )
     p.add_argument(
         "--cosmo-float32",

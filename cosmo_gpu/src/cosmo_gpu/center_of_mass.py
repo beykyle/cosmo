@@ -16,8 +16,17 @@ particle up and one down by one major shell survive (twice), and no complex arit
 needed. The orbits' radial functions follow ``operators.ho_radial`` (positive at the origin),
 which must be the convention of the interaction the term is added to.
 
-Only spaces without an inert core are supported: with a core the center-of-mass motion of
-the core nucleons enters as well, which this code does not model.
+With an inert core (KSHELL's convention, and that of the Strasbourg ``com.int`` that CoSMo's
+psdpf Hamiltonian carries): the core orbits are the lowest oscillator orbits outside the
+valence space, filled with the core nucleons of each species (``core_orbits``). O is the
+operator of all A nucleons with the core frozen: the valence pair terms as above, and the
+core-valence pairs folded over the filled core into the one-body part,
+``sum_c <c v|f|c v'> - <c v|f|v' c>`` (exchange for like nucleons only). The direct part
+vanishes (rho and pi are odd), and the exchange part is a scalar that only reaches the shell
+just above the core, so it is diagonal (4He: it lowers 0p from 1 to 0). The constant left out
+(core 2n + l plus core-core pairs) is O of the core alone: 0 for a closed oscillator-shell core,
+whose center of mass is in its ground state. Excitations out of the core are not in the space,
+so the spurious states are not exactly at 0, A, 2A: the usual inert-core approximation.
 """
 
 from __future__ import annotations
@@ -29,7 +38,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from cosmo_gpu.interaction import ZERO_TOL, MSchemeInteraction
-from cosmo_gpu.modelspace import ModelSpace
+from cosmo_gpu.modelspace import ModelSpace, Orbit
 from cosmo_gpu.operators import _ls_matrix, gaunt
 
 
@@ -92,23 +101,109 @@ def _missing_orbits(space: ModelSpace) -> list[str]:
     ]
 
 
-def cm_interaction(space: ModelSpace) -> MSchemeInteraction:
-    """``O = A H_cm / hbar omega - 3A/2`` as a pn m-scheme operator (no core)."""
-    if space.core_z or space.core_n:
-        msg = (
-            f"the center-of-mass term needs a space without an inert core ({space.name} has "
-            f"Z={space.core_z}, N={space.core_n})"
-        )
+HO_CLOSED = (0, 2, 8, 20, 40, 70, 112)  # nucleons of one species filling whole oscillator shells
+
+
+def core_orbits(space: ModelSpace, proton: bool) -> list[Orbit]:
+    """Return the core orbits of one species by KSHELL's rule (``set_core_orbit``).
+
+    Oscillator shells N = 0, 1, ... in turn; within a shell n ascending (l descending) and
+    j = l + 1/2 before l - 1/2; orbits of the valence space are skipped; filled until they
+    hold the species' core nucleons.
+
+    Raises
+    ------
+    ValueError
+        If the orbits cannot hold exactly the core nucleons (a core with a hole).
+    """
+    want = space.core_z if proton else space.core_n
+    have = {(o.n, o.l, o.j2) for o in space.orbits}
+    out: list[Orbit] = []
+    count = 0
+    big_n = 0
+    while count < want:
+        for n in range(big_n // 2 + 1):
+            l = big_n - 2 * n
+            for j2 in (2 * l + 1, 2 * l - 1):
+                if j2 < 1 or (n, l, j2) in have or count >= want:
+                    continue
+                out.append(Orbit(f"{n}{'spdfghi'[l]}{j2}", n, l, j2, -1 - len(out)))
+                count += j2 + 1
+        big_n += 1
+    if count != want:
+        msg = f"{space.name}: no closed set of core orbits holds {want} nucleons"
+        raise ValueError(msg)
+    return out
+
+
+def _core_fold(space: ModelSpace) -> NDArray[np.float64]:
+    """One-body diagonal of O per valence m-orbit, core-valence pairs folded over the core.
+
+    Raises
+    ------
+    ValueError
+        If the fold has an off-diagonal part (a core shape this code does not expect).
+    """
+    e = np.array([2 * o.n + o.l for o in space.orbits])[space.morb_orbit].astype(np.float64)
+    cores = {True: core_orbits(space, True), False: core_orbits(space, False)}
+    union = {(o.n, o.l, o.j2): o for c in cores.values() for o in c}
+    ext = ModelSpace(f"{space.name}+core", (*union.values(), *space.orbits), 0, 0)
+    n_core = ext.n_morbits - space.n_morbits
+    F = _pair_operator(ext)
+    v = np.arange(n_core, ext.n_morbits)
+    fold = np.zeros((2, space.n_morbits, space.n_morbits))  # species of the valence nucleon
+    for s, proton in enumerate((True, False)):
+        for other in (True, False):
+            names = {(o.n, o.l, o.j2) for o in cores[other]}
+            sel = [k for k in range(n_core) if _key(ext, k) in names]
+            for c in sel:
+                fold[s] += F[c, v][:, c, v]  # direct <c v|f|c v'>
+                if other == proton:
+                    fold[s] -= F[c, v][:, v, c]  # exchange
+    off = np.abs(fold - np.einsum("sii->si", fold)[:, :, None] * np.eye(space.n_morbits)).max()
+    if off > 1e-12:
+        msg = f"{space.name}: the core fold of O is not diagonal (largest off-diagonal {off:.2e})"
+        raise ValueError(msg)
+    diag = np.einsum("sii->si", fold)
+    if np.abs(diag[0] - diag[1]).max() > 1e-12:
+        msg = f"{space.name}: proton and neutron cores differ; O would differ by species"
         raise NotImplementedError(msg)
-    missing = _missing_orbits(space)
+    out: NDArray[np.float64] = e + diag[0]
+    return out
+
+
+def _key(space: ModelSpace, k: int) -> tuple[int, int, int]:
+    o = space.orbits[space.morb_orbit[k]]
+    return (o.n, o.l, o.j2)
+
+
+def cm_interaction(space: ModelSpace) -> MSchemeInteraction:
+    """``O = A H_cm / hbar omega - 3A/2`` as a pn m-scheme operator, inert core folded in."""
+    for proton, n_core in ((True, space.core_z), (False, space.core_n)):
+        if n_core not in HO_CLOSED and n_core:
+            warnings.warn(
+                f"{space.name}: a core of {n_core} {'protons' if proton else 'neutrons'} does not "
+                "fill whole oscillator shells: its center of mass is not in its ground state, "
+                "and O is off by a constant",
+                stacklevel=2,
+            )
+    missing = [m for m in _missing_orbits(space) if not _in_core(space, m)]
     if missing:
         warnings.warn(
             f"{space.name} lacks {', '.join(missing)} of its oscillator shells: the "
             "center-of-mass motion is not separable there, and N_cm is only approximate",
             stacklevel=2,
         )
-    e = np.array([2 * o.n + o.l for o in space.orbits])[space.morb_orbit].astype(np.float64)
-    return pair_interaction(space, e, _pair_operator(space))
+    spe = _core_fold(space)
+    return pair_interaction(space, spe, _pair_operator(space))
+
+
+def _in_core(space: ModelSpace, name: str) -> bool:
+    """Whether an orbit named like ``_missing_orbits`` output ("0s1/2") is a core orbit."""
+    if not (space.core_z or space.core_n):
+        return False
+    core = {f"{o.n}{'spdfghi'[o.l]}{o.j2}/2" for p in (True, False) for o in core_orbits(space, p)}
+    return name in core
 
 
 def pair_interaction(

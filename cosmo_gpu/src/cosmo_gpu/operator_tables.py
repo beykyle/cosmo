@@ -215,7 +215,7 @@ def jump_tables(
         MODE_CREATE: ~no_c & no_a,
         MODE_IDENTITY: no_c & no_a,
     }
-    modes = [m for m, sel in kinds.items() if sel.any()]
+    modes = [m for m, sel in kinds.items() if sel.any()] or [MODE_PAIR]  # no moves: empty tables
     if len(modes) != 1:
         msg = "a move set must hold moves of one kind (pair, a, a+ or identity)"
         raise ValueError(msg)

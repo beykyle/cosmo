@@ -27,7 +27,10 @@ TARGETS: list[tuple[str, str, tuple[int, ...] | None]] = [
     ("usdb", "sd", None),
     ("kb3g", "fp", None),
     ("fsu9", "spsdpf", (20, 22, 24, 28, 33)),
+    ("psdpf", "psdpf", (17, 20)),  # without its com.int: KSHELL adds its own H_cm (beta_cm)
 ]
+#: Center-of-mass files left out of the conversion: the KSHELL runs add H_cm themselves.
+CM_FILES = ("com",)
 
 
 def write_sp(space: ModelSpace, path: Path) -> None:
@@ -155,6 +158,9 @@ def main() -> int:
             write_sp(space, sp)
             converted = []
             for k, f in enumerate(spec.files):
+                if f.path.stem.lower() in CM_FILES:
+                    print(f"{ham}: left out {f.path.name} (center of mass)")
+                    continue
                 out = tmp / f"{ham}_{k}.snt"
                 nushell2snt(kshell_bin, sp, fix_line_count(f.path, tmp), out)
                 converted.append((Snt(out), f))

@@ -38,7 +38,12 @@ Stages 1 (CPU reference), 0b (GPU smoke test), 2 (operator layer), 3 (on-the-fly
 - every state of a small space (D up to about 6 x 10^4) by dense diagonalization of H + alpha J^2
   with exact J sectors, batched spectroscopic amplitudes and both sum rules
   (`spectroscopy.py`): 23Mg, 24Mg, 25Mg sd in 2.1 h on one CPU node, sum rules to 1e-11;
-- the Lawson term (`--lawson BETA_CM`, KSHELL's beta_cm), checked against KSHELL.
+- the Lawson term (`--lawson BETA_CM`, KSHELL's beta_cm), with an inert core folded in as
+  KSHELL does (equal to the Strasbourg `com.int` that CoSMo's psdpf Hamiltonian carries);
+  Hamiltonians that already carry one (psdpf, CoSMo's `Lawson=` attribute) apply it on
+  reading, refuse a second `--lawson` and report N_cm per level;
+- one-nucleon addition and removal strength (`transfer`): rectangular operator tables,
+  J-resolved Lanczos strength functions, resolved spectroscopic factors and sum rules.
 
 Agreement with CoSMo, to its printed precision (`tests/test_cosmo_*.py`):
 - sd USDB: 18O, 19O, 20Ne, 22Na, 24Mg, 25Mg, 26Al and 28Si;

@@ -110,6 +110,12 @@ def test_no_protons_and_empty_or_bad_terms():
         transfer_tables(dst, src, CREATE_N, [0, 1], [0], [1.0])
     with pytest.raises(ValueError, match="permutation"):
         src.permuted(np.arange(src.n_blocks - 1))
+    from cosmo_gpu.operator_tables import jump_tables
+
+    none = jump_tables(
+        src.protons, src.protons, src.space, make_moves(src.space, np.zeros((0, 2), np.int32))
+    )
+    assert len(none.src) == 0  # a Hamiltonian without pn terms has empty jump tables
 
 
 def test_applied_on_the_fly_equals_stored():
