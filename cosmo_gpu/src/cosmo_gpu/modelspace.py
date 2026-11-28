@@ -118,6 +118,10 @@ class InteractionFile:
     tbme_scale: float = 1.0
 
 
+#: Interaction files that are the center-of-mass operator O (``center_of_mass``), by stem.
+CM_FILES = ("com", "spsdpfcm")
+
+
 @dataclass(frozen=True)
 class HamiltonianSpec:
     """A named Hamiltonian from the CoSMo catalogue: its valence space and files."""
@@ -131,10 +135,11 @@ class HamiltonianSpec:
     def builtin_lawson(self) -> float:
         """beta_cm (MeV, KSHELL's units) of the Lawson term this Hamiltonian already carries.
 
-        Either the ``Lawson`` attribute or a center-of-mass file (``com.int``, the Strasbourg
-        4He-core operator, equal to ``center_of_mass.cm_interaction``) added with a scale.
+        Either the ``Lawson`` attribute or a center-of-mass file added with a scale (``CM_FILES``:
+        psdpf's ``com.int``, the Strasbourg 4He-core operator, and the spsdpf Hamiltonians'
+        ``spsdpfcm.int``; both equal ``center_of_mass.cm_interaction`` to their printed digits).
         """
-        files = sum(f.tbme_scale for f in self.files if f.path.stem.lower() == "com")
+        files = sum(f.tbme_scale for f in self.files if f.path.stem.lower() in CM_FILES)
         return self.lawson + files
 
 

@@ -233,3 +233,38 @@ def test_a_wrong_initial_j_raises():
                 low.basis, j2_interaction(low.basis.space)
             ).matvec,
         )
+
+
+def test_converged_peaks_are_eigenstates_with_their_exact_strength():
+    """Reorthogonalized strength functions: every Ritz value with a small residual is a final
+    state of that J, and its weight is that state's exact strength (20Ne -> 21Ne, dense)."""
+    low, high = _spectrum("20Ne"), _spectrum("21Ne")
+    s_hi = build_system("21Ne", "sd", "usdb")
+    jf2_all = np.rint(2 * high.spins).astype(np.int64)
+    chans = one_nucleon_strength(
+        low.basis,
+        high.basis,
+        False,
+        low.vectors[:1],
+        np.rint(2 * low.spins[:1]).astype(np.int64),
+        lambda t: OnTheFlyOperator(t).matvec,
+        hamiltonian_operator(high.basis, s_hi.inter).matvec,
+        hamiltonian_operator(high.basis, j2_interaction(high.basis.space)).matvec,
+        NumpyBackend(),
+        initial_j2_matvec=hamiltonian_operator(low.basis, j2_interaction(low.basis.space)).matvec,
+        n_steps=60,
+        reorthogonalize=True,
+        final=high.vectors,
+        final_j2=jf2_all,
+    )
+    n_conv = 0
+    for c in chans:
+        assert c.strength is not None
+        conv = c.strength.converged(1e-6)
+        exact = c.resolved**2  # every final state given: exact strength per state
+        for e, w in zip(c.strength.energies[conv], c.strength.weights[conv], strict=True):
+            f = int(np.argmin(np.abs(high.energies - e) + 1e9 * (jf2_all != c.jf2)))
+            assert abs(high.energies[f] - e) < 1e-8
+            assert w * c.scale == pytest.approx(exact[f], abs=1e-9)
+            n_conv += 1
+    assert n_conv >= 10  # the low states converge in 60 steps
