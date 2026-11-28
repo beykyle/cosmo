@@ -222,7 +222,10 @@ class MBasis:
         than being rebuilt beside the old one (1.3 GB per rank for 28Si spsdpf 1-3hw); this
         basis rebuilds its own on next use.
         """
-        if not np.array_equal(np.sort(order), np.arange(self.n_blocks)):
+        order = np.asarray(order)
+        if order.dtype.kind not in "iu" or not np.array_equal(
+            np.sort(order), np.arange(self.n_blocks)
+        ):
             msg = f"order must be a permutation of the {self.n_blocks} blocks"
             raise ValueError(msg)
         sizes = np.diff(self.block_offset)[order]

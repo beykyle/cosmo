@@ -46,6 +46,7 @@ from cosmo_gpu.operators import wigner_eckart
 from cosmo_gpu.strength import Strength, lanczos_strengths, split_by_j
 from cosmo_gpu.strength import _jj as jj
 
+PURE_SHARE = 0.99  # an initial state of good J keeps all but its impurity under the J filter
 THREEJ_SAFE = 1e-3  # below this the J_f part cannot be turned into a reduced strength at this M
 
 
@@ -139,10 +140,12 @@ def one_nucleon_strength(
     resolved amplitudes. ``orbits`` defaults to every orbit of the space; orbits that parity
     forbids give no channels.
 
-    The initial states are first projected onto their J (``_purify``): Lanczos states carry
+    The initial states are first projected onto their J (``_purify``, which raises if a state
+    keeps less than ``PURE_SHARE`` of its norm: a wrong ``initial_j2``). Lanczos states carry
     higher-J impurity (4e-10 in 44Ti at tol 1e-8), which the J^2 Krylov run of the split
     amplifies into parts of non-integral J. A final J that the triangle allows but whose 3j
-    factor vanishes at these M comes back as a channel with NaN ``scale`` and ``total``.
+    factor vanishes at these M, or that lies below |M_f| and so is absent from the final basis,
+    comes back as a channel with NaN ``scale`` and ``total``.
     """
     space = src.space
     add = dst.protons.n_particles + dst.neutrons.n_particles > (
@@ -173,7 +176,8 @@ def one_nucleon_strength(
     norm2 = np.diag(backend.inner(split.vectors, split.vectors))
     strengths = lanczos_strengths(h_matvec, split.vectors, n_steps, backend) if n_steps else None
     amps = None if final is None else backend.inner(final, split.vectors)  # (K, parts)
-    out: list[Channel] = _vanishing(meta, split.owner, jf2s, initial_j2, add, src, dst, jmax2)
+    n_final = 0 if final is None else int(final.shape[0])
+    out = _vanishing(meta, split.owner, jf2s, initial_j2, add, src, dst, jmax2, n_final)
     for c_, (owner, jf2) in enumerate(zip(split.owner, jf2s, strict=True)):
         orb, i, m2 = meta[int(owner)]
         j2 = space.orbits[orb].j2
@@ -197,7 +201,7 @@ def one_nucleon_strength(
                 remainder=remainder,
             )
         )
-    return out
+    return sorted(out, key=lambda c: (c.orbit, c.initial, c.jf2))
 
 
 def _purify(
@@ -221,6 +225,10 @@ def _purify(
                 backend.subtract_combine(w, np.eye(len(sel)) * jj(other), v)
                 v = backend.combine(np.eye(len(sel)) / (jj(ji2) - jj(other)), w)
         norm = np.sqrt(np.maximum(np.diag(backend.inner(v, v)), 1e-300))
+        before = np.sqrt(np.maximum(np.diag(backend.inner(out[sel], out[sel])), 1e-300))
+        if np.any(norm < PURE_SHARE * before):
+            msg = f"an initial state keeps less than {PURE_SHARE:.0%} of its norm at 2J = {ji2}"
+            raise ValueError(msg + ": its J (initial_j2) is wrong, or it has no good J")
         out[sel] = backend.combine(np.diag(1.0 / norm), v)
     return out
 
@@ -234,20 +242,24 @@ def _vanishing(
     src: MBasis,
     dst: MBasis,
     jmax2: int,
+    n_final: int,
 ) -> list[Channel]:
-    """NaN channels for the allowed final J whose 3j factor (nearly) vanishes at these M.
+    """NaN channels for the allowed final J that this M cannot measure.
+
+    Either J_f < |M_f| (no such state in the final basis) or its 3j factor (nearly) vanishes.
 
     Their part of the pivot is (nearly) zero, so the split drops it; without this channel
     that J's strength would be missing without notice (nonzero ``--m2``).
     """
     found = {(int(o), int(j)) for o, j in zip(owner, jf2s, strict=True)}
     out: list[Channel] = []
+    nan = float("nan")
     for r, (orb, i, m2) in enumerate(meta):
         j2, ji2 = src.space.orbits[orb].j2, int(initial_j2[i])
         for jf2 in range(abs(ji2 - j2), ji2 + j2 + 1, 2):
-            if not abs(dst.m2) <= jf2 <= jmax2 or (r, jf2) in found:
+            if jf2 > jmax2 or (r, jf2) in found:
                 continue
-            if abs(_factor(add, jf2, j2, ji2, dst.m2, m2, src.m2)) <= THREEJ_SAFE:
-                nan = float("nan")
-                out.append(Channel(orb, i, jf2, nan, nan, None, np.zeros(0), nan))
+            absent = jf2 < abs(dst.m2)  # not in a basis at this M at all
+            if absent or abs(_factor(add, jf2, j2, ji2, dst.m2, m2, src.m2)) <= THREEJ_SAFE:
+                out.append(Channel(orb, i, jf2, nan, nan, None, np.full(n_final, nan), nan))
     return out

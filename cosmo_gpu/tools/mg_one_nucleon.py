@@ -37,6 +37,7 @@ from cosmo_gpu.spectroscopy import addition_amplitudes, all_states, j2_interacti
 
 ROOT = Path(__file__).resolve().parents[1]
 N_INITIAL, N_FINAL, N_STEPS = 3, 50, 40
+GATE = {"resolved_amp2": 1e-10, "sum_rule": 1e-10, "moment": 1e-10}
 OPTS = SolverOptions(tol=1e-13, ncv=160)  # resolved |amp|^2 error ~ residual / level gap
 
 
@@ -176,11 +177,13 @@ def main(device: str) -> int:  # noqa: PLR0915 (one linear gate script)
                 _worse(worst, "sum_rule", abs(total - rule))
         print(a, rec[f"{a}Mg"], worst, flush=True)
     rec["worst"] = worst
+    rec["gate"] = GATE
+    rec["passed"] = all(worst[k] <= GATE[k] for k in GATE)
     out = ROOT / "tools" / f"mg_one_nucleon_{device}.json"
     out.write_text(json.dumps(rec, indent=1) + "\n")
     print(json.dumps(rec))
     del xp
-    return 0
+    return 0 if rec["passed"] else 1
 
 
 if __name__ == "__main__":
