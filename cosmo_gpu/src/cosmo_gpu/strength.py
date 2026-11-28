@@ -13,7 +13,7 @@ sums over final J and must be labelled as such.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import scipy.linalg as sla
@@ -33,6 +33,14 @@ class Strength:
     norm2: float  # |p|^2, the total strength
     energies: NDArray[np.float64]
     weights: NDArray[np.float64]
+    residuals: NDArray[np.float64] = field(default_factory=lambda: np.zeros(0))
+    """Ritz residual ``|H y_k - theta_k y_k| = beta_N |y_(N,k)|`` of each energy (MeV). With
+    full reorthogonalization a small residual marks an eigenstate, whose weight is then its
+    exact strength; without it, copies of converged states (ghosts) also appear."""
+
+    def converged(self, tol: float) -> NDArray[np.bool_]:
+        """Mask of the energies whose Ritz residual is below ``tol`` (MeV)."""
+        return np.asarray(self.residuals < tol)
 
     @property
     def n_steps(self) -> int:
@@ -66,12 +74,13 @@ class Strength:
         return np.asarray(kern @ self.weights, dtype=np.float64)
 
 
-def _strength(alpha: list[float], beta: list[float], norm2: float) -> Strength:
+def _strength(alpha: list[float], beta: list[float], norm2: float, last: float = 0.0) -> Strength:
+    """Ritz energies and weights of one recurrence; ``last`` is its final beta (residual)."""
     al, be = np.array(alpha), np.array(beta)
     if len(al) == 0:
         return Strength(al, be, norm2, np.zeros(0), np.zeros(0))
     theta, y = sla.eigh_tridiagonal(al, be) if len(al) > 1 else (al.copy(), np.ones((1, 1)))
-    return Strength(al, be, norm2, theta, norm2 * y[0, :] ** 2)
+    return Strength(al, be, norm2, theta, norm2 * y[0, :] ** 2, abs(last) * np.abs(y[-1, :]))
 
 
 def global_dim(backend: VectorBackend, rows: Array) -> int:
@@ -88,14 +97,17 @@ def _krylov(
     keep_basis: bool,
     breakdown: float,
     limits: NDArray[np.int64] | None = None,
-) -> tuple[list[list[float]], list[list[float]], NDArray[np.float64], Array | None]:
+) -> tuple[
+    list[list[float]], list[list[float]], NDArray[np.float64], Array | None, NDArray[np.float64]
+]:
     """Three-term Lanczos recurrences of every pivot row at once, one block matvec per step.
 
     Rows are independent: a row whose recurrence breaks down (``beta <= breakdown * max(1,
     |alpha|)``) is frozen at zero and stops recording. With ``keep_basis`` every row is fully
     reorthogonalized against its own earlier vectors (twice), and the basis (step-major:
     row ``r`` of step ``s`` at ``s * k + r``) is returned. ``limits`` caps the steps of each
-    row. Returns per-row alphas and betas, the pivots' squared norms and the basis.
+    row. Returns per-row alphas and betas, the pivots' squared norms, the basis and each row's
+    final beta (the norm of the residual it stopped with).
     """
     k = pivots.shape[0]
     dim = global_dim(backend, pivots)
@@ -109,6 +121,7 @@ def _krylov(
     alpha: list[list[float]] = [[] for _ in range(k)]
     beta: list[list[float]] = [[] for _ in range(k)]
     v_prev, b_prev = None, np.zeros(k)
+    last = np.zeros(k)
     for step in range(steps):
         if basis is not None:
             basis[step * k : (step + 1) * k] = v
@@ -128,6 +141,8 @@ def _krylov(
         stop = b <= breakdown * np.maximum(1.0, np.abs(a))
         if limits is not None:
             stop |= limits <= step + 1
+        ending = live & (stop | (step == steps - 1))
+        last[ending] = b[ending]
         live &= ~stop if step < steps - 1 else np.zeros(k, dtype=bool)
         for r in np.flatnonzero(live):
             beta[r].append(float(b[r]))
@@ -135,7 +150,7 @@ def _krylov(
             break
         v_prev, b_prev = v, np.where(live, b, 0.0)
         v = backend.combine(np.diag(np.where(live, 1.0 / np.where(live, b, 1.0), 0.0)), w)
-    return alpha, beta, norm2, basis
+    return alpha, beta, norm2, basis, last
 
 
 def lanczos_strengths(
@@ -150,8 +165,10 @@ def lanczos_strengths(
     Each step applies ``matvec`` once to all k rows (block throughput on the GPU kernel), but
     every row keeps its own tridiagonal, exactly as k separate runs of ``lanczos_strength``.
     """
-    alpha, beta, norm2, _ = _krylov(matvec, pivots, n_steps, backend, reorthogonalize, BREAKDOWN)
-    return [_strength(alpha[r], beta[r], float(norm2[r])) for r in range(len(alpha))]
+    alpha, beta, norm2, _, last = _krylov(
+        matvec, pivots, n_steps, backend, reorthogonalize, BREAKDOWN
+    )
+    return [_strength(alpha[r], beta[r], float(norm2[r]), last[r]) for r in range(len(alpha))]
 
 
 def lanczos_strength(
@@ -217,7 +234,7 @@ def split_by_j(
         the parts of a pivot do not add back to it (to ``SUM_TOL``).
     """
     limits = np.asarray(n_values, dtype=np.int64)
-    alpha, beta, norm2, basis = _krylov(
+    alpha, beta, norm2, basis, _ = _krylov(
         j2_matvec, pivots, int(limits.max(initial=1)), backend, True, J_SPLIT_BREAKDOWN, limits
     )
     assert basis is not None

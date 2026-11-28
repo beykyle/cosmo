@@ -127,6 +127,7 @@ def one_nucleon_strength(
     initial_j2_matvec: Callable[[Array], Array],
     orbits: list[int] | None = None,
     n_steps: int = 0,
+    reorthogonalize: bool = False,
     final: Array | None = None,
     final_j2: NDArray[np.int64] | None = None,
 ) -> list[Channel]:
@@ -136,9 +137,10 @@ def one_nucleon_strength(
     ``backend`` and the matvecs use) with doubled spins ``initial_j2``. ``apply(tables)``
     returns the matvec of an operator from ``src`` to ``dst`` on that backend; ``h_matvec``
     and ``j2_matvec`` apply H and J^2 on ``dst``, ``initial_j2_matvec`` J^2 on ``src``.
-    ``n_steps`` > 0 adds Lanczos strength functions; ``final`` (rows, with ``final_j2``) adds
-    resolved amplitudes. ``orbits`` defaults to every orbit of the space; orbits that parity
-    forbids give no channels.
+    ``n_steps`` > 0 adds Lanczos strength functions (``reorthogonalize`` keeps every Lanczos
+    vector, so converged Ritz states, marked by ``Strength.residuals``, have exact strengths);
+    ``final`` (rows, with ``final_j2``) adds resolved amplitudes. ``orbits`` defaults to every
+    orbit of the space; orbits that parity forbids give no channels.
 
     The initial states are first projected onto their J (``_purify``, which raises if a state
     keeps less than ``PURE_SHARE`` of its norm: a wrong ``initial_j2``). Lanczos states carry
@@ -174,7 +176,11 @@ def one_nucleon_strength(
     split = split_by_j(pivots, j2_matvec, backend, n_values, (abs(dst.m2), jmax2))
     jf2s = np.rint(2 * split.spins).astype(np.int64)
     norm2 = np.diag(backend.inner(split.vectors, split.vectors))
-    strengths = lanczos_strengths(h_matvec, split.vectors, n_steps, backend) if n_steps else None
+    strengths = (
+        lanczos_strengths(h_matvec, split.vectors, n_steps, backend, reorthogonalize)
+        if n_steps
+        else None
+    )
     amps = None if final is None else backend.inner(final, split.vectors)  # (K, parts)
     n_final = 0 if final is None else int(final.shape[0])
     out = _vanishing(meta, split.owner, jf2s, initial_j2, add, src, dst, jmax2, n_final)

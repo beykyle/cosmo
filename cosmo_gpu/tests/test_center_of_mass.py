@@ -61,11 +61,32 @@ def test_lawson_lifts_spurious_states_by_beta_a(spsdpf):
 
 
 def test_levels_report_h_and_n_cm(spsdpf):
-    lev = compute_levels("12C", "spsdpf", "fsu9", 4, -1, hw=(1, 1), beta_cm=10.0)
+    """FSU9 carries its Lawson term (spsdpfcm.int): N_cm is reported, a second one refused.
+    (The --lawson path on a Hamiltonian without one is covered by the KSHELL .snt cases.)"""
+    with pytest.raises(ValueError, match="already carries"):
+        compute_levels("12C", "spsdpf", "fsu9", 4, -1, hw=(1, 1), beta_cm=10.0)
+    lev = compute_levels("12C", "spsdpf", "fsu9", 4, -1, hw=(1, 1))
     assert lev.n_cm is not None
     assert float(np.max(np.abs(lev.n_cm))) < 1e-3  # low states have the CM at rest
-    plain = compute_levels("12C", "spsdpf", "fsu9", 4, -1, hw=(1, 1))
-    np.testing.assert_allclose(lev.energies, plain.energies, atol=0.02)
+
+
+def test_spsdpf_cm_file_equals_the_coreless_operator(spsdpf):
+    """FSU9 and the other spsdpf Hamiltonians add 10 x spsdpfcm.int: it is O, to its digits."""
+    import dataclasses
+
+    from cosmo_gpu.onthefly import hamiltonian_operator
+
+    spec = load_hamiltonian_spec("fsu9", "spsdpf")
+    assert spec.builtin_lawson == 10.0
+    cm = next(f for f in spec.files if f.path.stem == "spsdpfcm")
+    one = dataclasses.replace(spec, files=(dataclasses.replace(cm, spe_scale=1, tbme_scale=1),))
+    mine = cm_interaction(spsdpf)
+    for z, n in ((2, 2), (8, 9)):  # 4He, 17O 1hw-
+        b = build_basis(spsdpf, z, n, None, -1, make_truncation(spsdpf, z, n, (1, 1)))
+        x = np.random.default_rng(2).standard_normal((3, b.dim))
+        got = hamiltonian_operator(b, mine).matvec(x)
+        want = hamiltonian_operator(b, to_mscheme(read_interaction(one, spsdpf, z + n))).matvec(x)
+        assert float(np.abs(got - want).max() / np.abs(want).max()) < 1e-6
 
 
 def _o_dense(space, z, n, parity, hw, rules=()):
