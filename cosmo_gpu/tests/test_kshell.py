@@ -86,6 +86,9 @@ def test_levels_match_kshell(rec):
     assert lev.basis.dim == rec["dimension"]
     np.testing.assert_allclose(lev.energies, rec["energies"], atol=KSHELL_TOL, rtol=0)
     np.testing.assert_array_equal(np.rint(2 * lev.spins).astype(int), rec["jj"])
+    if rec.get("hcm"):  # KSHELL prints <H_cm> = <O> to 5 decimals: a constant error in O
+        assert lev.n_cm is not None  # would cancel in E - beta <O>, but not here
+        np.testing.assert_allclose(lev.n_cm * (zv + nv), rec["hcm"], atol=6e-6, rtol=0)
 
 
 def _assert_equivalent(ours: PNCoupledInteraction, theirs: PNCoupledInteraction):
