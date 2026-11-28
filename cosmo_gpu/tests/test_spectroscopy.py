@@ -84,3 +84,14 @@ def test_batched_amplitudes_satisfy_both_sum_rules_for_every_state(low, mid, hig
 def _sys(nucleus: str):
     s = build_system(nucleus, "sd", "usdb")
     return s.basis, s.inter
+
+
+def test_gpu_dense_above_the_cusolver_limit_falls_back_to_lapack(monkeypatch):
+    """Above DENSE_MAX_GPU the solve runs on the CPU (no CuPy needed) and warns."""
+    from cosmo_gpu import spectroscopy
+
+    s = build_system("20Ne", "sd", "usdb")
+    monkeypatch.setattr(spectroscopy, "DENSE_MAX_GPU", 100)
+    with pytest.warns(UserWarning, match="DENSE_MAX_GPU"):
+        sp = all_states(s.basis, s.inter, gpu=True)
+    assert sp.energies.shape == (s.basis.dim,)

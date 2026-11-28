@@ -114,5 +114,14 @@ def test_transfer_flags_vanishing_3j_at_nonzero_m(capsys: pytest.CaptureFixture[
     """At --m2 2 some allowed J_f have a zero 3j factor: their strength is flagged, not lost."""
     assert main(["transfer", "20Ne", "21Ne", "sd", "usdb", "--m2", "2", "--resolved", "0"]) == 0
     out = capsys.readouterr().out
-    assert "vanishes at this M" in out
+    assert "not measurable at this M" in out
+    assert "incomplete at this M" in out
+
+
+def test_transfer_flags_final_j_below_m(capsys: pytest.CaptureFixture[str]):
+    """At --m2 4 the final basis has M = 5/2: J_f = 1/2 and 3/2 are absent and flagged."""
+    argv = ["transfer", "20Ne", "21Ne", "sd", "usdb", "--m2", "4", "--resolved", "0"]
+    assert main(argv) == 0
+    out = capsys.readouterr().out
+    assert "J_f = 1/2   not measurable" in out
     assert "incomplete at this M" in out

@@ -213,3 +213,23 @@ def test_remainder_equals_the_dense_strength_above_the_resolved_states():
             rest = (jf2_all == c.jf2) & (np.arange(len(jf2_all)) >= 10)
             want = float(np.sum(ref[rest, c.initial] ** 2))
             assert c.remainder == pytest.approx(want, abs=1e-10)
+
+
+def test_a_wrong_initial_j_raises():
+    low, high = _spectrum("20Ne"), _spectrum("21Ne")
+    s_hi = build_system("21Ne", "sd", "usdb")
+    with pytest.raises(ValueError, match="initial_j2"):
+        one_nucleon_strength(
+            low.basis,
+            high.basis,
+            False,
+            low.vectors[:1],
+            np.array([4]),  # the ground state is 0+, not 2+
+            lambda t: OnTheFlyOperator(t).matvec,
+            hamiltonian_operator(high.basis, s_hi.inter).matvec,
+            hamiltonian_operator(high.basis, j2_interaction(high.basis.space)).matvec,
+            NumpyBackend(),
+            initial_j2_matvec=hamiltonian_operator(
+                low.basis, j2_interaction(low.basis.space)
+            ).matvec,
+        )

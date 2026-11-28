@@ -751,8 +751,8 @@ def _print_channel(c: Channel, st: State, sfin: list[State], lf: Levels, add: bo
     j = f"{c.jf2 // 2}" if c.jf2 % 2 == 0 else f"{c.jf2}/2"
     if np.isnan(c.scale):
         print(
-            f"           J_f = {j:<5} the 3j factor (nearly) vanishes at this M: "
-            "rerun with another --m2 for this J_f"
+            f"           J_f = {j:<5} not measurable at this M (J_f < |M_f| or a vanishing 3j "
+            "factor): rerun with another --m2 for this J_f"
         )
         return
     print(
