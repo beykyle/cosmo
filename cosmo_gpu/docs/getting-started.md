@@ -2,26 +2,14 @@
 
 ## Install
 
-cosmo_gpu is a [uv](https://docs.astral.sh/uv/) project in the `cosmo_gpu/` folder of the
-repository. It needs Python 3.12 or newer; `uv.lock` pins every dependency.
-
 ```console
 $ git clone https://github.com/beykyle/cosmo.git
 $ cd cosmo/cosmo_gpu
-$ uv sync                 # CPU only
-$ uv sync --extra gpu     # add CuPy and NCCL for one or several NVIDIA GPUs
+$ uv sync                 # add --extra gpu for NVIDIA GPUs
 ```
 
-The GPU extra brings the CUDA runtime as Python wheels: only an NVIDIA driver is needed. On a
-cluster, create a separate GPU environment once on the login node; the job templates in
-`slurm/` use it:
-
-```console
-$ UV_PROJECT_ENVIRONMENT=.venv-gpu uv sync --locked --extra gpu
-```
-
-Interaction files are found in `$SMINTPATH`, then in `$COSMO/interactions`, then in the
-repository's `interactions/` folder (CoSMo's catalogue). See {doc}`user-guide/inputs`.
+Requirements, cluster setup, environment variables and how to verify the install are on
+{doc}`installation`.
 
 ## The `cosmo-gpu` command
 
