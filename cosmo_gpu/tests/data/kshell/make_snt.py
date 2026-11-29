@@ -12,6 +12,7 @@ usage (from cosmo_gpu/): KSHELL_DIR=~/kshell uv run python tests/data/kshell/mak
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -23,11 +24,13 @@ HERE = Path(__file__).resolve().parent
 OUT = HERE / "snt"
 
 # (Hamiltonian, CoSMo space, mass numbers for per-nucleus files or None for one general file)
-TARGETS: list[tuple[str, str, tuple[int, ...] | None]] = [
-    ("usdb", "sd", None),
-    ("kb3g", "fp", None),
-    ("fsu9", "spsdpf", (20, 22, 24, 28, 33)),
-    ("psdpf", "psdpf", (17, 20)),  # without its com.int: KSHELL adds its own H_cm (beta_cm)
+# (output name, CoSMo Hamiltonian, space, mass numbers or None for one general file)
+TARGETS: list[tuple[str, str, str, tuple[int, ...] | None]] = [
+    ("usdb", "usdb", "sd", None),
+    ("kb3g", "kb3g", "fp", None),
+    ("fsu9", "fsu9", "spsdpf", (20, 22, 24, 28, 33)),  # keeps its spsdpfcm.int (CM_KEEP)
+    ("fsu9nocm", "fsu9", "spsdpf", (12, 16)),  # without it: KSHELL's beta_cm is the only H_cm
+    ("psdpf", "psdpf", "psdpf", (17, 20)),  # without its com.int: KSHELL adds its own H_cm
 ]
 #: Center-of-mass files are left out of the conversion of psdpf (``CM_KEEP`` excepted): the
 #: KSHELL runs add H_cm themselves. FSU9's spsdpfcm stays in, as before (its KSHELL cases then
@@ -139,7 +142,17 @@ def write_summed(path: Path, parts: list[tuple[Snt, float, float]], comment: lis
     out += [f"{i:3d} {j:3d} {v:.17g}" for (i, j), v in sorted(spe.items())]
     out.append(f" {len(tbme)} 0")
     out += [" ".join(f"{x:3d}" for x in k) + f" {v:.17g}" for k, v in tbme.items()]
-    path.write_text("\n".join(out) + "\n")
+    path.write_text(strip_paths("\n".join(out)))
+
+
+def strip_paths(text: str) -> str:
+    """Keep only file names in comment lines (nushell2snt records absolute paths there)."""
+    absolute = re.compile(r"(?<![\w./])/(?:[^\s/]+/)+([^\s/]+)")  # /a/b/c.int -> c.int
+    out = [
+        absolute.sub(r"\1", line) if line.lstrip().startswith("!") else line
+        for line in text.splitlines()
+    ]
+    return "\n".join(out) + "\n"
 
 
 def main() -> int:
@@ -153,17 +166,17 @@ def main() -> int:
     OUT.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp_name:
         tmp = Path(tmp_name)
-        for ham, space_name, masses in TARGETS:
+        for out_name, ham, space_name, masses in TARGETS:
             space = load_model_space(space_name)
             spec = load_hamiltonian_spec(ham, space_name)
             sp = tmp / f"{space_name}.sp"
             write_sp(space, sp)
             converted = []
             for k, f in enumerate(spec.files):
-                if f.path.stem.lower() in CM_FILES and ham not in CM_KEEP:
+                if f.path.stem.lower() in CM_FILES and out_name not in CM_KEEP:
                     print(f"{ham}: left out {f.path.name} (center of mass)")
                     continue
-                out = tmp / f"{ham}_{k}.snt"
+                out = tmp / f"{out_name}_{k}.snt"
                 nushell2snt(kshell_bin, sp, fix_line_count(f.path, tmp), out)
                 converted.append((Snt(out), f))
                 print(f"{ham}: converted {f.path.name} ({len(converted[-1][0].tbme)} TBMEs)")
@@ -184,14 +197,14 @@ def main() -> int:
                     msg = f"{ham}: a general file needs exactly one unscaled interaction file"
                     raise ValueError(msg)
                 text = out.read_text()
-                (OUT / f"{ham}_from_int.snt").write_text(
-                    "\n".join(f"! {c}" for c in comment) + "\n" + text
+                (OUT / f"{out_name}_from_int.snt").write_text(
+                    strip_paths("\n".join(f"! {c}" for c in comment) + "\n" + text)
                 )
                 continue
             for mass in masses:
                 parts = [(s, f.spe_scale, f.tbme_scale * s.mass_factor(mass)) for s, f in converted]
                 write_summed(
-                    OUT / f"{ham}_A{mass}.snt", parts, [*comment, f"scaled for A = {mass}"]
+                    OUT / f"{out_name}_A{mass}.snt", parts, [*comment, f"scaled for A = {mass}"]
                 )
     return 0
 

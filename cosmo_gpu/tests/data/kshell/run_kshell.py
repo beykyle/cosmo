@@ -46,6 +46,9 @@ class Case:
     transit: bool = False
     max_lanc_vec: int = 200  # KSHELL keeps these in memory: 8 D bytes each
     beta_cm: float = 0.0  # Lawson term, MeV (KSHELL reports <H> = E - beta_cm <H_cm>)
+    # states recorded (the lowest n_keep of n_eigen): KSHELL stops on eigenvalue changes, so its
+    # highest requested states can stay unconverged (1e-7 MeV in 12C 0-2hw); ask for spares
+    n_keep: int | None = None
 
 
 CASES = [
@@ -62,7 +65,15 @@ CASES = [
     Case("33Al_1hw-", "33Al", "fsu9_A33.snt", 13, 20, -1, (1, 1)),
     Case("20Ne_1hw-", "20Ne", "fsu9_A20.snt", 10, 10, -1, (1, 1)),
     Case("22Na_1hw-", "22Na", "fsu9_A22.snt", 11, 11, -1, (1, 1), slow=True),
-    Case("20Ne_1hw-_cm10", "20Ne", "fsu9_A20.snt", 10, 10, -1, (1, 1), beta_cm=10.0),
+    # FSU9's .snt keeps its spsdpfcm.int (10 O), and KSHELL adds beta_cm O: 20 O on both sides
+    Case("20Ne_1hw-_cm20", "20Ne", "fsu9_A20.snt", 10, 10, -1, (1, 1), beta_cm=10.0),
+    # 2hw, each side carrying exactly 10 O (FSU9 converted without its center-of-mass file)
+    Case(
+        "12C_0-2hw+_cm10", "12C", "fsu9nocm_A12.snt", 6, 6, 1, (0, 2), 15, beta_cm=10.0, n_keep=10
+    ),
+    Case(
+        "16O_0-2hw+_cm10", "16O", "fsu9nocm_A16.snt", 8, 8, 1, (0, 2), 15, beta_cm=10.0, n_keep=10
+    ),
     # 4He core: KSHELL folds the core into H_cm as cosmo_gpu does (PSDPF without com.int)
     Case("17O_psdpf_1hw-_cm10", "17O", "psdpf_A17.snt", 6, 7, -1, (1, 1), beta_cm=10.0),
     Case("20Ne_psdpf_1hw-_cm10", "20Ne", "psdpf_A20.snt", 8, 8, -1, (1, 1), beta_cm=10.0),
@@ -248,6 +259,11 @@ def run_case(kshell_bin: Path, case: Case) -> dict[str, object]:
         extra["hcm"] = [float(x) for x in re.findall(r"<Hcm>:\s*(-?[\d.]+)", text)]
     if case.transit:
         extra["transit"] = run_transit(kshell_bin, case, work)
+    keep = case.n_keep or len(evals)
+    evals, jj = evals[:keep], jj[:keep]
+    for key, val in extra.items():  # per-state lists
+        if isinstance(val, list) and len(val) == case.n_eigen:
+            extra[key] = val[:keep]
     return {
         **asdict(case),
         "dimension": int(dim.group(1)) if dim else None,
