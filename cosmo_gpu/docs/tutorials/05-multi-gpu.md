@@ -1,42 +1,25 @@
-# Tutorial 5: 52Fe and 56Ni on several GPUs
+# Tutorial 5: 56Ni on several GPUs
 
-**Goal:** solve pf-shell nuclei of $10^8$ and $10^9$ states on one node of several GPUs with
-Slurm: 52Fe with KB3G {cite:p}`kb3g` on 4 GPUs ($D = 1.1\times10^8$) and 56Ni with GXPF1A
-{cite:p}`gxpf1a` on 8 H200 ($D = 1.09\times10^9$). The pf shell is a single major shell, so
-there are no spurious center-of-mass states.
+**Goal:** the ten lowest states of 56Ni in the full pf shell with GXPF1A {cite:p}`gxpf1a`, a
+basis of $D = 1{,}087{,}455{,}228$ states, on one node of GPUs with Slurm. The pf shell is a
+single major shell, so there are no spurious center-of-mass states.
 
-Prerequisites: the GPU environment (`UV_PROJECT_ENVIRONMENT=.venv-gpu uv sync --locked --extra
-gpu`, once on the login node) and the job template `slurm/levels.sb` (see
-{doc}`../user-guide/gpu-runs`). The examples use KSHELL's own `.snt` files, as the measured runs
-did, so that the energies can be compared with KSHELL digit for digit; `fp kb3g` and `fp gx1a`
-from the catalogue work the same way.
+You need the GPU environment and the job template `slurm/levels.sb` (see
+{doc}`../user-guide/gpu-runs`). The example uses KSHELL's `gxpf1a.snt`; `fp gx1a` from the
+catalogue works the same way.
 
-## 52Fe on 4 GPUs, like for like with KSHELL
+## 1. Plan
 
 ```console
-$ sbatch --gpus-per-node=4 --ntasks-per-node=4 slurm/levels.sb ckpt-52fe \
-    52Fe --snt <path>/kb3g.snt -n 10 \
-    --criterion eigenvalue --tol 1e-10 --ncv 80 --n-keep 15 --block 1
+$ uv run cosmo-gpu plan 56Ni --snt <path>/gxpf1a.snt -n 10 --gpus 4,8 --device h200
 ```
 
-The solver options put the run on KSHELL's settings: its stopping rule (eigenvalue change below
-$10^{-10}$), 80 Lanczos vectors, 15 kept at a restart, single-vector Lanczos. Measured output,
-$D = 109{,}954{,}620$:
+At the default settings (block 4, 60 Lanczos vectors) the run needs 8 H200 (106.3 GB per GPU
+predicted). On 4 H200 the plan suggests a smaller basis at block 2; `--block 2 --ncv 36` is
+predicted at 119.6 GB per GPU, which fits. The full output is explained in
+{doc}`../user-guide/gpu-runs`.
 
-| k | E (MeV) | $J^\pi$ | | k | E (MeV) | $J^\pi$ |
-| --- | --- | --- | --- | --- | --- | --- |
-| 1 | −154.213521 | 0⁺ | | 6 | −150.335620 | 4⁺ |
-| 2 | −153.285996 | 2⁺ | | 7 | −149.834615 | 3⁺ |
-| 3 | −151.634200 | 4⁺ | | 8 | −149.819816 | 6⁺ |
-| 4 | −151.104567 | 2⁺ | | 9 | −149.690981 | 0⁺ |
-| 5 | −150.540708 | 3⁺ | | 10 | −149.599401 | 4⁺ |
-
-All ten agree with KSHELL to its six printed decimals, with identical $J$. Timing on 4 H200:
-78 s end to end (7 s of table build, 71 s of solve, 256 matvecs), against 1,110 s for KSHELL on
-a full 192-core node: 14×. With `--block 4` the run needs 560 vector products but takes 67 s
-(17×).
-
-## 56Ni on 8 H200
+## 2. Eight GPUs
 
 ```console
 $ sbatch --gpus-per-node=8 --ntasks-per-node=8 slurm/levels.sb ckpt-56ni \
@@ -44,17 +27,12 @@ $ sbatch --gpus-per-node=8 --ntasks-per-node=8 slurm/levels.sb ckpt-56ni \
     --start-rejection 0f5,1p3,1p1:pn:0:5 --max-restarts 20000
 ```
 
-- Default solver settings: block 4, 60 Lanczos vectors, residual tolerance $10^{-8}$.
-- `--start-rejection 0f5,1p3,1p1:pn:0:5` starts from the lowest states of the space with at
-  most 5 nucleons outside 0f7/2, solved first on the same GPUs (see
-  {ref}`warm starts <warm-starts>`).
-- The basis does not fit on 4 H200; the run checks this before the solve and says how many
-  GPUs it needs.
-- `levels.sb` checkpoints every hour; resubmit the same command after a time limit and it
-  resumes.
+`--start-rejection` is a warm start: the solve begins from the lowest states of the space with
+at most 5 nucleons outside 0f7/2. `levels.sb` checkpoints every hour; resubmit the same command
+after a time limit and it resumes.
 
-Measured result, $D = 1{,}087{,}455{,}228$, 732 matvecs, 11 minutes
-end to end (61 s of table build, 610 s of solve), peak 98 GB per GPU:
+Result: 732 matvecs, 673 s end to end, peak 98 GB per GPU, all states converged to a relative
+residual of $10^{-8}$:
 
 | k | E (MeV) | $E_x$ (MeV) | $J^\pi$ | | k | E (MeV) | $E_x$ (MeV) | $J^\pi$ |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -64,19 +42,20 @@ end to end (61 s of table build, 610 s of solve), peak 98 GB per GPU:
 | 4 | −202.021011 | 3.6868 | 4⁺ | | 9 | −200.449085 | 5.2587 | 4⁺ |
 | 5 | −200.961065 | 4.7467 | 3⁺ | | 10 | −200.419050 | 5.2887 | 6⁺ |
 
-A run killed after its first checkpoint (written at restart 10, after 300 matvecs) and
-resubmitted reached the same energies, residuals and matvec count.
+## 3. Four GPUs
 
-:::{admonition} TODO: pending checks
-:class: warning
+```console
+$ sbatch --gpus-per-node=4 --ntasks-per-node=4 slurm/levels.sb ckpt-56ni-4 \
+    56Ni --snt <path>/gxpf1a.snt -n 10 --block 2 --ncv 36 --max-restarts 20000
+```
 
-- The independent random-start 56Ni solve on 8 H200 (agreement with the warm start to
-  $10^{-8}$ MeV).
-- Comparison with the published GXPF1A spectrum of 56Ni {cite:p}`gxpf1a` (values to be added).
-:::
+This run starts from random vectors (a cold start). It converged all 10 states in 516 matvecs
+and 1,096 s of solve (32 s of table build), with a peak of 104.7 GB per GPU (the plan predicted
+119.6 GB). It reproduced the energies and $J$ of the 8-GPU warm-start run to all six printed
+decimals.
 
 ## Reading the job log
 
-Job scripts write `logs/<job-name>-<job-id>.out`. Rank 0 prints the levels; the progress lines
-of the solve warn when the ground-state residual has not fallen tenfold in 3,000 matvecs. If a
-run seems stuck, `scancel --signal=USR1 <job>` dumps every rank's Python stacks into the log.
+Job templates write `logs/<job-name>-<job-id>.out`. The first GPU's process prints the levels;
+progress lines warn when the solve stalls. If a run seems stuck, `scancel --signal=USR1 <job>`
+writes every process's Python stack to the log.

@@ -6,16 +6,11 @@ binding energies and the gaps between the 0ħω ground states and the lowest 1ħ
 doubly magic 16O and 40Ca, and the negative-parity states of 40Ca, among them the $0^-$ state
 at 5.37 MeV quoted in the paper.
 
-Every number below is checked by `tests/test_published.py` (CPU, about 30 s).
-
 ## The space and the Hamiltonian
 
 `psdpf psdpf` is CoSMo's catalogue entry for this interaction: the 0p, 1s0d and 0f1p orbits
-above a 4He core, with the PSDPF matrix elements and the Strasbourg center-of-mass operator
-`com.int` scaled by 10, i.e. a built-in Lawson term with $\beta_\mathrm{cm} = 10$ MeV. Do not
-add `--lawson`; the `N_cm` column is printed (see {doc}`../user-guide/lawson`). The 4He core is
-folded into $O$ exactly as in `com.int` (see {doc}`../physics/center-of-mass`). The Lawson term
-does not move any state below: their $N_\mathrm{cm}$ is zero.
+above a 4He core. It already includes a Lawson term, so do not add `--lawson` (see
+{doc}`../user-guide/cross-shell`); every state below has $N_\mathrm{cm} = 0$.
 
 ## Binding energies and shell gaps
 
@@ -73,18 +68,3 @@ $ uv run cosmo-gpu levels 40Ca psdpf psdpf --parity -1 --hw 1:1 -n 10
 -352.139471$ MeV) the first $3^-$ lies at 3.621 MeV and the first $0^-$ at **5.373 MeV**, the
 paper's predicted 5.37 MeV. Each parity is its own run, so excitation energies across
 parities are differences of the printed absolute energies.
-
-## Cross-check with KSHELL
-
-The repository's converted `psdpf_A*.snt` files leave `com.int` out, so the Lawson term is added
-with `--lawson 10`; KSHELL then adds the same operator with `beta_cm = 10` and the 4He core
-folded in. For 17O and 20Ne at 1ħω⁻ the two codes agree to $10^{-8}$ MeV
-(`tests/test_kshell.py`):
-
-```console
-$ uv run cosmo-gpu levels 20Ne --snt tests/data/kshell/snt/psdpf_A20.snt \
-    --parity -1 --hw 1:1 --lawson 10 -n 10
-```
-
-At 2ħω the KSHELL comparison runs in spsdpf with FSU, for 12C and 16O 0–2ħω⁺ (energies to
-$10^{-8}$ MeV and $\langle H_\mathrm{cm}\rangle$ per state; see {doc}`../validation`).

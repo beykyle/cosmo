@@ -1,8 +1,8 @@
-# Tutorial 1: 24Mg levels and E2 strengths with USDB
+# Tutorial 1: 24Mg with USDB
 
-**Goal:** the low-lying spectrum of 24Mg in the sd shell with the USDB interaction
-{cite:p}`usdb`, its B(E2) values, and an E2 strength function. Everything runs on a laptop in
-seconds ($D = 28{,}503$).
+**Goal:** the low-lying levels of 24Mg in the sd shell with the USDB interaction
+{cite:p}`usdb`, their B(E2) values, and an E2 strength function. Each step runs in seconds on a
+laptop.
 
 ## 1. Levels
 
@@ -10,9 +10,7 @@ seconds ($D = 28{,}503$).
 $ uv run cosmo-gpu levels 24Mg sd usdb -n 10
 ```
 
-The sd space has a 16O core, so 24Mg has 4 valence protons and 4 valence neutrons. The run is
-at $M = 0$ and finds states of every $J$ together; each level's $J$ is read from
-$\langle J^2\rangle$.
+The sd space has a 16O core, so 24Mg has 4 valence protons and 4 valence neutrons.
 
 ```text
 # 24Mg sd usdb  2M=0 parity=+
@@ -32,24 +30,9 @@ $\langle J^2\rangle$.
    10     -79.286267     7.8182     1+   2.45e-07
 ```
 
-Timings, matvec counts and residuals depend on the machine; `tests/test_docs_examples.py` reruns
-the command and checks the energies and $J$ shown.
-
-CoSMo's `DEXHVJTcsb` gives the same spectrum for this Hamiltonian
-(`tests/data/cosmo_usdb_reference.json`): −87.104448, −85.602147, −82.988298, −82.732013,
-−81.221868, −79.766173, −79.622747, −79.307555 and −79.286266 MeV for the levels other than the
-3⁺, within $3\times10^{-6}$ MeV of the energies above ($6\times10^{-7}$ MeV with
-`--cosmo-float32`, `tests/test_cosmo_usdb.py`). CoSMo's Davidson stopped its 3⁺ state
-unconverged at −82.032216 MeV (eigenvector error 0.21), 1.9 keV above the converged
-−82.034079 MeV; the tests do not compare that one. The Lanczos solve here holds every requested
-state to the residual tolerance, prints each residual, and exits with status 1 if one is not
-met.
-
-Things to try:
-
-- `--matvec otf` forces the on-the-fly CPU kernel (the default for this size).
-- `--criterion eigenvalue` stops on KSHELL's rule (see {doc}`../physics/lanczos`).
-- `--cosmo-float32` reproduces CoSMo's single-precision reading of the interaction file.
+`Ex` is the excitation energy above the lowest state. CoSMo gives the same levels; see
+{doc}`../validation`. If a state does not converge, the command says so and exits with
+status 1.
 
 ## 2. B(E2) values
 
@@ -57,11 +40,10 @@ Things to try:
 $ uv run cosmo-gpu transitions 24Mg sd usdb --op E2 --charges 1.5,0.5 --b 1.708 -n 6
 ```
 
-- `--charges 1.5,0.5` are the usual sd-shell effective charges.
-- `--b` is the oscillator length in fm. With KSHELL's convention ($\hbar\omega = 41A^{-1/3}$ MeV,
-  `hw_type = 1`) it is $b = \hbar c/\sqrt{m c^2\,\hbar\omega} \approx 1.708$ fm for $A = 24$.
+- `--charges 1.5,0.5` are the usual sd-shell effective charges (proton, neutron).
+- `--b` is the oscillator length in fm; 1.708 fm is $\hbar\omega = 41A^{-1/3}$ MeV for $A = 24$.
   Without `--b` the results are in units of $e^2 b^4$.
-- $B(E2;\,i\to f) = |\langle f\Vert E2\Vert i\rangle|^2/(2J_i+1)$, Edmonds' convention.
+- $B(E2;\,i\to f) = |\langle f\Vert E2\Vert i\rangle|^2/(2J_i+1)$.
 
 ```text
 # 24Mg B(E2) in e^2 fm^4, i -> f among the lowest 6 levels
@@ -80,20 +62,8 @@ $ uv run cosmo-gpu transitions 24Mg sd usdb --op E2 --charges 1.5,0.5 --b 1.708 
    ...
 ```
 
-So $B(E2;\,2^+_1\to0^+_1) = 74.9$ and $B(E2;\,4^+_1\to2^+_1) = 98.1$
-$e^2\mathrm{fm}^4$ with these charges and this $b$. The table lists every pair among the lowest
-six levels, including $i = f$ (diagonal elements, related to the quadrupole moments) and both
-directions ($B$ differs between them by $(2J_f+1)/(2J_i+1)$).
-
-:::{admonition} TODO: comparison with experiment
-:class: warning
-
-Compare $B(E2;\,2^+_1\to0^+_1)$ with the measured value and with the USDB paper's (values and
-citations to be added).
-:::
-
-The same operators are validated against CoSMo's `XSHLEMB` to its six printed digits and against
-KSHELL's `transit.exe` (see {doc}`../validation`).
+So $B(E2;\,2^+_1\to0^+_1) = 74.9\ e^2\mathrm{fm}^4$. The table lists every pair among the six
+levels in both directions, and $i = f$ (related to the quadrupole moment).
 
 ## 3. An E2 strength function
 
@@ -101,10 +71,8 @@ KSHELL's `transit.exe` (see {doc}`../validation`).
 $ uv run cosmo-gpu strength 24Mg sd usdb --op E2 --b 1.708 --steps 100
 ```
 
-From the $0^+$ ground state the pivot $E2\,|0^+\rangle$ has good $J = 2$, so the printed weights
-are $B(E2)$ values to $2^+$ states; the total is the non-energy-weighted sum rule. With 100
-Lanczos steps the lowest peaks are converged individual states and the rest is a moment-correct
-representation of the distribution (see {doc}`../physics/strength`).
+A strength function gives the distribution of $B(E2)$ over all final states at once, from 100
+Lanczos steps instead of a full diagonalization (see {doc}`../how-it-works/observables`).
 
 ```text
 # 24Mg E2 strength from the ground state: B(E2) to J = 2, e^2 fm^4
@@ -126,10 +94,8 @@ representation of the distribution (see {doc}`../physics/strength`).
 ...
 ```
 
-- The first two peaks are the 2⁺₁ and 2⁺₂ states with exactly the $B(E2)$ of step 2 (374.475431
-  and 34.809010), and the third is the 2⁺₃ at 7.4817 MeV.
-- Ritz values with zero weight are rounding-level directions, or ghost copies of converged
-  states: this strength function runs without reorthogonalization. Their weights vanish to the
-  printed digits, and the summed weight stays correct (see {doc}`../physics/strength`).
-- The total, 435.48 $e^2\mathrm{fm}^4$, is $\sum_f B(E2;\,0^+\to2^+_f)$ over every $2^+$
-  state of the space: 86% of it goes to the 2⁺₁.
+- The first peaks are the 2⁺₁ and 2⁺₂ with the same B(E2) as in step 2, then the 2⁺₃ at
+  7.4817 MeV.
+- Zero-weight lines are numerical artifacts; ignore them.
+- The total, 435.48 $e^2\mathrm{fm}^4$, sums $B(E2;\,0^+\to2^+_f)$ over every $2^+$ state;
+  86% of it goes to the 2⁺₁.
