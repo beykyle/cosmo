@@ -60,9 +60,11 @@ From `tests/test_center_of_mass.py` and `tests/test_kshell.py`:
   spurious states predicted; in complete 0–2ħω windows (4He, 16O) exactly $0, A, 2A$.
 - With $H = \beta O$ alone the spurious states sit at $\beta A$, and adding $\beta O$ to a real
   Hamiltonian keeps them there.
-- With $\beta_\mathrm{cm} = 10$ MeV added on both sides of the same `.snt` input, 20Ne
-  spsdpf 1ħω⁻ (FSU9) and 17O and 20Ne in `psdpf` 1ħω⁻ (4He core folded) match KSHELL's
-  energies to $10^{-8}$ MeV and its per-state $\langle O\rangle$ to its printed digits.
+- With $\beta_\mathrm{cm} = 10$ MeV added on both sides of the same `.snt` input, 17O and
+  20Ne in `psdpf` 1ħω⁻ (4He core folded), 20Ne spsdpf 1ħω⁻ (FSU9, which carries its own
+  $10\,O$ as well), and 12C and 16O spsdpf 0–2ħω⁺ (FSU9 without its center-of-mass file) match
+  KSHELL's energies to $10^{-8}$ MeV and its per-state $\langle O\rangle$ to its printed
+  digits.
 - The catalogue's center-of-mass files (`com.int`, `spsdpfcm.int`, `psdcm.int`, `sdpfcm.int`,
   `sdf7p3cm.int`) each equal $O$ to their printed digits, and `psdpf` (folded 4He core) gives
   the same spectra as `spsdpf` with the 0s shell held full.

@@ -87,7 +87,7 @@ the per-step imbalance from the real tables drops from 1.39 to 1.01 (52Fe) and f
 1.10 (22Na) on 8 ranks; measured on 4× A100, the 52Fe matvec went from 844 to 729 ms (1.16×),
 22Na unchanged.
 
-:::{admonition} TODO: 8× H200 timing of the dealt layout
+:::{admonition} TODO: 8× H200 timing of the cost-dealt layout
 :class: warning
 
 The 8× H200 measurement of the cost-dealt layout is queued; the scaling table below was taken
@@ -110,12 +110,6 @@ layout); in brackets the kernels alone, without the exchange:
 22Na runs 3.96× faster on 4 GPUs and 6.5× faster on 8 than on one. The kernels alone scale by
 1.9 to 2.15× from 4 to 8 GPUs; the remaining gap at 8 GPUs is the per-step imbalance that the
 cost-dealt layout addresses.
-
-:::{admonition} TODO: 1- and 2-GPU scaling on the final code
-:class: warning
-
-1- and 2-GPU matvec timings on the final code are pending.
-:::
 
 ## Prior art
 

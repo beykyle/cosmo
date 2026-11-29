@@ -29,51 +29,79 @@ $ uv run cosmo-gpu levels 33Al spsdpf fsu9 --parity 1  --hw 0:0 -n 10    # D = 1
 $ uv run cosmo-gpu levels 33Al spsdpf fsu9 --parity -1 --hw 1:1 -n 10    # D = 23,842
 ```
 
-The two runs share one energy scale, so the merged spectrum is read off directly. CoSMo
-references (`tests/data/cosmo_fsu9_reference.json`, which this code matches to
-$6\times10^{-7}$ MeV with `--cosmo-float32`):
+The two runs share one energy scale, so the merged spectrum is read off directly:
 
-| 33Al 0ħω⁺ | E (MeV) | | 33Al 1ħω⁻ | E (MeV) |
-| --- | --- | --- | --- | --- |
-| 5/2⁺ | −303.078628 | | 1/2⁻ | −301.131923 |
-| 1/2⁺ | −299.350469 | | 7/2⁻ | −299.927765 |
-| 3/2⁺ | −298.547834 | | 5/2⁻ | −299.874293 |
-| 7/2⁺ | −298.057793 | | 3/2⁻ | −299.817118 |
-| 5/2⁺ | −297.514603 | | 1/2⁻ | −299.723778 |
-| 3/2⁺ | −296.745524 | | 9/2⁻ | −299.668971 |
+```text
+# 33Al spsdpf fsu9  2M=1 parity=+
+# truncation hw=0:0
+# dimension 119  blocks 14  matvecs 0
+#   k        E (MeV)         Ex      J   residual     N_cm
+    1    -303.078627     0.0000   5/2+   0.00e+00   0.0000
+    2    -299.350467     3.7282   1/2+   0.00e+00   0.0000
+    3    -298.547831     4.5308   3/2+   0.00e+00   0.0000
+    4    -298.057791     5.0208   7/2+   0.00e+00   0.0000
+    5    -297.514600     5.5640   5/2+   0.00e+00   0.0000
+    6    -296.745522     6.3331   3/2+   0.00e+00   0.0000
+...
+# 33Al spsdpf fsu9  2M=1 parity=-
+# truncation hw=1:1
+# dimension 23842  blocks 1220  matvecs 1260
+#   k        E (MeV)         Ex      J   residual     N_cm
+    1    -301.131922     0.0000   1/2-   0.00e+00   0.0000
+    2    -299.927764     1.2042   7/2-   3.29e-12   0.0000
+    3    -299.874292     1.2576   5/2-   1.22e-11   0.0000
+    4    -299.817116     1.3148   3/2-   1.00e-10   0.0000
+    5    -299.723777     1.4081   1/2-   2.70e-10   0.0000
+    6    -299.668970     1.4630   9/2-   4.52e-10   0.0000
+...
+```
 
-The lowest negative-parity state, 1/2⁻, lies 1.947 MeV above the 5/2⁺ ground state.
+(The timing lines are left out; at 119 states the 0ħω space is diagonalized densely, so no
+matvecs are counted.) The lowest negative-parity state, 1/2⁻, lies 1.947 MeV above the 5/2⁺
+ground state; `Ex` in each run is relative to that run's lowest state. $N_\mathrm{cm}$ is zero
+to the printed digits: no low-lying state is spurious.
 
-:::{admonition} TODO: output and comparison with experiment pending
+CoSMo's `DEXHVJTcsb` gives the same levels to within $10^{-6}$ MeV
+(`tests/data/cosmo_fsu9_reference.json`: −303.078628 and −301.131923 MeV for the two lowest);
+with `--cosmo-float32` this code matches it to $6\times10^{-7}$ MeV (`tests/test_cosmo_fsu9.py`).
+
+:::{admonition} TODO: comparison with experiment
 :class: warning
 
-Paste the full outputs (with the `N_cm` column) and compare the merged spectrum with the
-measured levels of 33Al and with the FSU publications (values and citations to be added).
+Compare the merged 33Al spectrum with the measured levels and with the FSU publications (values
+and citations to be added).
 :::
 
 ## 20Ne at 1ħω
 
 ```console
+$ uv run cosmo-gpu levels 20Ne spsdpf fsu9 --parity 1  --hw 0:0 -n 1     # D = 640
 $ uv run cosmo-gpu levels 20Ne spsdpf fsu9 --parity -1 --hw 1:1 -n 10    # D = 26,600
 ```
 
-| 20Ne 1ħω⁻, CoSMo | E (MeV) |
-| --- | --- |
-| 2⁻ | −179.396476 |
-| 3⁻ | −179.059260 |
-| 1⁻ | −178.152099 |
-| 4⁻ | −177.589391 |
-| 1⁻ | −177.216355 |
-| 3⁻ | −176.878841 |
+```text
+# 20Ne spsdpf fsu9  2M=0 parity=+
+# truncation hw=0:0
+# dimension 640  blocks 162  matvecs 0
+#   k        E (MeV)         Ex      J   residual     N_cm
+    1    -185.134299     0.0000     0+   0.00e+00   0.0000
+# 20Ne spsdpf fsu9  2M=0 parity=-
+# truncation hw=1:1
+# dimension 26600  blocks 1984  matvecs 588
+#   k        E (MeV)         Ex      J   residual     N_cm
+    1    -179.396476     0.0000     2-   4.11e-14   0.0000
+    2    -179.059259     0.3372     3-   1.43e-13   0.0000
+    3    -178.152098     1.2444     1-   1.22e-11   0.0001
+    4    -177.589390     1.8071     4-   2.61e-10   0.0000
+    5    -177.216355     2.1801     1-   2.16e-09   0.0000
+    6    -176.878840     2.5176     3-   1.14e-08   0.0001
+...
+```
 
-For the positive-parity ground state, run `--parity 1 --hw 0:0`; the 1ħω excitation energies
-are then $E(1\hbar\omega) - E_\mathrm{gs}(0\hbar\omega)$.
-
-:::{admonition} TODO: output pending
-:class: warning
-
-Paste the outputs of both parities and the resulting negative-parity excitation energies.
-:::
+The 1ħω excitation energies are $E(1\hbar\omega) - E_\mathrm{gs}(0\hbar\omega)$: the lowest
+negative-parity states are the 2⁻ at 5.738 MeV, the 3⁻ at 6.075 MeV and the 1⁻ at 6.982 MeV.
+CoSMo's energies for the same runs (`tests/data/cosmo_fsu9_reference.json`) agree to within
+$10^{-6}$ MeV.
 
 ## Cross-checks with KSHELL
 
@@ -86,9 +114,12 @@ with it, and the term would come on top (exactly as KSHELL's `beta_cm` would):
 $ uv run cosmo-gpu levels 20Ne --snt tests/data/kshell/snt/fsu9_A20.snt --parity -1 --hw 1:1 -n 10
 ```
 
-On the same `.snt` input this matches KSHELL to $10^{-8}$ MeV (`tests/test_kshell.py`, which
-also runs the case with `beta_cm = 10` on both sides and compares the per-level
-$\langle O\rangle$ to KSHELL's printed digits).
+On the same `.snt` input this matches KSHELL to $10^{-8}$ MeV (`tests/test_kshell.py`). The
+tests also run this case with `beta_cm = 10` added on both sides (case `20Ne_1hw-_cm20`: the
+file's $10\,O$ plus $10\,O$) and compare the per-level $\langle O\rangle$ to KSHELL's printed
+digits. For 0–2ħω, where a clean Lawson comparison needs exactly one term, FSU9 is converted
+without `spsdpfcm.int` (`fsu9nocm_A12.snt`, `fsu9nocm_A16.snt`) and the term is added on both
+sides; 12C and 16O 0–2ħω⁺ then agree to $10^{-8}$ MeV (see {doc}`../validation`).
 
 ## Larger windows
 

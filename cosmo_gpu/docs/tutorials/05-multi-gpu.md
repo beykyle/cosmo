@@ -73,8 +73,6 @@ resubmitted reached the same energies, residuals and matvec count.
 - The independent random-start 56Ni solve on 8 H200 (agreement with the warm start to
   $10^{-8}$ MeV).
 - Comparison with the published GXPF1A spectrum of 56Ni {cite:p}`gxpf1a` (values to be added).
-- The 1e-8 MeV comparison against KSHELL's float64 energies at $10^8$ states (the slow
-  multi-GPU test).
 :::
 
 ## Reading the job log

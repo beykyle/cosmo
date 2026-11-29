@@ -23,6 +23,7 @@ $10^{-6}$) are not compared.
 | B(E2), occupations | sd USDB | 6 significant digits |
 | B(M1) | sd USDB | $5\times10^{-5}$ relative (see below) |
 | Spectroscopic factors | 24Mg ↔ 25Mg, sd USDB (slow) | $2\times10^{-5}$ relative |
+| Neutron $A^2$ around 24Mg, PSDPF (25Mg 0ħω⁺/1ħω⁻, 23Mg 0ħω⁺) | 76 states matched by label; 48 more matched to converged strength-function peaks | $\Delta A^2 \le 2.9\times10^{-4}$, $\Delta E_x \le 5.8$ keV; $\Delta A^2 \le 7.9\times10^{-6}$ (see {doc}`tutorials/04-mg-transfer`) |
 | Center-of-mass files | `com.int`, `spsdpfcm.int`, `psdcm.int`, `sdpfcm.int`, `sdf7p3cm.int` | equal to this code's $O$ to their printed digits |
 
 With double-precision inputs the energies stay within $3\times10^{-6}$ MeV of CoSMo's.
@@ -52,24 +53,44 @@ from the repository's OXBASH files by KSHELL's own `nushell2snt.py`
 | Dimensions, energies, $J$ | sd USDB: 20Ne, 22Na, 24Mg, 25Mg, 26Al, 28Si | $10^{-8}$ MeV |
 | | pf KB3G: 44Ti, 46Ti; 48Cr ($D = 1{,}963{,}461$, on the fly, CPU and GPU; slow) | $10^{-8}$ MeV |
 | | spsdpf FSU9: 33Al 0ħω⁺ and 1ħω⁻, 20Ne and 22Na 1ħω⁻ | $10^{-8}$ MeV |
-| With the Lawson term ($\beta_\mathrm{cm} = 10$) | 20Ne spsdpf 1ħω⁻; 17O and 20Ne psdpf 1ħω⁻ (4He core folded) | $10^{-8}$ MeV; $\langle O\rangle$ to KSHELL's printed digits |
+| With the Lawson term, 1ħω | 17O and 20Ne psdpf 1ħω⁻ (4He core folded, $\beta_\mathrm{cm} = 10$ MeV); 20Ne spsdpf 1ħω⁻ (FSU9 with its own `spsdpfcm.int` plus `beta_cm` = 10 on both sides: $20\,O$) | $10^{-8}$ MeV; $\langle O\rangle$ to KSHELL's printed digits |
+| With the Lawson term, 2ħω | 12C ($D = 17{,}725$) and 16O ($D = 1{,}245$) spsdpf 0–2ħω⁺, FSU9 converted without its `spsdpfcm.int`, $\beta_\mathrm{cm} = 10$ MeV | $10^{-8}$ MeV for the lowest 10 states; $\langle O\rangle$ to KSHELL's printed digits |
 | Multi-GPU, $10^8$ states | 24Mg spsdpf 1–3ħω⁻ ($2.1\times10^8$), 52Fe and 54Fe KB3G ($3.5\times10^8$) | six printed decimals, identical $J$ |
 | Isospin-to-pn conversion | every coupled matrix element, USDB, KB3G, FSU9 | $10^{-7}$ (8 printed decimals) |
 | B(E2), B(M1) | against `transit.exe`, same charges, g factors and $b$ | $10^{-7}$ + $10^{-4}$ relative (KSHELL prints 8 decimals and its eigenvectors are good to about $\sqrt{\mathrm{tol}}$) |
 | Occupations | against KSHELL's printed occupations | its printed digits |
 
-:::{admonition} TODO: KSHELL float64 comparison at scale
-:class: warning
+The multi-GPU row compares with KSHELL's printed energies. The comparison against KSHELL's
+float64 energies at this size is the slow multi-GPU test `test_large_case_matches_kshell`
+(`sbatch ... tools/gpu/dist_tests.sb -m slow -k kshell`).
 
-The $10^{-8}$ MeV comparison of the multi-GPU energies against KSHELL's float64 energies at
-$10^8$ states (the slow multi-GPU test, `test_large_case_matches_kshell`) is pending on the
-queue.
-:::
+In the 2ħω cases KSHELL is asked for 15 states and the comparison keeps the lowest 10: under
+its eigenvalue-change rule KSHELL's highest requested states stayed $2\times10^{-8}$ MeV (12C)
+and $1.4\times10^{-7}$ MeV (16O) away from convergence. The 20Ne spsdpf 1ħω⁻ case is named
+`20Ne_1hw-_cm20` in the reference file, because both sides carry $20\,O$: FSU9's own
+center-of-mass file and `beta_cm` = 10.
 
 KSHELL's own partitions (`gen_partition`) give the same truncated dimensions as this code and
 CoSMo. Converting `fp/kb3g.int` exposed a header that declared 194 matrix elements and listed
 195, so the converter silently dropped one ($p_{1/2}^2$, $J=1$, $T=0$); the header is fixed in
 the repository and the conversion script checks every file's count.
+
+### Published results
+
+The PSDPF paper {cite:p}`psdpf` (section 5) is reproduced with the catalogue's `psdpf psdpf`
+Hamiltonian (`tests/test_published.py`, CPU, about 30 s; walk-through in
+{doc}`tutorials/03-psdpf-published`):
+
+| Quantity | This code | Published |
+| --- | --- | --- |
+| Binding energies ($BE = -E$) of 15O, 16O, 17O | 104.297, 118.703, 121.840 MeV | 104.3, 118.7, 121.84 MeV |
+| Binding energies of 39Ca, 40Ca, 41Ca | 338.849, 352.139, 358.194 MeV | 338.85, 352.14, 358.19 MeV |
+| 0p1/2–0d5/2 gap at 16O, $2BE(A) - BE(A+1) - BE(A-1)$ | 11.270 MeV (11.26 from the rounded BEs) | 11.26 MeV |
+| 0d3/2–0f7/2 gap at 40Ca | 7.236 MeV (7.24 from the rounded BEs) | 7.24 MeV |
+| First $0^-$ of 40Ca above the $0^+$ ground state | 5.373 MeV | 5.37 MeV |
+
+Every binding energy agrees to the printed digits; the paper evidently took its gaps from its
+rounded binding energies.
 
 ### Internal consistency
 
@@ -81,6 +102,9 @@ the repository and the conversion script checks every file's count.
   are bitwise equal.
 - Sum rules (E2 and M1 to all final states, Ikeda, Macfarlane-French, both one-nucleon rules)
   hold to $10^{-10}$ or better.
+- One-nucleon strength around 24Mg in psdpf and spsdpf (from the 0⁺₁, 2⁺₁ and 4⁺₁): every sum
+  rule to $6\times10^{-15}$; proton addition and removal (25Al, 23Na) equal the neutron channels
+  to $3\times10^{-12}$, as isospin symmetry requires without Coulomb.
 - Distributed runs match single-device runs and are bitwise repeatable on a fixed layout.
 
 ## Test suites
@@ -114,6 +138,14 @@ collectives).
 
 `test_kshell.py`
 : Agreement with KSHELL on the same `.snt` files, as in the tables above.
+
+`test_published.py`
+: The published PSDPF binding energies, gaps and the 40Ca $0^-$, as in the table above.
+
+`test_docs_examples.py`
+: The CPU commands shown on this site (getting started, tutorials 1 to 3), rerun through the
+  command line; the energies, $J$, $B(E2)$ values and dimensions printed on the pages must match
+  to the digits shown, so the pages cannot drift from the code.
 
 **Model space, interaction and basis**
 
@@ -189,6 +221,9 @@ collectives).
 : The same on real GPUs over NCCL: frozen references, single-GPU equality and determinism,
   checkpoint and resume, warm starts, the early refusal of a basis that does not fit,
   distributed transfer and one-nucleon strength, and (slow) KSHELL at $10^8$ states.
+
+Run records cited on this site as `tools/*.json` (benchmarks, the Mg transfer runs, the 56Ni
+run) are kept on the `gpu-validation` branch; the test data the suites read stay with the code.
 
 Tolerances in brief: $10^{-13}$ relative for tables and kernels; $10^{-8}$ MeV against KSHELL;
 $6\times10^{-7}$ MeV against CoSMo's printed energies; $10^{-10}$ for sum rules and

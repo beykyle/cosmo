@@ -42,7 +42,7 @@ $ srun --ntasks-per-node=4 --gpus-per-node=4 uv run --no-sync \
   InfiniBand across nodes; the same command runs on one node or several.
 - Only `levels` runs on several tasks; the other subcommands, or `levels` without
   `--matvec gpu`, refuse to start in a multi-task step (otherwise every rank would run the
-  whole command).
+  whole command). Multi-GPU `transfer` is planned (see the {ref}`roadmap <roadmap>`).
 - Every rank builds the operator tables on the host (60 s for 56Ni; 209 s for 24Mg spsdpf
   1–3ħω⁻) and keeps only its share of the task list.
 - Rank 0 prints the levels and sets the exit status.
