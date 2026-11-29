@@ -7,8 +7,7 @@ from ``<runs>/cosmo_ops/``: ``<X>_occ.txt`` from ``XSHLAO`` (an XML file), ``dex
 the Davidson eigenvector errors, and ``sf-25Mg-24Mg.log`` from
 ``XSHLSF 25Mg_usdb+.xml -f 24Mg_usdb+.xml`` (per-orbit C2S for neutron removal).
 
-usage: python3 tests/data/cosmo_ops/extract_ops.py [--runs DIR]
-(default ``--runs``: tests/data, i.e. the logs next to this script)
+usage: python3 tests/data/cosmo_ops/extract_ops.py --runs DIR (DIR holds cosmo_ops/ with the logs)
 """
 
 from __future__ import annotations
@@ -111,8 +110,8 @@ if __name__ == "__main__":
     parser.add_argument(
         "--runs",
         type=Path,
-        default=HERE.parent,
+        required=True,
         metavar="DIR",
-        help="directory holding cosmo_ops/ with the CoSMo logs (default: tests/data)",
+        help="directory holding cosmo_ops/ with the CoSMo logs",
     )
     main(parser.parse_args().runs)
