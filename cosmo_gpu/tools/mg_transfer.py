@@ -1,8 +1,17 @@
-"""6b step 6: neutron addition and removal on 24Mg with PSDPF (psdpf) or FSU (spsdpf).
+"""6b step 6: one-nucleon addition and removal on 24Mg with PSDPF (psdpf) or FSU (spsdpf).
 
-From the 24Mg 0hw+ ground state: addition into 25Mg 0hw+ (sd) and 1hw- (fp), removal into
-23Mg 0hw+ (sd) and 1hw- (p). Both catalogue Hamiltonians carry their Lawson term (beta_cm =
-10 MeV); energies are left unshifted, as CoSMo prints them.
+From the 24Mg 0hw+ ground state: neutron addition into 25Mg 0hw+ (sd) and 1hw- (fp), removal
+into 23Mg 0hw+ (sd) and 1hw- (p). Both catalogue Hamiltonians carry their Lawson term (beta_cm =
+10 MeV); energies are left unshifted, as CoSMo prints them. Also:
+
+- the same channels from the 2+(1) and 4+(1) (``excited_channels``; sum rules per orbit over
+  every J_f, with each state's own n_j);
+- proton addition and removal (25Al, 23Na) from the ground state as a mirror check: the
+  Hamiltonians are isospin symmetric without Coulomb and 24Mg is N = Z, so they must equal the
+  neutron channels;
+- psdpf only: the ground-state channels with exact O instead of com.int (beta_cm = 10 MeV) and
+  with the thesis's Gloeckner-Lawson beta = 10 (beta_cm = 410 A^-4/3 MeV): shifts of the low
+  states and the strength centroids (``lawson``).
 
 For every channel (orbit j, final J): the total strength against the sum rule from n_j, a
 fully reorthogonalized strength function whose converged Ritz states (residual/gap < PEAK_ERR)
@@ -11,11 +20,13 @@ each final space (cross-check). A^2 = |<f||T||0>|^2 / (2j + 1): summed over ever
 it is the vacancy (addition) or occupancy (removal) fraction of the orbit.
 
 Writes tools/mg_transfer_<interaction>.json and .csv (the columns of the CoSMo overlap file:
-sector,l,j,n_radial,label,Ex,eps,A with A = +sqrt(A^2), eigenvector signs being arbitrary) and,
+sector,l,j,n_radial,label,Ex,eps,A with A = +sqrt(A^2), eigenvector signs being arbitrary, after
+initial and final columns) and,
 given a CoSMo overlap CSV, tools/mg_transfer_vs_cosmo_<interaction>.json. Exits 1 if a gate
 fails.
 
 usage (from cosmo_gpu/): python tools/mg_transfer.py psdpf|fsu9 cpu|gpu [cosmo.csv]
+       python tools/mg_transfer.py compare psdpf cosmo.csv   (from a saved record)
 """
 
 from __future__ import annotations
@@ -24,6 +35,8 @@ import csv
 import json
 import sys
 import time
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -32,11 +45,17 @@ from numpy.typing import NDArray
 
 from cosmo_gpu.backend import Array, NumpyBackend, VectorBackend
 from cosmo_gpu.basis import MBasis, build_basis
-from cosmo_gpu.center_of_mass import cm_interaction
+from cosmo_gpu.center_of_mass import cm_interaction, with_lawson
 from cosmo_gpu.cli import load_interaction
-from cosmo_gpu.interaction import MSchemeInteraction
+from cosmo_gpu.interaction import MSchemeInteraction, read_interaction, to_mscheme
 from cosmo_gpu.lanczos import SolverOptions, block_lanczos
-from cosmo_gpu.modelspace import ModelSpace
+from cosmo_gpu.modelspace import (
+    CM_FILES,
+    ModelSpace,
+    load_hamiltonian_spec,
+    load_model_space,
+    parse_nucleus,
+)
 from cosmo_gpu.one_nucleon import one_nucleon_strength, transfer_terms
 from cosmo_gpu.onthefly import OnTheFlyOperator, hamiltonian_operator, j_expectation
 from cosmo_gpu.operator_tables import jplus_tables, transfer_tables
@@ -48,19 +67,36 @@ ROOT = Path(__file__).resolve().parents[1]
 INTERACTIONS = {"psdpf": ("psdpf", "psdpf"), "fsu9": ("spsdpf", "fsu9")}
 N_STEPS = 400  # reorthogonalized Lanczos steps per J part
 N_FINAL = 40  # lowest final states per space, resolved by block Lanczos (cross-check)
+N_INITIAL = 8  # lowest 24Mg states: the 2+(1) and 4+(1) are picked by J among them
 PEAK_ERR = 1e-6  # converged Ritz state: residual / gap below this (A^2 good to ~2e-6 relative)
 PEAK_MATCH = 0.01  # MeV: a CoSMo row beyond our resolved states matches a peak this close, 1:1
 SPURIOUS_EX = 60.0  # MeV: the Lawson term puts spurious strength near 10 A MeV (~250 MeV) up
-MIN_COUNT = {"sum_rule": 12, "peak_vs_resolved": 20, "n_cm_low": 10}  # comparisons per gate
+BETA_CM = 10.0  # MeV, the catalogue's Lawson strength (KSHELL's beta_cm)
+GATE = {
+    "sum_rule": 1e-10,
+    "peak_vs_resolved": 1e-8,
+    "n_cm_low": 1e-2,
+    "excited_sum_rule": 1e-10,
+    "mirror": 1e-8,  # 25Al, 23Na against 25Mg, 23Mg: isospin-symmetric H, N = Z, no Coulomb
+    "lawson_exact": 2e-3,  # exact O against com.int's 6-digit O (psdpf): low-state energies
+}
+MIN_COUNT = {
+    "sum_rule": 12,
+    "peak_vs_resolved": 20,
+    "n_cm_low": 10,
+    "excited_sum_rule": 16,
+    "mirror": 12,
+    "lawson_exact": 5,
+}
 OPTS = SolverOptions(tol=1e-10)
-# (final nucleus, parity, hw window, addition?)
+# (final nucleus for neutrons, for protons, parity, hw window, addition?)
 CHANNELS = [
-    (25, 1, (0, 0), True),
-    (25, -1, (1, 1), True),
-    (23, 1, (0, 0), False),
-    (23, -1, (1, 1), False),
+    ("25Mg", "25Al", 1, (0, 0), True),
+    ("25Mg", "25Al", -1, (1, 1), True),
+    ("23Mg", "23Na", 1, (0, 0), False),
+    ("23Mg", "23Na", -1, (1, 1), False),
 ]
-GATE = {"sum_rule": 1e-10, "peak_vs_resolved": 1e-8, "n_cm_low": 1e-2}
+Loader = Callable[[str], tuple[ModelSpace, int, int, MSchemeInteraction]]
 
 
 class Ops:
@@ -114,152 +150,257 @@ def _label(two_j: int, parity: int, k: int) -> str:
     return f"{j}{'+' if parity > 0 else '-'}({k})"
 
 
-def run(name: str, device: str) -> dict[str, Any]:  # noqa: PLR0912, PLR0915 (one gate script)
-    """Every channel of one interaction; returns the record."""
-    space_name, ham = INTERACTIONS[name]
-    gpu = device == "gpu"
-    rec: dict[str, Any] = {"interaction": name, "space": space_name, "device": device}
-    space, zv, nv, inter24 = load_interaction("24Mg", space_name, ham)
-    src = _basis(space, zv, nv, 1, (0, 0))
-    ops24 = Ops(gpu, src, inter24)
-    t0 = time.perf_counter()
-    e24, v24, j24, r24 = _lowest(ops24, src, 3)
-    gs = v24[:1]
-    rec["24Mg"] = {
-        "dim": src.dim,
-        "E": e24.tolist(),
-        "two_j": j24.tolist(),
-        "residuals": r24.tolist(),
-        "n_cm": _n_cm(ops24, v24, 24).tolist(),
-        "seconds": round(time.perf_counter() - t0, 1),
-    }
-    host_gs = ops24.backend.to_host(gs)[0]
-    st = State(host_gs, src, int(j24[0]))
-    n_j = {o: expectation(number(space, o, False), st) for o in range(space.n_orbits)}
-    rec["24Mg"]["n_j"] = {space.orbits[o].name: v for o, v in n_j.items()}
-    gates: dict[str, float] = {"sum_rule": 0.0, "peak_vs_resolved": 0.0, "n_cm_low": 0.0}
-    counts = dict.fromkeys(gates, 0)
-    rows: list[dict[str, Any]] = []
-    ground: dict[int, float] = {}
-    channels: list[dict[str, Any]] = []
-    for a_f, parity, hw, add in CHANNELS:
-        t0 = time.perf_counter()
-        _, zf, nf, inter_f = load_interaction(f"{a_f}Mg", space_name, ham)
-        dst = _basis(space, zf, nf, parity, hw)
-        ops = Ops(gpu, dst, inter_f)
-        ef, vf, jf, rf = _lowest(ops, dst, N_FINAL)
-        ncm_f = _n_cm(ops, vf[: min(5, len(ef))], a_f)
-        gates["n_cm_low"] = max(gates["n_cm_low"], float(np.abs(ncm_f).max()))
-        counts["n_cm_low"] += len(ncm_f)
-        ground[a_f] = min(ground.get(a_f, np.inf), float(ef[0]))
-        chans = one_nucleon_strength(
-            src,
-            dst,
-            False,
-            gs,
-            j24[:1],
-            ops.factory,
-            ops.h.matvec,
-            ops.j2.matvec,
-            ops.backend,
-            initial_j2_matvec=ops24.j2.matvec,
-            n_steps=N_STEPS,
-            reorthogonalize=True,
-            final=vf,
-            final_j2=jf,
-        )
-        sector = "particle" if add else "hole"
-        for c in chans:
-            o = space.orbits[c.orbit]
-            rule = (1.0 - n_j[c.orbit] / (o.j2 + 1)) if add else n_j[c.orbit] / (o.j2 + 1)
-            total = c.total / (o.j2 + 1)  # sum of A^2 over this J_f (the only one from 0+)
-            gates["sum_rule"] = max(
-                gates["sum_rule"], abs(total - rule) if np.isfinite(total) else np.inf
-            )
-            counts["sum_rule"] += 1
-            resolved = (c.resolved**2 / (o.j2 + 1)).tolist()
-            peaks = []
-            if c.strength is not None:
-                err = c.strength.vector_errors()
-                for e, w, r, ve in zip(
-                    c.strength.energies, c.strength.weights, c.strength.residuals, err, strict=True
-                ):
-                    ok = bool(ve < PEAK_ERR)
-                    a2 = float(w * c.scale / (o.j2 + 1))
-                    if a2 < 1e-10:
-                        continue
-                    peaks.append(
-                        {
-                            "E": float(e),
-                            "A2": a2,
-                            "residual": float(r),
-                            "vector_error": float(ve),
-                            "converged": ok,
-                        }
-                    )
-                    if ok:  # against the resolved state at this energy, if it is among them
-                        same = np.flatnonzero((jf == c.jf2) & (np.abs(ef - e) < 1e-7))
-                        if len(same):
-                            gates["peak_vs_resolved"] = max(
-                                gates["peak_vs_resolved"], abs(a2 - resolved[int(same[0])])
-                            )
-                            counts["peak_vs_resolved"] += 1
-            # spurious share of this channel's pivot: <p|O|p> / (A <p|p>)
-            kind, cc, aa, _ = transfer_terms(src, dst, c.orbit, False)
-            piv = ops.factory(transfer_tables(dst, src, kind, cc, aa, [1.0]))(gs)
-            share = (
-                float(_n_cm(ops, piv, a_f)[0])
-                if float(np.diag(ops.backend.inner(piv, piv))[0]) > 0
-                else 0.0
-            )
-            channels.append(
-                {
-                    "sector": sector,
-                    "final": f"{a_f}Mg",
-                    "parity": parity,
-                    "hw": list(hw),
-                    "dim": dst.dim,
-                    "orbit": o.name,
-                    "n": o.n,
-                    "l": o.l,
-                    "two_j": o.j2,
-                    "two_jf": c.jf2,
-                    "sum_A2": total,
-                    "rule": rule,
-                    "remainder_A2": c.remainder / (o.j2 + 1),
-                    "pivot_n_cm": share,
-                    "peaks": peaks,
-                    "resolved": [
-                        {"label": "", "E": float(ef[k]), "A2": resolved[k]}
-                        for k in range(len(ef))
-                        if jf[k] == c.jf2
-                    ],
-                }
-            )
-        # labels of the resolved states: index among this space's states of the same 2J
-        count: dict[int, int] = {}
-        labels = []
-        for k in range(len(ef)):
-            count[int(jf[k])] = count.get(int(jf[k]), 0) + 1
-            labels.append(_label(int(jf[k]), parity, count[int(jf[k])]))
-        for ch in channels:
-            if ch["final"] == f"{a_f}Mg" and ch["parity"] == parity:
-                for r in ch["resolved"]:
-                    k = int(np.argmin(np.abs(ef - r["E"])))
-                    r["label"] = labels[k]
-        rec[f"{a_f}Mg_{'+' if parity > 0 else '-'}"] = {
-            "dim": dst.dim,
-            "lowest_E": ef[:10].tolist(),
-            "lowest_2J": jf[:10].tolist(),
-            "n_cm_lowest5": ncm_f.tolist(),
-            "max_residual": float(np.max(rf)),
-            "seconds": round(time.perf_counter() - t0, 1),
+def _labels(j2: NDArray[np.int64], parity: int) -> list[str]:
+    """Labels of a space's lowest states: index among the states of the same 2J."""
+    count: dict[int, int] = {}
+    out = []
+    for two_j in j2.tolist():
+        count[two_j] = count.get(two_j, 0) + 1
+        out.append(_label(two_j, parity, count[two_j]))
+    return out
+
+
+def catalogue(space_name: str, ham: str) -> Loader:
+    """Load the catalogue Hamiltonian (its own Lawson term included)."""
+    return lambda nucleus: load_interaction(nucleus, space_name, ham)
+
+
+def exact_lawson(space_name: str, ham: str, beta_cm: Callable[[int], float]) -> Loader:
+    """Load the catalogue Hamiltonian without its CM file, plus exact beta_cm(A) O."""
+    space = load_model_space(space_name)
+    spec = load_hamiltonian_spec(ham, space_name)
+    bare = replace(spec, files=tuple(f for f in spec.files if f.path.stem.lower() not in CM_FILES))
+
+    def load(nucleus: str) -> tuple[ModelSpace, int, int, MSchemeInteraction]:
+        z, n = parse_nucleus(nucleus)
+        zv, nv = z - space.core_z, n - space.core_n
+        inter = to_mscheme(read_interaction(bare, space, zv + nv))
+        return space, zv, nv, with_lawson(inter, space, beta_cm(z + n))
+
+    return load
+
+
+@dataclass
+class Final:
+    """One final space solved: basis, operators and its lowest states."""
+
+    nucleus: str
+    parity: int
+    hw: tuple[int, int]
+    add: bool
+    basis: MBasis
+    ops: Ops
+    e: NDArray[np.float64]
+    v: Any
+    j2: NDArray[np.int64]
+    residuals: NDArray[np.float64]
+    n_cm: NDArray[np.float64]
+    labels: list[str]
+    seconds: float
+
+    def record(self) -> dict[str, Any]:
+        """Summary of the space for the JSON record."""
+        return {
+            "dim": self.basis.dim,
+            "lowest_E": self.e[:10].tolist(),
+            "lowest_2J": self.j2[:10].tolist(),
+            "n_cm_lowest5": self.n_cm.tolist(),
+            "max_residual": float(np.max(self.residuals)),
+            "seconds": self.seconds,
         }
-        print(a_f, parity, rec[f"{a_f}Mg_{'+' if parity > 0 else '-'}"], flush=True)
-    e24gs = float(e24[0])
-    for ch in channels:
-        a_f = int(ch["final"][:2])
-        egs = ground[a_f]
+
+
+def solve_final(
+    load: Loader, gpu: bool, nucleus: str, parity: int, hw: tuple[int, int], add: bool, nev: int
+) -> Final:
+    """Build and solve one final space."""
+    t0 = time.perf_counter()
+    space, zf, nf, inter = load(nucleus)
+    dst = _basis(space, zf, nf, parity, hw)
+    ops = Ops(gpu, dst, inter)
+    e, v, j2, res = _lowest(ops, dst, nev)
+    ncm = _n_cm(ops, v[: min(5, len(e))], sum(parse_nucleus(nucleus)))
+    sec = round(time.perf_counter() - t0, 1)
+    return Final(nucleus, parity, hw, add, dst, ops, e, v, j2, res, ncm, _labels(j2, parity), sec)
+
+
+@dataclass
+class Initial:
+    """24Mg and its states: basis, operators, energies, vectors (backend), 2J."""
+
+    space: ModelSpace
+    basis: MBasis
+    ops: Ops
+    e: NDArray[np.float64]
+    v: Any
+    j2: NDArray[np.int64]
+    residuals: NDArray[np.float64]
+    labels: list[str]
+
+    def n_j(self, k: int, proton: bool) -> NDArray[np.float64]:
+        """Occupation of every orbit (one species) in state ``k``."""
+        st = State(self.ops.backend.to_host(self.v[k : k + 1])[0], self.basis, int(self.j2[k]))
+        return np.array(
+            [expectation(number(self.space, o, proton), st) for o in range(self.space.n_orbits)]
+        )
+
+
+def solve_initial(load: Loader, gpu: bool, nev: int) -> Initial:
+    """24Mg 0hw+: its lowest ``nev`` states."""
+    space, zv, nv, inter = load("24Mg")
+    src = _basis(space, zv, nv, 1, (0, 0))
+    ops = Ops(gpu, src, inter)
+    e, v, j2, res = _lowest(ops, src, nev)
+    return Initial(space, src, ops, e, v, j2, res, _labels(j2, 1))
+
+
+class Gates:
+    """Worst deviation and number of comparisons per gate."""
+
+    def __init__(self) -> None:
+        self.worst = dict.fromkeys(GATE, 0.0)
+        self.count = dict.fromkeys(GATE, 0)
+
+    def add(self, name: str, dev: float) -> None:
+        """One comparison (NaN counts as a failure)."""
+        self.worst[name] = max(self.worst[name], dev if np.isfinite(dev) else np.inf)
+        self.count[name] += 1
+
+    def passed(self, names: list[str]) -> bool:
+        """Every gate in ``names`` within its limit, with enough comparisons."""
+        return all(self.worst[k] <= GATE[k] and self.count[k] >= MIN_COUNT[k] for k in names)
+
+
+def channels(
+    ini: Initial, k: int, fin: Final, proton: bool, gates: Gates | None
+) -> list[dict[str, Any]]:
+    """Strength from 24Mg state ``k`` into ``fin``: one record per (orbit, J_f).
+
+    ``A2`` = |<f||T||i>|^2 / ((2J_i+1)(2j+1)): summed over every final state and J_f it is the
+    vacancy (addition) or occupancy (removal) fraction of the orbit, as CoSMo's A^2 from 0+.
+    ``S`` of a resolved state is |<f||T||i>|^2 / (2J_heavy+1), J_heavy that of the A+1 nucleus.
+    """
+    space, ops, add = ini.space, fin.ops, fin.add
+    vec, ji2 = ini.v[k : k + 1], int(ini.j2[k])
+    chans = one_nucleon_strength(
+        ini.basis,
+        fin.basis,
+        proton,
+        vec,
+        ini.j2[k : k + 1],
+        ops.factory,
+        ops.h.matvec,
+        ops.j2.matvec,
+        ops.backend,
+        initial_j2_matvec=ini.ops.j2.matvec,
+        n_steps=N_STEPS,
+        reorthogonalize=True,
+        final=fin.v,
+        final_j2=fin.j2,
+    )
+    out = []
+    for c in chans:
+        o = space.orbits[c.orbit]
+        norm = (ji2 + 1) * (o.j2 + 1)
+        resolved = (c.resolved**2 / norm).tolist()
+        peaks = []
+        if c.strength is not None and np.isfinite(c.scale):
+            err = c.strength.vector_errors()
+            for e, w, r, ve in zip(
+                c.strength.energies, c.strength.weights, c.strength.residuals, err, strict=True
+            ):
+                ok = bool(ve < PEAK_ERR)
+                a2 = float(w * c.scale / norm)
+                if a2 < 1e-10:
+                    continue
+                peaks.append(
+                    {
+                        "E": float(e),
+                        "A2": a2,
+                        "residual": float(r),
+                        "vector_error": float(ve),
+                        "converged": ok,
+                    }
+                )
+                same = np.flatnonzero((fin.j2 == c.jf2) & (np.abs(fin.e - e) < 1e-7))
+                if ok and len(same) and gates is not None:  # against the resolved state
+                    gates.add("peak_vs_resolved", abs(a2 - resolved[int(same[0])]))
+        # spurious share of this channel's pivot: <p|O|p> / (A <p|p>)
+        kind, cc, aa, _ = transfer_terms(ini.basis, fin.basis, c.orbit, proton)
+        piv = ops.factory(transfer_tables(fin.basis, ini.basis, kind, cc, aa, [1.0]))(vec)
+        a_f = sum(parse_nucleus(fin.nucleus))
+        nonzero = float(np.diag(ops.backend.inner(piv, piv))[0]) > 0
+        out.append(
+            {
+                "initial": ini.labels[k],
+                "initial_E": float(ini.e[k]),
+                "sector": "particle" if add else "hole",
+                "final": fin.nucleus,
+                "parity": fin.parity,
+                "hw": list(fin.hw),
+                "dim": fin.basis.dim,
+                "orbit": o.name,
+                "n": o.n,
+                "l": o.l,
+                "two_j": o.j2,
+                "two_jf": c.jf2,
+                "measurable": bool(np.isfinite(c.scale)),
+                "sum_A2": c.total / norm,
+                "remainder_A2": c.remainder / norm,
+                "pivot_n_cm": float(_n_cm(ops, piv, a_f)[0]) if nonzero else 0.0,
+                "peaks": peaks,
+                "resolved": [
+                    {
+                        "label": fin.labels[b],
+                        "E": float(fin.e[b]),
+                        "A2": resolved[b],
+                        "S": float(c.resolved[b] ** 2 / ((fin.j2[b] if add else ji2) + 1)),
+                    }
+                    for b in range(len(fin.e))
+                    if fin.j2[b] == c.jf2
+                ],
+            }
+        )
+    return out
+
+
+def sum_rules(
+    chs: list[dict[str, Any]], ini: Initial, k: int, proton: bool, gates: Gates, gate: str
+) -> list[dict[str, Any]]:
+    """Per orbit: the A2 summed over J_f against 1 - n_j/(2j+1) (addition) or n_j/(2j+1)."""
+    n_j = ini.n_j(k, proton)
+    out = []
+    keys = sorted({(c["final"], c["parity"], c["orbit"]) for c in chs})
+    for nucleus, parity, orbit in keys:
+        cs = [c for c in chs if (c["final"], c["parity"], c["orbit"]) == (nucleus, parity, orbit)]
+        oi = [x.name for x in ini.space.orbits].index(orbit)
+        frac = n_j[oi] / (ini.space.orbits[oi].j2 + 1)
+        rule = (1.0 - frac) if cs[0]["sector"] == "particle" else frac
+        complete = all(c["measurable"] for c in cs)
+        total = sum(c["sum_A2"] for c in cs) if complete else None
+        if total is not None:
+            gates.add(gate, abs(total - rule))
+        for c in cs:
+            c["rule"] = rule
+        out.append(
+            {
+                "initial": ini.labels[k],
+                "final": nucleus,
+                "parity": parity,
+                "orbit": orbit,
+                "sum_A2": total,
+                "rule": rule,
+                "n_jf": len(cs),
+                "complete": complete,
+            }
+        )
+    return out
+
+
+def finish(chs: list[dict[str, Any]], ground: dict[str, float]) -> None:
+    """Excitation energies, physical (below SPURIOUS_EX) and converged strength per channel."""
+    for ch in chs:
+        egs = ground[ch["final"]]
         for r in ch["resolved"]:
             r["Ex"] = r["E"] - egs
         for p in ch["peaks"]:
@@ -273,12 +414,20 @@ def run(name: str, device: str) -> dict[str, Any]:  # noqa: PLR0912, PLR0915 (on
         conv = [p for p in phys if p["converged"]]
         ch["converged_A2"] = sum(p["A2"] for p in conv)
         ch["n_converged"] = len(conv)
-        for r in ch["resolved"]:  # CSV rows: the resolved states with strength
+
+
+def csv_rows(chs: list[dict[str, Any]], e_initial: float) -> list[dict[str, Any]]:
+    """Rows in the CoSMo overlap file's columns (plus initial and final): resolved states."""
+    rows = []
+    for ch in chs:
+        for r in ch["resolved"]:
             if r["A2"] < 1e-10:
                 continue
-            eps = (r["E"] - e24gs) if ch["sector"] == "particle" else (e24gs - r["E"])
+            eps = (r["E"] - e_initial) if ch["sector"] == "particle" else (e_initial - r["E"])
             rows.append(
                 {
+                    "initial": ch["initial"],
+                    "final": ch["final"],
                     "sector": ch["sector"],
                     "l": ch["l"],
                     "j": ch["two_j"] / 2,
@@ -289,21 +438,187 @@ def run(name: str, device: str) -> dict[str, Any]:  # noqa: PLR0912, PLR0915 (on
                     "A": float(np.sqrt(r["A2"])),
                 }
             )
-    rec["channels"] = channels
-    rec["ground_E"] = {f"{a}Mg": e for a, e in ground.items()} | {"24Mg": e24gs}
-    rec["gates"] = gates
-    rec["gate_counts"] = counts
-    rec["gate_limits"] = GATE
-    rec["gate_min_counts"] = MIN_COUNT
-    rec["passed"] = all(gates[k] <= GATE[k] and counts[k] >= MIN_COUNT[k] for k in GATE)
+    return rows
+
+
+def _pick(ini: Initial, two_j: int) -> int:
+    """Index of the lowest 24Mg state of this 2J."""
+    hits = np.flatnonzero(ini.j2 == two_j)
+    if not len(hits):
+        msg = f"no 24Mg state with 2J = {two_j} among the lowest {len(ini.e)}"
+        raise RuntimeError(msg)
+    return int(hits[0])
+
+
+def mirror(neutron: list[dict[str, Any]], proton: list[dict[str, Any]], gates: Gates) -> float:
+    """Worst |difference| of A2 sums, resolved E and A2 between mirror channels."""
+    key = ("sector", "orbit", "two_jf", "parity")
+    by = {tuple(c[k] for k in key): c for c in neutron}
+    worst = 0.0
+    for c in proton:
+        n = by[tuple(c[k] for k in key)]
+        dev = abs(c["sum_A2"] - n["sum_A2"])
+        for rp, rn in zip(c["resolved"], n["resolved"], strict=True):
+            dev = max(dev, abs(rp["E"] - rn["E"]), abs(rp["A2"] - rn["A2"]))
+        gates.add("mirror", dev)
+        worst = max(worst, dev)
+    return worst
+
+
+def run(name: str, device: str) -> dict[str, Any]:
+    """Every part for one interaction; returns the record (and writes the CSV)."""
+    space_name, ham = INTERACTIONS[name]
+    gpu = device == "gpu"
+    load = catalogue(space_name, ham)
+    rec: dict[str, Any] = {"interaction": name, "space": space_name, "device": device}
+    gates = Gates()
+    t0 = time.perf_counter()
+    ini = solve_initial(load, gpu, N_INITIAL)
+    excited = [_pick(ini, 4), _pick(ini, 8)]  # 2+(1), 4+(1)
+    rec["24Mg"] = {
+        "dim": ini.basis.dim,
+        "E": ini.e.tolist(),
+        "two_j": ini.j2.tolist(),
+        "labels": ini.labels,
+        "residuals": ini.residuals.tolist(),
+        "n_cm": _n_cm(ini.ops, ini.v, 24).tolist(),
+        "seconds": round(time.perf_counter() - t0, 1),
+        "n_j": {o.name: float(x) for o, x in zip(ini.space.orbits, ini.n_j(0, False), strict=True)},
+    }
+    base: list[dict[str, Any]] = []
+    exc: list[dict[str, Any]] = []
+    mir: list[dict[str, Any]] = []
+    ground: dict[str, float] = {}
+    for nuc_n, nuc_p, parity, hw, add in CHANNELS:
+        fin = solve_final(load, gpu, nuc_n, parity, hw, add, N_FINAL)
+        for x in fin.n_cm:
+            gates.add("n_cm_low", abs(float(x)))
+        ground[nuc_n] = min(ground.get(nuc_n, np.inf), float(fin.e[0]))
+        rec[f"{nuc_n}_{'+' if parity > 0 else '-'}"] = fin.record()
+        print(nuc_n, parity, fin.record(), flush=True)
+        base += channels(ini, 0, fin, False, gates)
+        for k in excited:
+            exc += channels(ini, k, fin, False, gates)
+        del fin
+        pfin = solve_final(load, gpu, nuc_p, parity, hw, add, N_FINAL)
+        ground[nuc_p] = min(ground.get(nuc_p, np.inf), float(pfin.e[0]))
+        mir += channels(ini, 0, pfin, True, None)
+        del pfin
+    rec["sum_rules"] = sum_rules(base, ini, 0, False, gates, "sum_rule")
+    rec["excited_sum_rules"] = [
+        s
+        for k in excited
+        for s in sum_rules(
+            [c for c in exc if c["initial"] == ini.labels[k]],
+            ini,
+            k,
+            False,
+            gates,
+            "excited_sum_rule",
+        )
+    ]
+    for chs in (base, exc, mir):
+        finish(chs, ground)
+    rec["mirror_max_dev"] = mirror(base, mir, gates)
+    rec["channels"] = base
+    rec["excited_channels"] = exc
+    rec["ground_E"] = {k: v for k, v in ground.items() if k.endswith("Mg")} | {
+        "24Mg": float(ini.e[0])
+    }
+    rec["mirror_ground_E"] = {k: v for k, v in ground.items() if not k.endswith("Mg")}
+    names = ["sum_rule", "peak_vs_resolved", "n_cm_low", "excited_sum_rule", "mirror"]
+    if name == "psdpf":
+        rec["lawson"] = lawson(space_name, ham, gpu, rec, gates)
+        names.append("lawson_exact")
+    rec["gates"] = {k: gates.worst[k] for k in names}
+    rec["gate_counts"] = {k: gates.count[k] for k in names}
+    rec["gate_limits"] = {k: GATE[k] for k in names}
+    rec["gate_min_counts"] = {k: MIN_COUNT[k] for k in names}
+    rec["passed"] = gates.passed(names)
+    rows = csv_rows(base, float(ini.e[0]))
+    for k in excited:
+        rows += csv_rows([c for c in exc if c["initial"] == ini.labels[k]], float(ini.e[k]))
     out = ROOT / "tools" / f"mg_transfer_{name}.csv"
     with out.open("w", newline="") as fh:
-        w = csv.DictWriter(
-            fh, fieldnames=["sector", "l", "j", "n_radial", "label", "Ex", "eps", "A"]
-        )
+        w = csv.DictWriter(fh, fieldnames=list(rows[0]))
         w.writeheader()
         w.writerows(rows)
     return rec
+
+
+def lawson(
+    space_name: str, ham: str, gpu: bool, rec: dict[str, Any], gates: Gates
+) -> dict[str, Any]:
+    """Ground-state neutron channels with exact O: beta_cm = 10 MeV and the thesis beta = 10.
+
+    Gloeckner-Lawson beta = 10 with hbar omega = 41 A^-1/3 MeV is beta_cm = beta hbar omega / A
+    = 410 A^-4/3 MeV per nucleus (5.6-6.3 MeV here). The low states hardly move (their N_cm is
+    small); the channel centroids move with the spurious admixture of the pivots.
+    """
+    variants = {
+        "exact_10": lambda a: BETA_CM,
+        "thesis_beta10": lambda a: 410.0 * a ** (-4.0 / 3.0),
+    }
+    out: dict[str, Any] = {}
+    for vname, beta in variants.items():
+        load = exact_lawson(space_name, ham, beta)
+        ini = solve_initial(load, gpu, 3)
+        chs: list[dict[str, Any]] = []
+        ground: dict[str, float] = {}
+        lows: dict[str, list[float]] = {"24Mg": ini.e.tolist()}
+        for nuc, _, parity, hw, add in CHANNELS:
+            fin = solve_final(load, gpu, nuc, parity, hw, add, 10)
+            ground[nuc] = min(ground.get(nuc, np.inf), float(fin.e[0]))
+            lows[f"{nuc}_{'+' if parity > 0 else '-'}"] = fin.e[:5].tolist()
+            chs += channels(ini, 0, fin, False, None)
+            del fin
+        finish(chs, ground)
+        if vname == "exact_10":  # against com.int's rounded O (the catalogue run)
+            gates.add("lawson_exact", abs(lows["24Mg"][0] - rec["24Mg"]["E"][0]))
+            for key, es in lows.items():
+                if key != "24Mg":
+                    for a, b in zip(es, rec[key]["lowest_E"], strict=False):
+                        gates.add("lawson_exact", abs(a - b))
+        out[vname] = {
+            "beta_cm": {n: beta(a) for n, a in (("24Mg", 24), ("25Mg", 25), ("23Mg", 23))},
+            "lowest_E": lows,
+            "channels": [
+                {
+                    k: ch[k]
+                    for k in (
+                        "sector",
+                        "final",
+                        "parity",
+                        "orbit",
+                        "two_jf",
+                        "sum_A2",
+                        "physical_A2",
+                        "spurious_A2",
+                        "physical_centroid_Ex",
+                        "pivot_n_cm",
+                    )
+                }
+                for ch in chs
+            ],
+        }
+    a, b = out["exact_10"], out["thesis_beta10"]
+    out["shift_low_E"] = {  # thesis minus beta_cm = 10, MeV
+        k: [y - x for x, y in zip(a["lowest_E"][k], b["lowest_E"][k], strict=True)]
+        for k in a["lowest_E"]
+    }
+    out["shift_centroid_Ex"] = [
+        {
+            "final": ca["final"],
+            "parity": ca["parity"],
+            "orbit": ca["orbit"],
+            "shift": (cb["physical_centroid_Ex"] - ca["physical_centroid_Ex"])
+            if ca["physical_centroid_Ex"] is not None and cb["physical_centroid_Ex"] is not None
+            else None,
+            "physical_A2": [ca["physical_A2"], cb["physical_A2"]],
+        }
+        for ca, cb in zip(a["channels"], b["channels"], strict=True)
+    ]
+    return out
 
 
 def compare(rec: dict[str, Any], cosmo_csv: Path) -> dict[str, Any]:
@@ -403,8 +718,6 @@ def main(argv: list[str]) -> int:
 
 def _window_gate() -> dict[str, int]:
     """CoSMo's 25Mg- window (p 11-12, sd 8-10, pf 0-1) against our 1hw- basis (psdpf)."""
-    from cosmo_gpu.modelspace import load_model_space
-
     sp = load_model_space("psdpf")
     rules = tuple(
         parse_rejection(r, sp)
@@ -420,7 +733,16 @@ def _window_gate() -> dict[str, int]:
 if __name__ == "__main__":
     if sys.argv[1:2] == ["compare"]:  # redo the CoSMo comparison from a saved record
         nm, path = sys.argv[2], Path(sys.argv[3])
-        rec_ = json.loads((ROOT / "tools" / f"mg_transfer_{nm}.json").read_text())
+        saved = ROOT / "tools" / f"mg_transfer_{nm}.json"
+        if not saved.exists() or not path.exists():
+            missing = saved if not saved.exists() else path
+            print(
+                f"{missing} not found: the run records are on the gpu-validation branch, or "
+                f"run python tools/mg_transfer.py {nm} gpu first",
+                file=sys.stderr,
+            )
+            sys.exit(2)
+        rec_ = json.loads(saved.read_text())
         cmp_ = compare(rec_, path)
         out_ = ROOT / "tools" / f"mg_transfer_vs_cosmo_{nm}.json"
         out_.write_text(json.dumps(cmp_, indent=1) + "\n")

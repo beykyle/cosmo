@@ -42,6 +42,9 @@ def kshell_records(name: str) -> dict[str, object]:
     if name == "28Si_1hw-":
         sources["t16"] = KSHELL_28SI_T16
     for tag, path in sources.items():
+        if not path.exists():  # the benchmark records live on the gpu-validation branch
+            print(f"# {path.name} not found (gpu-validation branch): no KSHELL {tag} times")
+            continue
         rec = json.loads(path.read_text()).get(name, {}).get("kshell")
         if rec:
             out[tag] = {
