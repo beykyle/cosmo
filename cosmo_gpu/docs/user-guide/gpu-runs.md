@@ -1,143 +1,121 @@
-# Running on GPUs
+# Large runs on GPUs
 
-GPU runs need the `gpu` extra (CuPy and NCCL, see {doc}`../getting-started`). On a cluster,
-create a separate environment once on the login node and point uv at it in job scripts:
+GPU runs need the `gpu` extra. On a cluster, create a separate environment once on the login
+node; the job templates use it:
 
 ```console
 $ UV_PROJECT_ENVIRONMENT=.venv-gpu uv sync --locked --extra gpu
 ```
 
-## One GPU: `--matvec gpu`
+## One GPU
 
 ```console
 $ cosmo-gpu levels 48Cr fp kb3g --matvec gpu -n 10
 $ cosmo-gpu levels 28Si spsdpf fsu9 --parity -1 --hw 1:1 --matvec gpu -n 10
 ```
 
-The operator tables are built on the host (Numba), uploaded once, and applied by one CUDA
-kernel (see {doc}`../gpu/kernel`). The Lanczos basis, the working blocks and every vector
-operation stay on the device; only small projected matrices come back to the host. The
-$J$ of every level is computed on the device as well. `transitions`, `sf` and `strength` solve
-for the levels on the device and evaluate their operators on the host; `transfer` runs its pivots, $J$ split and strength
-functions on the device with `--matvec gpu`.
+The tables are built on the CPU and uploaded once; the solve then runs entirely on the GPU.
+`transitions`, `sf`, `strength` and `transfer` also accept `--matvec gpu`.
 
-For scale: 28Si spsdpf 1ħω⁻ ($D = 3.8\times10^6$, 10 states) solves end to end in 13.9 s on
-one H200 and peaks at 3.8 GB of device memory (see {doc}`../gpu/memory`).
+## Several GPUs
 
-## Several GPUs: inside `srun`
-
-Inside an `srun` step with several tasks, `levels --matvec gpu` distributes the solve over one
-GPU per task. Nothing else changes on the command line:
+Inside a Slurm job step with several tasks, `levels --matvec gpu` spreads the solve over the
+GPUs. The command line does not change:
 
 ```console
 $ srun --ntasks-per-node=4 --gpus-per-node=4 uv run --no-sync \
     cosmo-gpu levels 52Fe fp kb3g -n 10 --matvec gpu
 ```
 
-- Rank and size come from `SLURM_PROCID` and `SLURM_STEP_NUM_TASKS`. Each task uses either
-  the one GPU it is given (`--gpus-per-task=1`) or, when all of the node's GPUs are visible,
-  the GPU numbered by its `SLURM_LOCALID`.
-- Rank 0 writes the NCCL id to a file in the submission directory (`.nccl-id-<job>.<step>.<n>`)
-  and the others read it, so no MPI library is needed. NCCL uses NVLink within a node and
-  InfiniBand across nodes; the same command runs on one node or several.
-- Only `levels` runs on several tasks; the other subcommands, or `levels` without
-  `--matvec gpu`, refuse to start in a multi-task step (otherwise every rank would run the
-  whole command). Multi-GPU `transfer` is planned (see the {ref}`roadmap <roadmap>`).
-- Every rank builds the operator tables on the host (60 s for 56Ni; 209 s for 24Mg spsdpf
-  1–3ħω⁻) and keeps only its share of the task list.
-- Rank 0 prints the levels and sets the exit status.
-- Right after the tables are uploaded, the run checks that the Lanczos basis and working
-  blocks fit on the GPUs. If they do not, every rank stops before the solve with a message
-  giving the number of GPUs that would fit. 56Ni ($D = 1.09\times10^9$, 10 states) at the
-  default settings needs 8 H200; on 4 it fits only at block 2 with a smaller basis. Check this
-  before submitting with {doc}`cosmo-gpu plan <plan>`, which predicts the memory per GPU on a
-  CPU node without building the tables.
-- `scancel --signal=USR1 <job>` dumps the Python stacks of every rank, to locate a hang.
+- One GPU per Slurm task; no MPI is needed. It runs on one node or several.
+- Only `levels` runs on several GPUs.
+- If the basis does not fit, the run stops before the solve and says how many GPUs it needs.
+  Check first with `cosmo-gpu plan` (below).
 
-How the work is split is described on {doc}`../gpu/multigpu`.
+## Job templates
 
-## Job scripts
+`cosmo_gpu/slurm/` holds generic Slurm templates. Add your site's partition and account lines
+in the marked block, and submit from `cosmo_gpu/`.
 
-The Slurm templates in `slurm/` hold only portable settings; add your site's partition and
-account lines. They are submitted from `cosmo_gpu/`. They write logs to `logs/<job-name>-<job-id>.out` and exit with the run's status.
-
-| Script | Runs |
+| Template | Runs |
 | --- | --- |
-| `slurm/levels.sb CKPT_DIR ARGS...` | a multi-GPU `levels` run with checkpoints; resubmitting the same command resumes |
-| `slurm/gpu_tests.sb` | the single-GPU test suite (`tests/test_gpu.py`) |
-| `slurm/dist_tests.sb` | the multi-GPU test suite (`tests/test_multigpu.py`), one task per GPU |
-| `slurm/bench.sb tools/matched_bench.py gpu` | like-for-like solves against KSHELL on one GPU |
-| `slurm/bench.sb tools/stage5_bench.py CASE` | the multi-GPU matvec and solve benchmark |
-
-The 56Ni run, for example:
+| `slurm/levels.sb CKPT_DIR ARGS...` | `cosmo-gpu levels` on several GPUs with checkpoints; resubmitting resumes |
+| `slurm/bench.sb SCRIPT ARGS...` | a GPU tool from `tools/`, on one or several GPUs |
+| `slurm/cpu_job.sb CMD ...` | a CPU tool, the slow tests or a CoSMo command |
+| `slurm/gpu_tests.sb` | the GPU tests (its first run creates `.venv-gpu`) |
+| `slurm/dist_tests.sb` | the multi-GPU tests, one task per GPU |
 
 ```console
 $ sbatch --gpus-per-node=8 --ntasks-per-node=8 slurm/levels.sb CKPT_DIR \
     56Ni fp gx1a -n 10 --start-rejection 0f5,1p3,1p1:pn:0:5 --max-restarts 20000
 ```
 
-`levels.sb` adds `--matvec gpu --checkpoint CKPT_DIR --resume` to the arguments and launches
-one task per GPU with `srun --kill-on-bad-exit=1`.
+## Checkpoints
 
-## Checkpoints and resume
+On several GPUs, `--checkpoint DIR` saves the solver state at the first restart after every
+`--checkpoint-every` seconds (default 3600), and `--resume` continues from the newest
+checkpoint every GPU holds. Checkpoints are large (about one vector shard per kept vector per
+rank), so keep the hourly default unless the job is short of time. `--max-restarts` counts
+across resumes.
 
-Multi-GPU runs only:
-
-`--checkpoint DIR`
-: Save the solver state at the first thick restart after every `--checkpoint-every` seconds
-  (default 3600).
-
-`--resume`
-: Continue from the newest checkpoint in `DIR` that every rank holds complete; start cold if
-  there is none.
-
-`--max-restarts N`
-: Counts across resumes, so a resubmitted job does not start the count again.
-
-Each save is a numbered generation per rank: the rank's rows of the kept basis plus the small
-state (the projected matrix, counters, metadata). Files are named after a fingerprint of the
-basis, Hamiltonian, rank count and Lanczos sizes, so a run only ever sees its own. Saves and
-loads are confirmed by all ranks together: an I/O failure, a metadata mismatch, a damaged file
-or ranks disagreeing on the counters fail on every rank at once or fall back to the newest
-generation every rank holds. The newest two generations are kept. A checkpoint from another
-block layout starts cold.
-
-A 56Ni run that was killed after its first checkpoint resumed to the same energies, residuals
-and matvec count as the uninterrupted run. At that size a checkpoint is about 25 GB per rank
-and took 380 to 450 s to write to scratch (about 0.5 GB/s in total), so the default hourly
-interval costs about 10% of the run; lower `--checkpoint-every` only when the job is short of
-time.
-
-(warm-starts)=
 ## Warm starts
 
-A random start spends the first thousand or more matvecs of a large solve finding the
-low-lying region (28Si spsdpf 1–3ħω⁻: $E_0$ from −183 to −289 MeV over about 5,000 matvecs).
-The lowest eigenvectors of a smaller truncation of the same space are close to it, cheap to
-compute, and embed exactly:
+A random start spends many matvecs just finding the low-lying states. A warm start begins from
+the lowest states of a smaller truncation of the same space:
 
 ```console
 $ cosmo-gpu levels 24Mg spsdpf fsu9 --parity -1 --hw 1:3 --start-hw 1:1 --matvec gpu
 $ cosmo-gpu levels 56Ni fp gx1a --start-rejection 0f5,1p3,1p1:pn:0:5 --matvec gpu
 ```
 
-The start truncation is an Nħω window (`--start-hw`), occupation windows
-(`--start-rejection`), or both, applied on top of the run's own truncation. Windows up to
-2,000 states are solved densely; larger ones by Lanczos on the same device.
+Warm starts add a tiny random admixture so all $J$ values are reachable; compare with a random
+start on a small case first.
 
-```{warning}
-Start vectors from a smaller truncation have good $J$ (and $T$), and $H$ conserves both, so the
-Krylov space would reach other $J$ only through rounding: a 12C case once reported convergence
-with a $J = 4$ level missing. Every warm-start row therefore gets a seeded random admixture of
-$10^{-6}$ of its norm, and `tests/test_start_vectors.py` checks that a 0ħω start
-($J = 0, 2, 0, 1$) still finds the $J = 4$ level among the lowest six. Still, compare a warm
-start with a random start on a smaller case before trusting it for a new space.
+`--vectors DIR` writes the eigenvectors (on several GPUs, one file per GPU plus the layout
+needed to reassemble them).
+
+## Planning: `cosmo-gpu plan`
+
+`cosmo-gpu plan` tells you, on any CPU machine, whether a `levels` run fits on a given number of
+GPUs. It builds the basis, counts the operator tables without building them, and applies the
+solver's own memory check for each GPU count. No GPU is needed.
+
+```console
+$ uv run cosmo-gpu plan 56Ni --snt <path>/gxpf1a.snt -n 10 --gpus 1,4,8 --device h200
 ```
 
-## Writing eigenvectors
+```text
+# 56Ni: D = 1,087,455,228 in 114,848 blocks (0.1 s)
+# H tables 2.36 GB (76,988,612 tasks), counted in 37.4 s; every rank builds them on the host: about 6.4 GB of host memory per rank at the build
+# per GPU: h200, 150.8 GB, of which 140.1 GB usable (CUDA context and the solver's margin of 4 GB + 4% kept free)
+# requested: 10 states, block 4, ncv 60, 35 kept at restart
+#  GPUs  tables/GPU  vector/GPU  peak/GPU  fits  recommendation
+      1     2.98 GB     8.70 GB   734.3 GB   no   does not fit: more GPUs
+      4     1.51 GB     2.18 GB   210.9 GB   no   --block 2 --ncv 45 (27 kept): 139.1 GB
+      8     1.31 GB     1.09 GB   106.3 GB   yes  as requested
+# the requested setting needs at least 7 GPU(s)
+```
 
-`--vectors DIR` writes the eigenvectors. On one device: `vectors.npy` (rows) and
-`levels.npz` (energies, spins). On several GPUs each rank writes its shard and rank 0 writes
-`layout.npz` and the levels, which is what is needed to reassemble the vectors in the built
-basis order; the shards are written after the levels are printed, so a full disk does not lose
-the result.
+Options: the system options of `levels` (including a CoSMo `.xml` and `--system`), `--block`,
+`--ncv`, `--n-keep`, `--gpus N[,N...]` (default `1,2,4,8`), and either `--device
+{v100,a100-40,l40s,a100-80,h100,h200}` or `--gpu-mem GB`. `nvidia-smi` reports `memory.total`
+in MiB: GB = MiB × 1.048576×10⁻³ (H200: 143,771 MiB = 150.8 GB). Problems of at most 2,000
+states are diagonalized directly and need no plan.
+
+Reading the output:
+
+- The header gives $D$, the table size and the host memory each GPU's process needs to build
+  the tables, and the usable memory per GPU.
+- Per GPU count: the largest per-GPU table and vector size, the **peak** per GPU of the
+  requested setting, whether it **fits**, and a **recommendation**. The last line gives the
+  fewest GPUs that fit.
+- If the request does not fit, it suggests the largest Lanczos basis that fits without stalling,
+  at the requested block size, then 2, then 1.
+
+Here 4 H200 cannot hold the defaults; `--gpus 4 --block 2 --ncv 36` prints
+`4  1.51 GB  2.18 GB  119.6 GB  yes  as requested`, and that run converged on 4 H200 (see
+{doc}`../tutorials/05-multi-gpu`).
+
+The printed peak (it includes about 0.6 GB for the CUDA context) is an upper bound: 4–17% above
+measured on 4 A100, 14% above for 56Ni on 4 H200 (119.6 vs 104.7 GB), 1–17% on one GPU (see
+{doc}`../how-it-works/gpus`).

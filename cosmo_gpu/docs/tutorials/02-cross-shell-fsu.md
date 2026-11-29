@@ -1,26 +1,22 @@
-# Tutorial 2: 1ħω intruder states with FSU
+# Tutorial 2: intruder states with FSU
 
-**Goal:** negative-parity (1ħω) states of sd-shell nuclei in the cross-shell `spsdpf` space with
-the FSU interaction {cite:p}`fsu2019,fsu2020`, with spurious center-of-mass states controlled
-by the Lawson term. Examples: 33Al (positive-parity 0ħω ground state and 1ħω intruders) and
-20Ne at 1ħω.
+**Goal:** negative-parity states of sd-shell nuclei in the cross-shell `spsdpf` space with the
+FSU interaction {cite:p}`fsu2019,fsu2020`. Such states (intruder states) lie at low energy but
+need a nucleon lifted into the next major shell, so the sd shell alone cannot describe them.
+Examples: 33Al and 20Ne.
 
 ## The space and the Hamiltonian
 
 `spsdpf` is the full 0s, 0p, 1s0d and 0f1p space with no core, and `fsu9` is CoSMo's FSU
-Hamiltonian in it. FSU is fitted for 0ħω and 1ħω configurations, so every run takes an Nħω
-window and a parity (see {doc}`../user-guide/truncations`):
+Hamiltonian in it. FSU is fitted for 0ħω and 1ħω configurations, so every run takes an
+Nħω window (`--hw`: oscillator quanta above the lowest configuration) and a parity (see
+{doc}`../user-guide/cross-shell`):
 
 - 0ħω: the lowest configuration, positive parity for these nuclei;
-- 1ħω: one oscillator quantum above it, negative parity (one nucleon from 0p to sd, or from sd
-  to fp).
+- 1ħω: one quantum above it, negative parity (a nucleon moved from 0p to sd, or from sd to fp).
 
-The catalogue's `fsu9` already carries the Lawson term: `spsdpfcm.int` scaled by 10, that is
-$\beta_\mathrm{cm} = 10$ MeV in KSHELL's units. So **do not add `--lawson`** (it is refused);
-the energies are printed with the term included, as CoSMo prints them, and an `N_cm` column
-reports $\langle N_\mathrm{cm}\rangle$ per level (see {doc}`../user-guide/lawson`). A 1ħω window
-above a closed configuration is a complete Nħω space for the center of mass, so the spurious
-states are pushed up by about $10A$ MeV and the low-lying levels have $N_\mathrm{cm}\approx0$.
+`fsu9` already includes a Lawson term; do not add `--lawson`. The `N_cm` column flags spurious
+states (excitations of the center of mass): physical states have $N_\mathrm{cm} \approx 0$.
 
 ## 33Al: both parities
 
@@ -28,8 +24,6 @@ states are pushed up by about $10A$ MeV and the low-lying levels have $N_\mathrm
 $ uv run cosmo-gpu levels 33Al spsdpf fsu9 --parity 1  --hw 0:0 -n 10    # D = 119
 $ uv run cosmo-gpu levels 33Al spsdpf fsu9 --parity -1 --hw 1:1 -n 10    # D = 23,842
 ```
-
-The two runs share one energy scale, so the merged spectrum is read off directly:
 
 ```text
 # 33Al spsdpf fsu9  2M=1 parity=+
@@ -56,21 +50,10 @@ The two runs share one energy scale, so the merged spectrum is read off directly
 ...
 ```
 
-(The timing lines are left out; at 119 states the 0ħω space is diagonalized densely, so no
-matvecs are counted.) The lowest negative-parity state, 1/2⁻, lies 1.947 MeV above the 5/2⁺
-ground state; `Ex` in each run is relative to that run's lowest state. $N_\mathrm{cm}$ is zero
-to the printed digits: no low-lying state is spurious.
-
-CoSMo's `DEXHVJTcsb` gives the same levels to within $10^{-6}$ MeV
-(`tests/data/cosmo_fsu9_reference.json`: −303.078628 and −301.131923 MeV for the two lowest);
-with `--cosmo-float32` this code matches it to $6\times10^{-7}$ MeV (`tests/test_cosmo_fsu9.py`).
-
-:::{admonition} TODO: comparison with experiment
-:class: warning
-
-Compare the merged 33Al spectrum with the measured levels and with the FSU publications (values
-and citations to be added).
-:::
+(Timing lines left out. The 119-state space is diagonalized directly, so no matvecs are counted.)
+Both runs share one energy scale, while `Ex` is relative to each run's lowest state. So the
+lowest negative-parity state, 1/2⁻, lies $-301.131922 + 303.078627 = 1.947$ MeV above the 5/2⁺
+ground state.
 
 ## 20Ne at 1ħω
 
@@ -98,31 +81,10 @@ $ uv run cosmo-gpu levels 20Ne spsdpf fsu9 --parity -1 --hw 1:1 -n 10    # D = 2
 ...
 ```
 
-The 1ħω excitation energies are $E(1\hbar\omega) - E_\mathrm{gs}(0\hbar\omega)$: the lowest
-negative-parity states are the 2⁻ at 5.738 MeV, the 3⁻ at 6.075 MeV and the 1⁻ at 6.982 MeV.
-CoSMo's energies for the same runs (`tests/data/cosmo_fsu9_reference.json`) agree to within
-$10^{-6}$ MeV.
-
-## Cross-checks with KSHELL
-
-KSHELL reads `.snt` files, and `tests/data/kshell/make_snt.py` converts FSU9 to one file per
-mass number. The conversion keeps `spsdpfcm.int`, so these files already contain
-$10\,O$; a `.snt` file carries no marker for that, so cosmo_gpu does not refuse `--lawson`
-with it, and the term would come on top (exactly as KSHELL's `beta_cm` would):
-
-```console
-$ uv run cosmo-gpu levels 20Ne --snt tests/data/kshell/snt/fsu9_A20.snt --parity -1 --hw 1:1 -n 10
-```
-
-On the same `.snt` input this matches KSHELL to $10^{-8}$ MeV (`tests/test_kshell.py`). The
-tests also run this case with `beta_cm = 10` added on both sides (case `20Ne_1hw-_cm20`: the
-file's $10\,O$ plus $10\,O$) and compare the per-level $\langle O\rangle$ to KSHELL's printed
-digits. For 0–2ħω, where a clean Lawson comparison needs exactly one term, FSU9 is converted
-without `spsdpfcm.int` (`fsu9nocm_A12.snt`, `fsu9nocm_A16.snt`) and the term is added on both
-sides; 12C and 16O 0–2ħω⁺ then agree to $10^{-8}$ MeV (see {doc}`../validation`).
+The lowest negative-parity states of 20Ne are the 2⁻ at 5.738 MeV, the 3⁻ at 6.075 MeV and the
+1⁻ at 6.982 MeV above the 0⁺ ground state.
 
 ## Larger windows
 
-1–3ħω spaces are much larger (20Ne $7.0\times10^6$, 24Mg $2.1\times10^8$, 28Si
-$1.03\times10^9$) and need GPUs (see {doc}`05-multi-gpu`). FSU is not fitted for them: treat
-them as solver tests, not physics.
+1–3ħω spaces are much larger (20Ne $7.0\times10^6$ states, 28Si $1.03\times10^9$) and need GPUs
+(see {doc}`../user-guide/gpu-runs`). FSU is not fitted for them.

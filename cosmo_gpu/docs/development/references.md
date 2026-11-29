@@ -1,7 +1,7 @@
 # Regenerating the test references
 
 The default test suites compare against small references committed in `cosmo_gpu/tests/data/`.
-They were produced by KSHELL, by CoSMo and by this code's own test-side oracle, and each can be
+They were produced by KSHELL, by CoSMo and by a brute-force stored-$H$ reference in the tests, and each can be
 regenerated with the commands below. Raw runs (KSHELL work directories, CoSMo logs) go to a
 directory outside the repository given with `--runs`; only the extracted references are
 committed.
@@ -95,8 +95,7 @@ build, or through `COSMO_SETUP=1 slurm/cpu_job.sb`), then extract with `--runs` 
 parent of the run directories. The commands, with 16 OpenMP threads:
 
 **sd USDB** (`<runs>/cosmo_usdb/`): the first job's whole output goes to one file, which
-`extract_cosmo.py` splits into per-nucleus logs and expects under the name `ref-21582054.out`
-(the original job's):
+`extract_cosmo.py` splits into per-nucleus logs and expects under the name `ref-21582054.out`:
 
 ```bash
 {
@@ -123,9 +122,8 @@ done
 Xlevels 33Al_0hw+.xml 33Al_1hw-.xml </dev/null > lev-33Al.log 2>&1   # the merged spectrum
 ```
 
-`dex-22Na_1hw-.log` (the slow 22Na 1ħω⁻ reference) is the log of a stage-0 benchmark run of
-`DEXHVJTcsb ... -n 10` with the default 400 Davidson iterations; its system XML is not among the
-committed ones.
+`dex-22Na_1hw-.log` (the slow 22Na 1ħω⁻ reference) comes from `DEXHVJTcsb ... -n 10` with the
+default 400 Davidson iterations; its system XML is not committed.
 
 Then:
 
@@ -151,9 +149,9 @@ XSHLSF 25Mg_usdb+.xml -f 24Mg_usdb+.xml -o sf-25Mg-24Mg.txt </dev/null > sf-25Mg
 ```
 
 `XSHLEMB` reads the operator from its prompts: E2, then the neutron effective charge (0.5) and
-the proton effective charge (1.5), in that order, and M1 with its default g factors (empty answers). `-l 1` makes `DEXHVJTcsb`
-use its sparse solver even for small dimensions. `XSHLSF` needs the parent to have one nucleon more
-than the daughter (removal), and its `-of` option does not parse. Copy the new `X_E2.xml` and
+the proton effective charge (1.5), in that order; M1 with its default g factors (empty
+answers). `-l 1` makes `DEXHVJTcsb` use its sparse solver even for small dimensions. `XSHLSF`
+needs the parent to have one nucleon more than the daughter (removal). Copy the new `X_E2.xml` and
 `X_M1.xml` into `tests/data/cosmo_ops/` (they are committed), then:
 
 ```console
@@ -172,4 +170,4 @@ For each case of `REF_SPECS` in `tests/systems.py` it stores three random vector
 from the test-side stored $H$, the dimension, the seed and a hash of the block layout in
 `tests/data/matvec_refs/<case>.npz`. $X$ is stored, not regenerated, so a change in NumPy's
 random generator cannot break the fixtures. Regenerate only when the cases or the basis layout
-change: the stored $H$ is the oracle, so new references from a broken $H$ would hide the bug.
+change: the stored $H$ is the reference, so new references from a broken $H$ would hide the bug.
