@@ -34,3 +34,5 @@ cosmo_gpu/tests/data/kshell/runs/*_benchfullnode/
 cosmo_gpu/tests/data/kshell/runs/*_bencht16/
 cosmo_gpu/tests/data/kshell/runs/*_bencht16_28si/
 cosmo_gpu/.nccl-id-*
+# Sphinx build output of the documentation site
+cosmo_gpu/docs/_build/
