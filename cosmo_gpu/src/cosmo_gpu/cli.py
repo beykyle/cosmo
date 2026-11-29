@@ -17,7 +17,7 @@ import scipy.linalg as sla
 import scipy.sparse as sp
 from numpy.typing import NDArray
 
-from cosmo_gpu.backend import NumpyBackend, VectorBackend
+from cosmo_gpu.backend import Array, NumpyBackend, VectorBackend
 from cosmo_gpu.basis import MBasis, build_basis
 from cosmo_gpu.center_of_mass import cm_interaction, with_lawson
 from cosmo_gpu.cosmo_xml import CosmoSystem, read_cosmo_xml
@@ -74,6 +74,7 @@ class Levels:
     H: sp.csr_matrix | OnTheFlyOperator | Any | None = None  # Any: CudaOperator (needs CuPy)
     info: dict[str, float] = field(default_factory=dict)
     n_cm: NDArray[np.float64] | None = None  # <O>/A per level with the Lawson term (N_cm)
+    inter: MSchemeInteraction | None = None  # the m-scheme interaction H was built from
 
     def matvec(self, X: NDArray[np.float64]) -> NDArray[np.float64]:
         """``X H^T`` for a block of row vectors, with whichever H was used."""
@@ -189,6 +190,88 @@ def _window_start(
     return start
 
 
+@dataclass
+class SystemSetup:
+    """A system ready to solve: basis, interaction (Lawson terms in), valence numbers, timings."""
+
+    space: ModelSpace
+    z_val: int
+    n_val: int
+    inter: MSchemeInteraction
+    basis: MBasis
+    builtin_lawson: float
+    beta_cm: float
+    timings: dict[str, float]
+
+
+def setup_system(
+    nucleus: str,
+    space_name: str | None,
+    hamiltonian: str | None,
+    parity: int | None = None,
+    m2: int | None = None,
+    *,
+    cosmo_float32: bool = False,
+    hw: tuple[int, int] | None = None,
+    rejections: tuple[str, ...] = (),
+    snt: Path | None = None,
+    system: CosmoSystem | None = None,
+    beta_cm: float = 0.0,
+) -> SystemSetup:
+    """Interaction, Lawson terms, truncation and basis of one system (``compute_levels``).
+
+    Raises
+    ------
+    ValueError
+        For conflicting inputs, a second Lawson term, a mixed-parity space without a parity,
+        or an empty basis.
+    """
+    t: dict[str, float] = {}
+    t0 = time.perf_counter()
+    rules: tuple[OccupationRule, ...]
+    if system is not None:
+        if space_name or hamiltonian or snt or hw or rejections:
+            msg = "a CoSMo system file sets the space, Hamiltonian and truncations itself"
+            raise ValueError(msg)
+        space, zv, nv = system.space, system.z_val, system.n_val
+        coupled = read_interaction(system.hamiltonian, space, zv + nv, cosmo_float32)
+        inter = _attribute_lawson(to_mscheme(coupled), space, system.hamiltonian.lawson)
+        builtin = system.hamiltonian.builtin_lawson
+        parity = system.parity if parity is None else parity
+        m2 = system.m2 if m2 is None else m2
+        hw, rules = system.hw, system.occupation
+    else:
+        space, zv, nv, inter = load_interaction(
+            nucleus, space_name, hamiltonian, snt, cosmo_float32
+        )
+        rules = tuple(parse_rejection(r, space) for r in rejections)
+        builtin = 0.0
+        if snt is None and hamiltonian is not None and space_name is not None:
+            builtin = load_hamiltonian_spec(hamiltonian, space_name).builtin_lawson
+    if beta_cm and builtin:
+        msg = (
+            f"the Hamiltonian already carries a Lawson term (beta_cm = {builtin:g} MeV); "
+            "--lawson would add a second one"
+        )
+        raise ValueError(msg)
+    if beta_cm:
+        inter = with_lawson(inter, space, beta_cm)
+    t["interaction"] = time.perf_counter() - t0
+
+    t0 = time.perf_counter()
+    trunc = make_truncation(space, zv, nv, hw, rules) if (hw or rules) else None
+    if parity is None and len(set(space.orbit_parity.tolist())) > 1:
+        msg = f"valence space {space.name} mixes parities: give parity +1 or -1 (--parity)"
+        raise ValueError(msg)
+    basis = build_basis(space, zv, nv, m2, parity, trunc)
+    if basis.dim == 0:
+        msg = "the basis is empty: this parity/truncation admits no configuration"
+        raise ValueError(msg)
+    t["basis"] = time.perf_counter() - t0
+
+    return SystemSetup(space, zv, nv, inter, basis, builtin, beta_cm, t)
+
+
 def compute_levels(
     nucleus: str,
     space_name: str | None,
@@ -235,56 +318,40 @@ def compute_levels(
     ``Lawson`` attribute) refuses ``beta_cm``; its levels get ``n_cm`` with ``E`` unshifted,
     as CoSMo reports them.
     """
-    t: dict[str, float] = {}
-    t0 = time.perf_counter()
-    rules: tuple[OccupationRule, ...]
-    if system is not None:
-        if space_name or hamiltonian or snt or hw or rejections:
-            msg = "a CoSMo system file sets the space, Hamiltonian and truncations itself"
-            raise ValueError(msg)
-        space, zv, nv = system.space, system.z_val, system.n_val
-        coupled = read_interaction(system.hamiltonian, space, zv + nv, cosmo_float32)
-        inter = _attribute_lawson(to_mscheme(coupled), space, system.hamiltonian.lawson)
-        builtin = system.hamiltonian.builtin_lawson
-        parity = system.parity if parity is None else parity
-        m2 = system.m2 if m2 is None else m2
-        hw, rules = system.hw, system.occupation
-    else:
-        space, zv, nv, inter = load_interaction(
-            nucleus, space_name, hamiltonian, snt, cosmo_float32
-        )
-        rules = tuple(parse_rejection(r, space) for r in rejections)
-        builtin = 0.0
-        if snt is None and hamiltonian is not None and space_name is not None:
-            builtin = load_hamiltonian_spec(hamiltonian, space_name).builtin_lawson
-    if beta_cm and builtin:
-        msg = (
-            f"the Hamiltonian already carries a Lawson term (beta_cm = {builtin:g} MeV); "
-            "--lawson would add a second one"
-        )
-        raise ValueError(msg)
-    if beta_cm:
-        inter = with_lawson(inter, space, beta_cm)
-    t["interaction"] = time.perf_counter() - t0
-
-    t0 = time.perf_counter()
-    trunc = make_truncation(space, zv, nv, hw, rules) if (hw or rules) else None
-    if parity is None and len(set(space.orbit_parity.tolist())) > 1:
-        msg = f"valence space {space.name} mixes parities: give parity +1 or -1 (--parity)"
-        raise ValueError(msg)
-    basis = build_basis(space, zv, nv, m2, parity, trunc)
-    if basis.dim == 0:
-        msg = "the basis is empty: this parity/truncation admits no configuration"
-        raise ValueError(msg)
-    t["basis"] = time.perf_counter() - t0
-
     if matvec not in ("auto", "otf", "gpu"):
         msg = f"matvec must be 'auto', 'otf' or 'gpu', not {matvec!r}"
         raise ValueError(msg)
-    lev = _solve_levels(
-        basis, inter, nev, matvec, solver or SolverOptions(), run or RunOptions(), t
+    su = setup_system(
+        nucleus,
+        space_name,
+        hamiltonian,
+        parity,
+        m2,
+        cosmo_float32=cosmo_float32,
+        hw=hw,
+        rejections=rejections,
+        snt=snt,
+        system=system,
+        beta_cm=beta_cm,
     )
-    if (beta_cm or builtin) and lev.vectors is not None:
+    return solve_system(su, nev, matvec, solver, run)
+
+
+def solve_system(
+    su: SystemSetup,
+    nev: int,
+    matvec: str = "auto",
+    solver: SolverOptions | None = None,
+    run: RunOptions | None = None,
+) -> Levels:
+    """Diagonalize a ``setup_system`` result; Lawson-shifted energies and N_cm as KSHELL."""
+    basis, t = su.basis, dict(su.timings)
+    lev = _solve_levels(
+        basis, su.inter, nev, matvec, solver or SolverOptions(), run or RunOptions(), t
+    )
+    beta_cm, zv, nv, space = su.beta_cm, su.z_val, su.n_val, su.space
+    lev.inter = su.inter
+    if (beta_cm or su.builtin_lawson) and lev.vectors is not None:
         try:
             expect = _cm_expectation(
                 basis, lev.vectors, matvec == "gpu" and basis.dim > DENSE_LIMIT
@@ -500,14 +567,10 @@ def _operator_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--b", type=float, default=1.0, help="oscillator length in fm (E2 units)")
 
 
-def _levels_for(
-    args: argparse.Namespace,
-    nucleus: str,
-    parity: int | None = None,
-    final: bool = False,
-    nev: int | None = None,
-) -> Levels:
-    """Return the levels of ``nucleus`` with the command's options.
+def _system_for(
+    args: argparse.Namespace, nucleus: str, parity: int | None = None, final: bool = False
+) -> SystemSetup:
+    """Set up ``nucleus`` with the command's options (interaction, Lawson, basis).
 
     ``final`` marks the A +- 1 nucleus of sf and transfer, whose window is ``--final-hw`` when
     given and whose 2M is whichever of ``--m2`` +- 1 has the smaller |M| (one nucleon connects
@@ -519,21 +582,30 @@ def _levels_for(
     if final:
         m2 = None if args.m2 is None else min(args.m2 + 1, args.m2 - 1, key=lambda x: (abs(x), -x))
         hw = getattr(args, "final_hw", None) or args.hw
-    return compute_levels(
+    return setup_system(
         nucleus,
         args.space,
         args.hamiltonian,
-        args.nev if nev is None else nev,
         args.parity if parity is None else parity,
         m2,
         hw=hw,
         rejections=tuple(args.rejection),
         snt=args.snt,
         cosmo_float32=args.cosmo_float32,
-        matvec=args.matvec,
-        solver=_solver_options(args),
         beta_cm=args.lawson,
     )
+
+
+def _levels_for(
+    args: argparse.Namespace,
+    nucleus: str,
+    parity: int | None = None,
+    final: bool = False,
+    nev: int | None = None,
+) -> Levels:
+    """Return the levels of ``nucleus`` with the command's options (see ``_system_for``)."""
+    su = _system_for(args, nucleus, parity, final)
+    return solve_system(su, args.nev if nev is None else nev, args.matvec, _solver_options(args))
 
 
 def _operator(args: argparse.Namespace, lev: Levels) -> tuple[Tensor, float, str]:
@@ -666,11 +738,19 @@ MatVecFn = Callable[[Any], Any]
 
 
 def _device_ops(
-    gpu: bool, src: MBasis, dst: MBasis, inter: MSchemeInteraction
+    gpu: bool,
+    src: MBasis,
+    dst: MBasis,
+    inter: MSchemeInteraction,
+    h_op: OnTheFlyOperator | Array | None = None,
 ) -> tuple[
     VectorBackend, Callable[[OperatorTables], MatVecFn], MatVecFn, MatVecFn, MatVecFn, MatVecFn
 ]:
-    """Return the backend, an operator factory, H and J^2 on dst, J^2 on src, a copier."""
+    """Return the backend, an operator factory, H and J^2 on dst, J^2 on src, a copier.
+
+    ``h_op`` is H on ``dst`` already built (the final solve's operator, same device): reused
+    instead of building its tables a second time.
+    """
     if gpu:
         import cupy as cp
 
@@ -692,7 +772,8 @@ def _device_ops(
         backend = NumpyBackend()
         copy = np.asarray
     j2i = j2_interaction(dst.space)
-    return backend, factory, op(dst, inter), op(dst, j2i), op(src, j2i), copy
+    h = h_op.matvec if h_op is not None else op(dst, inter)
+    return backend, factory, h, op(dst, j2i), op(src, j2i), copy
 
 
 def _cmd_transfer(args: argparse.Namespace) -> int:
@@ -721,18 +802,25 @@ def _cmd_transfer(args: argparse.Namespace) -> int:
     done = 0
     for par in parities:
         try:
-            lf = _levels_for(args, args.final, par, final=True, nev=max(args.resolved, 1))
+            su = _system_for(args, args.final, par, final=True)
         except ValueError as err:  # no basis at this parity and window
             if "basis is empty" not in str(err):
                 raise
             print(f"# final parity {par:+d}: {err}")
             continue
-        sfin = _states_or_report(lf) if args.resolved else []
+        # the final nucleus is solved only for resolved states; its H is then reused
+        lf = (
+            solve_system(su, args.resolved, args.matvec, _solver_options(args))
+            if args.resolved
+            else None
+        )
+        sfin = _states_or_report(lf) if lf is not None else []
         if sfin is None:
             return 1
-        dst = lf.basis
+        dst = su.basis
+        reuse = lf.H if lf is not None and not isinstance(lf.H, sp.csr_matrix) else None
         backend, apply, h, j2, j2_src, to_dev = _device_ops(
-            args.matvec == "gpu", src, dst, _interaction(args, args.final, src.space)
+            args.matvec == "gpu", src, dst, su.inter, reuse
         )
         chans = one_nucleon_strength(
             src,
@@ -750,7 +838,7 @@ def _cmd_transfer(args: argparse.Namespace) -> int:
             final_j2=np.array([st.j2 for st in sfin]) if sfin else None,
         )
         print(f"# final parity {par:+d}")
-        _print_transfer(args, chans, si, li, sfin, lf, proton, add)
+        _print_transfer(args, chans, si, li, sfin, lf, dst.parity, proton, add)
         done += 1
     if not done:
         print("error: no final states", file=sys.stderr)
@@ -764,11 +852,14 @@ def _print_transfer(
     si: list[State],
     li: Levels,
     sfin: list[State],
-    lf: Levels,
+    lf: Levels | None,
+    parity_f: int,
     proton: bool,
     add: bool,
 ) -> None:
     space = li.basis.space
+    if lf is None:
+        print("# --resolved 0: the final nucleus is not solved; E are absolute energies")
     what = f"{'proton' if proton else 'neutron'} {'added' if add else 'removed'}"
     rule = "(2j+1) - n_j" if add else "n_j"
     print(f"# {args.nucleus} -> {args.final}, one {what}")
@@ -788,10 +879,13 @@ def _print_transfer(
             shown = "incomplete at this M" if np.isnan(got) else f"{got:.10f}"
             print(f"{lab_i:>8} {space.orbits[orb].name:>4}  sum G {shown}  (rule {want:.10f})")
             for c in cs:
-                _print_channel(c, st, sfin, lf, add)
+                _print_channel(c, st, sfin, lf, parity_f, add)
 
 
-def _print_channel(c: Channel, st: State, sfin: list[State], lf: Levels, add: bool) -> None:
+def _print_channel(
+    c: Channel, st: State, sfin: list[State], lf: Levels | None, parity_f: int, add: bool
+) -> None:
+    e0 = float(lf.energies[0]) if lf is not None else 0.0  # Ex from the final ground state
     j = f"{c.jf2 // 2}" if c.jf2 % 2 == 0 else f"{c.jf2}/2"
     if np.isnan(c.scale):
         print(
@@ -804,25 +898,18 @@ def _print_channel(c: Channel, st: State, sfin: list[State], lf: Levels, add: bo
         f"  not in the resolved states {c.remainder / (st.j2 + 1):12.8f}"
     )
     for b, f in enumerate(sfin):
-        if f.j2 == c.jf2 and abs(c.resolved[b]) > 1e-8:
+        if lf is not None and f.j2 == c.jf2 and abs(c.resolved[b]) > 1e-8:
             print(
-                f"             {_label(f, b, sfin, lf.basis.parity):<8} "
-                f"Ex {lf.energies[b] - lf.energies[0]:9.4f}  "
+                f"             {_label(f, b, sfin, parity_f):<8} "
+                f"Ex {lf.energies[b] - e0:9.4f}  "
                 f"S {c.resolved[b] ** 2 / ((f.j2 if add else st.j2) + 1):10.6f}"
             )
     if c.strength is not None:
         for e, w in zip(c.strength.energies, c.strength.weights, strict=True):
             if w * c.scale > 1e-8:
-                ex = e - lf.energies[0]  # with --lawson: of H + beta_cm O
-                print(f"             Ex {ex:11.4f}  G {w * c.scale / (st.j2 + 1):12.8f}")
-
-
-def _interaction(args: argparse.Namespace, nucleus: str, space: ModelSpace) -> MSchemeInteraction:
-    """Return the m-scheme interaction of ``nucleus`` as the command's options give it."""
-    _, _, _, inter = load_interaction(
-        nucleus, args.space, args.hamiltonian, args.snt, args.cosmo_float32
-    )
-    return with_lawson(inter, space, args.lawson) if args.lawson else inter
+                ex = e - e0  # with --lawson: of H + beta_cm O
+                tag = "Ex" if lf is not None else "E "
+                print(f"             {tag} {ex:11.4f}  G {w * c.scale / (st.j2 + 1):12.8f}")
 
 
 def _transfer_parser(sub: Any) -> None:  # noqa: ANN401 (argparse's private subparsers type)

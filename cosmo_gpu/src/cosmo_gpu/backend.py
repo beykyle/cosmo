@@ -7,6 +7,7 @@ the same methods comes with the GPU kernel in stage 4.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Protocol
 
 import numpy as np
@@ -51,6 +52,10 @@ class VectorBackend(Protocol):
         """Copy a host array to the backend."""
         ...
 
+    def free_bytes(self) -> int:
+        """Bytes the backend can still allocate (for checks before large allocations)."""
+        ...
+
 
 class NumpyBackend:
     """Host backend on NumPy."""
@@ -90,3 +95,32 @@ class NumpyBackend:
     def from_host(self, a: NDArray[np.float64]) -> NDArray[np.float64]:
         """Return a contiguous float64 copy of ``a``."""
         return np.ascontiguousarray(a, dtype=np.float64)
+
+    def free_bytes(self) -> int:
+        """Available host memory (``host_free_bytes``)."""
+        return host_free_bytes()
+
+
+def host_free_bytes() -> int:
+    """Host memory this process can still use: MemAvailable, capped by its cgroup v2 limit.
+
+    MemAvailable counts reclaimable page cache (free pages alone undercount by far); inside a
+    Slurm job the cgroup limit is the binding one. Unknown limits count as unlimited.
+    """
+    avail = 1 << 62
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                avail = int(line.split()[1]) * 1024
+    except OSError:
+        pass
+    try:
+        rel = Path("/proc/self/cgroup").read_text().strip().split("::", 1)[1]
+        group = Path("/sys/fs/cgroup") / rel.lstrip("/")
+        limit = (group / "memory.max").read_text().strip()
+        if limit != "max":
+            used = int((group / "memory.current").read_text())
+            avail = min(avail, int(limit) - used)
+    except (OSError, IndexError, ValueError):
+        pass
+    return avail

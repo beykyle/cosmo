@@ -394,3 +394,7 @@ class DistributedBackend:
     def from_host(self, a: NDArray[np.float64]) -> Array:
         """Host shard to the local backend."""
         return self.local.from_host(a)
+
+    def free_bytes(self) -> int:
+        """Free memory of this rank's local backend."""
+        return self.local.free_bytes()

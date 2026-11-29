@@ -113,6 +113,29 @@ def global_dim(backend: VectorBackend, rows: Array) -> int:
     return int(layout.dim) if layout is not None else int(rows.shape[1])
 
 
+BASIS_SHARE = 0.85  # of the free memory the kept basis may take (working blocks need the rest)
+
+
+def _check_basis_memory(backend: VectorBackend, steps: int, k: int, width: int) -> None:
+    """Raise before allocating a kept Lanczos basis that cannot fit (``width``: local columns).
+
+    Raises
+    ------
+    MemoryError
+        With the bytes needed and free, and the number of steps that would fit.
+    """
+    need = 8 * steps * k * width
+    free = backend.free_bytes()
+    if need > BASIS_SHARE * free:
+        fit = int(BASIS_SHARE * free // max(8 * k * width, 1))
+        msg = (
+            f"the reorthogonalized strength run keeps {steps} steps x {k} pivots x {width} "
+            f"amplitudes = {need / 1e9:.1f} GB, but only {free / 1e9:.1f} GB are free: "
+            f"use at most {fit} steps, or the plain recurrence (reorthogonalize=False)"
+        )
+        raise MemoryError(msg)
+
+
 def _krylov(
     matvec: Callable[[Array], Array],
     pivots: Array,
@@ -140,6 +163,8 @@ def _krylov(
     scale = np.where(live, 1.0 / np.sqrt(np.where(live, norm2, 1.0)), 0.0)
     v = backend.combine(np.diag(scale), pivots)
     steps = min(n_steps, dim)
+    if keep_basis:
+        _check_basis_memory(backend, steps, k, int(pivots.shape[1]))
     basis = backend.zeros(steps * k, dim) if keep_basis else None
     mine = np.arange(steps * k) % k  # pivot row of each basis vector
     alpha: list[list[float]] = [[] for _ in range(k)]

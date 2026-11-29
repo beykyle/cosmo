@@ -175,3 +175,9 @@ class CupyBackend:
     def from_host(self, a: NDArray[np.float64]) -> DeviceArray:
         """Copy a host array to the device."""
         return cp.ascontiguousarray(cp.asarray(a, dtype=cp.float64))
+
+    def free_bytes(self) -> int:
+        """Free device memory, counting blocks the CuPy pool holds but does not use."""
+        free, _ = cp.cuda.runtime.memGetInfo()
+        pool = cp.get_default_memory_pool()
+        return int(free) + int(pool.total_bytes() - pool.used_bytes())
