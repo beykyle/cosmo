@@ -5,6 +5,7 @@ on:
     paths: ["cosmo_gpu/**", ".github/workflows/docs.yml"]
   pull_request:
     paths: ["cosmo_gpu/**", ".github/workflows/docs.yml"]
+  workflow_dispatch:
 
 # One deployment at a time; a newer push supersedes a queued one, but never cancels a running deploy.
 concurrency:
@@ -35,7 +36,7 @@ jobs:
           path: cosmo_gpu/docs/_build/html
 
   deploy:
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/gpu-rewrite' || github.ref == 'refs/heads/main')
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/gpu-rewrite' || github.ref == 'refs/heads/main')
     needs: build
     runs-on: ubuntu-latest
     permissions:

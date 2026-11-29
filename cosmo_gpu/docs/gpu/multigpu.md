@@ -96,8 +96,8 @@ with the contiguous layout.
 
 ## Scaling
 
-One node of H200s, matvec on a block of 4 vectors (`tools/stage5_bench_h200.json`, contiguous
-layout); in brackets the kernels alone, without the exchange:
+One node of H200s, matvec on a block of 4 vectors (measured with `tools/stage5_bench.py`,
+contiguous layout); in brackets the kernels alone, without the exchange:
 
 | Case | $D$ | 4 GPUs | 8 GPUs | 8 against 4 GPUs | 8 GPUs, multiply-adds/s |
 | --- | --- | --- | --- | --- | --- |

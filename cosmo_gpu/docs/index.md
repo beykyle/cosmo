@@ -54,6 +54,8 @@ user-guide/inputs
 user-guide/truncations
 user-guide/lawson
 user-guide/gpu-runs
+user-guide/plan
+tools
 ```
 
 ```{toctree}
@@ -96,5 +98,6 @@ validation
 performance
 references
 development
+development/references
 api/cosmo_gpu/index
 ```

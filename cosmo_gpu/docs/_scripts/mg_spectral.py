@@ -1,19 +1,20 @@
 """Spectral-strength figure of tutorial 4: neutron addition and removal around 24Mg.
 
-Two steps, so that the documentation build needs neither the large run records nor this script:
+Two steps, so that the documentation build needs neither the run records nor this script:
 
 ``extract``
-    Read the run records (``tools/mg_transfer_psdpf.json``, ``tools/mg_transfer_fsu9.json``)
-    and write the poles to ``docs/_data/mg_spectral.json``.
+    Read the records that ``tools/mg_transfer.py psdpf`` and ``tools/mg_transfer.py fsu9``
+    wrote (``mg_transfer_psdpf.json``, ``mg_transfer_fsu9.json`` in ``--records DIR``, default
+    the current directory) and write the poles to ``docs/_data/mg_spectral.json``.
 ``render``
     Read ``docs/_data/mg_spectral.json`` and write ``docs/_static/diagrams/mg-spectral.svg``.
 
 Usage (from ``cosmo_gpu/``)::
 
-    python docs/_scripts/mg_spectral.py extract
+    python docs/_scripts/mg_spectral.py extract --records DIR
     python docs/_scripts/mg_spectral.py render
 
-Method (as ``tools/mg_spectral_figure.py``): ``S(w) = sum_k A_k^2 L(w - w_k)`` with a Lorentzian
+Method: ``S(w) = sum_k A_k^2 L(w - w_k)`` with a Lorentzian
 of half width 0.1 MeV, particle poles at ``w = E(25Mg f) - E(24Mg gs)`` and hole poles at
 ``w = E(24Mg gs) - E(23Mg f)``, each interaction with its own energies. Peaks 60 MeV or more
 above their final ground state (the Lawson-shifted spurious strength) are left out. The dashed
@@ -22,9 +23,9 @@ lines are each interaction's Fermi energy, midway between its two thresholds.
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -57,8 +58,8 @@ LEGEND_H = 28.0
 Poles = dict[str, list[list[float]]]
 
 
-def _ours(name: str) -> tuple[Poles, dict[str, float]]:
-    rec = json.loads((ROOT / "tools" / f"mg_transfer_{name}.json").read_text())
+def _ours(records: Path, name: str) -> tuple[Poles, dict[str, float]]:
+    rec = json.loads((records / f"mg_transfer_{name}.json").read_text())
     e24 = rec["ground_E"]["24Mg"]
     out: Poles = {}
     for ch in rec["channels"]:
@@ -71,15 +72,14 @@ def _ours(name: str) -> tuple[Poles, dict[str, float]]:
     return out, ground
 
 
-def extract() -> None:
+def extract(records: Path) -> None:
     """Write the poles of both interactions to ``docs/_data/mg_spectral.json``."""
-    psdpf, g_psdpf = _ours("psdpf")
-    fsu, g_fsu = _ours("fsu9")
+    psdpf, g_psdpf = _ours(records, "psdpf")
+    fsu, g_fsu = _ours(records, "fsu9")
     data: dict[str, Any] = {
         "provenance": (
-            "docs/_scripts/mg_spectral.py extract, from tools/mg_transfer_psdpf.json and "
-            "tools/mg_transfer_fsu9.json (tools/mg_transfer.py, one H200 each; the records "
-            "are on the gpu-validation branch)"
+            "docs/_scripts/mg_spectral.py extract, from the records of tools/mg_transfer.py "
+            "psdpf and fsu9 (one H200 each)"
         ),
         "definitions": (
             "poles [w (MeV), A^2]: particle w = E(25Mg f) - E(24Mg gs), hole "
@@ -193,4 +193,19 @@ def render() -> None:
 
 
 if __name__ == "__main__":
-    {"extract": extract, "render": render}[sys.argv[1]]()
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = parser.add_subparsers(dest="step", required=True)
+    ex = sub.add_parser("extract", help="records -> docs/_data/mg_spectral.json")
+    ex.add_argument(
+        "--records",
+        type=Path,
+        default=Path(),
+        metavar="DIR",
+        help="directory holding mg_transfer_psdpf.json and mg_transfer_fsu9.json (default: .)",
+    )
+    sub.add_parser("render", help="docs/_data/mg_spectral.json -> the SVG")
+    args = parser.parse_args()
+    if args.step == "extract":
+        extract(args.records)
+    else:
+        render()

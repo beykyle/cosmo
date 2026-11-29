@@ -183,5 +183,5 @@ $ uv run cosmo-gpu transfer 24Mg 23Mg sd usdb --initial 3 --resolved 50 --steps 
 ```
 
 From the three lowest 24Mg states, the sum rules close to $3\times10^{-13}$ and the resolved
-$A^2$ agree with the dense all-states results to $3\times10^{-10}$ (`tools/mg_one_nucleon.py`,
-`tools/mg_one_nucleon_cpu.json`; see {doc}`../physics/strength`).
+$A^2$ agree with the dense all-states results to $3\times10^{-10}$ (measured with
+`tools/mg_one_nucleon.py`; see {doc}`../physics/strength`).

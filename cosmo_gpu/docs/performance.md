@@ -36,7 +36,7 @@ the same rule this solver needs slightly fewer matvecs than KSHELL.
 
 KSHELL on a full 192-core node, both codes on KSHELL's rule with tolerance $10^{-10}$, 80
 Lanczos vectors, 15 kept; KSHELL single-vector Lanczos, matvecs counted per vector
-(`tools/matched_kshell_scale.json`):
+(measured with `tools/matched_bench.py` and KSHELL's own runs):
 
 | Case | $D$ | KSHELL, 192 cores | 4× H200, block 1 | 4× H200, block 4 |
 | --- | --- | --- | --- | --- |
@@ -86,8 +86,8 @@ outside the stored multiply, in Davidson's vector operations.
 
 ## Matvec rates
 
-Matvec on a block of 4 vectors, same `.snt` input (`tools/stage4_bench_*.json`; GPU times are
-interleaved A/B medians at full clock):
+Matvec on a block of 4 vectors, same `.snt` input (measured with `tools/stage3_bench.py` and
+`tools/stage4_bench.py`; GPU times are interleaved A/B medians at full clock):
 
 | Case | H200 | A100 | This code, CPU 16 / 192 threads | KSHELL 16 / 192 threads | CoSMo stored (×4, 16 threads) |
 | --- | --- | --- | --- | --- | --- |
@@ -102,7 +102,7 @@ was not adopted (skipping empty pn tasks by a warp vote: 3–6% slower).
 
 ## Multi-GPU scaling
 
-One node of H200s, matvec on a block of 4 vectors (`tools/stage5_bench_h200.json`); in brackets
+One node of H200s, matvec on a block of 4 vectors (measured with `tools/stage5_bench.py`); in brackets
 the kernels alone:
 
 | Case | $D$ | 4 GPUs | 8 GPUs | 8 against 4 |

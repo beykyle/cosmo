@@ -46,8 +46,8 @@ H200), while $D = 28{,}503$ runs (in 233 s against 2,592 s on 32 CPU cores). Abo
 
 ## Measured: every state of 23, 24 and 25Mg
 
-sd shell, USDB, one 32-core CPU node (`tools/mg_spectroscopy.py`,
-`tools/mg_spectroscopy_cpu.json`):
+sd shell, USDB, one 32-core CPU node (measured with
+`tools/mg_spectroscopy.py`):
 
 | Nucleus | $D$ | Diagonalization | Worst $J$ purity | Ground state (MeV) |
 | --- | --- | --- | --- | --- |

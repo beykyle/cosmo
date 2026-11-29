@@ -78,8 +78,8 @@ warm-up, 10 rounds, spread under 0.5%):
 find no lane with work (24Mg 1ħω⁻, 48Cr, 22Na 1–3ħω⁻). A warp vote (`__ballot_sync` of the
 live lanes, then `__any_sync` to skip the task), placed either after the proton row bounds or
 after both row bounds, gives bitwise identical outputs but is 3 to 6% slower on both the A100
-and the H200, in every case and at 1 and 8 vectors (`tools/kernel_skip_bench.py`,
-`tools/kernel_skip_{a100,h200}.json`). The vote serializes the bound loads that the warp
+and the H200, in every case and at 1 and 8 vectors (measured with a variant kernel
+behind a compile-time switch, not kept). The vote serializes the bound loads that the warp
 otherwise overlaps, and an empty task costs only those loads. The kernel is unchanged.
 
 In a whole solve (28Si 1ħω⁻ on the H200, Nsight Systems, before the optimization) the GPU is

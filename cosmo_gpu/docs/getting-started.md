@@ -42,7 +42,7 @@ folder, which holds CoSMo's catalogue (`int.xml`). See {doc}`user-guide/inputs`.
 ## The `cosmo-gpu` command
 
 Installing the package provides the `cosmo-gpu` command (also `python -m cosmo_gpu`). It has
-five subcommands, described in {doc}`user-guide/cli`:
+six subcommands, described in {doc}`user-guide/cli`:
 
 | Command | Computes |
 | --- | --- |
@@ -51,6 +51,7 @@ five subcommands, described in {doc}`user-guide/cli`:
 | `sf` | spectroscopic factors for adding one nucleon |
 | `strength` | a Lanczos strength function (E2 or M1) from the ground state |
 | `transfer` | one-nucleon addition or removal strength, resolved and as strength functions |
+| `plan` | the device memory of a `levels` run per GPU count, and a setting that fits (no GPU needed) |
 
 ## A first run
 
@@ -96,4 +97,5 @@ $\langle J^2\rangle$ (see {doc}`physics/mscheme`).
   {doc}`tutorials/01-sd-usdb`.
 - Cross-shell spaces need a truncation: {doc}`user-guide/truncations` and
   {doc}`user-guide/lawson`.
-- Large spaces: {doc}`user-guide/gpu-runs`.
+- Large spaces: {doc}`user-guide/gpu-runs`, after checking the fit with
+  {doc}`user-guide/plan`.

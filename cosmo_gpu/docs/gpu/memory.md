@@ -17,8 +17,12 @@ An eigenvalue solve keeps on the device:
 Measured: the 28Si 1ħω⁻ solve peaks at 3.8 GB (299 MB of tables, the rest Lanczos vectors),
 about 1 KB per basis state. At that rate one H200 (141 GB) holds a 10-state solve of about
 $1.4\times10^8$ states, and a three-vector strength-function run, at about 100 bytes per state,
-about $10^9$. 56Ni ($D = 1.09\times10^9$, 60 vectors) peaks at 98 GB per GPU on 8 H200; it does
-not fit on 4.
+about $10^9$. 56Ni ($D = 1.09\times10^9$, 60 vectors) peaks at 98 GB per GPU on 8 H200; at
+those settings it does not fit on 4.
+
+`cosmo-gpu plan` predicts the memory per GPU of a run, and the setting that fits on a given
+number of GPUs, before the run and without a GPU (see {doc}`../user-guide/plan`): for 56Ni on 8
+H200 it predicts 106 GB per GPU against the 98 GB measured.
 
 A multi-GPU run checks the fit right after the tables are uploaded, counting the basis shard,
 the working blocks and the ring buffers, and stops on every rank with the number of GPUs it

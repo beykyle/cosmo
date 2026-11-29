@@ -7,7 +7,7 @@ there are no spurious center-of-mass states.
 
 Prerequisites: the GPU environment (`UV_PROJECT_ENVIRONMENT=.venv-gpu uv sync --locked --extra
 gpu`, once on the login node) and the job template `slurm/levels.sb` (see
-{doc}`../user-guide/gpu-runs`). The examples use KSHELL's own `.snt` files, as the recorded runs
+{doc}`../user-guide/gpu-runs`). The examples use KSHELL's own `.snt` files, as the measured runs
 did, so that the energies can be compared with KSHELL digit for digit; `fp kb3g` and `fp gx1a`
 from the catalogue work the same way.
 
@@ -20,8 +20,8 @@ $ sbatch --gpus-per-node=4 --ntasks-per-node=4 slurm/levels.sb ckpt-52fe \
 ```
 
 The solver options put the run on KSHELL's settings: its stopping rule (eigenvalue change below
-$10^{-10}$), 80 Lanczos vectors, 15 kept at a restart, single-vector Lanczos. Recorded output
-(`tools/matched_kshell_scale.json`), $D = 109{,}954{,}620$:
+$10^{-10}$), 80 Lanczos vectors, 15 kept at a restart, single-vector Lanczos. Measured output,
+$D = 109{,}954{,}620$:
 
 | k | E (MeV) | $J^\pi$ | | k | E (MeV) | $J^\pi$ |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -53,7 +53,7 @@ $ sbatch --gpus-per-node=8 --ntasks-per-node=8 slurm/levels.sb ckpt-56ni \
 - `levels.sb` checkpoints every hour; resubmit the same command after a time limit and it
   resumes.
 
-Recorded result (`tools/stage5_56ni.json`), $D = 1{,}087{,}455{,}228$, 732 matvecs, 11 minutes
+Measured result, $D = 1{,}087{,}455{,}228$, 732 matvecs, 11 minutes
 end to end (61 s of table build, 610 s of solve), peak 98 GB per GPU:
 
 | k | E (MeV) | $E_x$ (MeV) | $J^\pi$ | | k | E (MeV) | $E_x$ (MeV) | $J^\pi$ |

@@ -1,7 +1,7 @@
 # The `cosmo-gpu` command
 
 ```console
-$ cosmo-gpu {levels,transitions,sf,strength,transfer} ...
+$ cosmo-gpu {levels,transitions,sf,strength,transfer,plan} ...
 ```
 
 Every subcommand builds the M-scheme basis of one nucleus, diagonalizes $H$ for its lowest
@@ -218,3 +218,16 @@ resolved states, the resolved states with their spectroscopic factor $S$, and th
 function. A final $J$ that cannot be measured at this $M$ (a vanishing 3j factor or
 $J_f < |M_f|$) is flagged, with the advice to rerun at another `--m2`. With `--matvec gpu` the
 pivots, $J$ split and strength functions run on the device. See {doc}`../physics/strength`.
+
+## `plan`
+
+Predicts the device memory per GPU of a `levels` run for several GPU counts, whether the
+requested solver setting fits, a setting that fits if it does not, and the fewest GPUs the
+request needs. It builds the basis and counts the tables, but builds no tables and needs no GPU.
+
+```console
+$ cosmo-gpu plan 56Ni fp gx1a -n 10 --gpus 1,4,8 --device h200
+```
+
+It takes the system options, `--m2`, `--block`, `--ncv`, `--n-keep`, and `--gpus N[,N...]`
+with `--device {v100,a100-40,l40s,a100-80,h100,h200}` or `--gpu-mem GB`. See {doc}`plan`.

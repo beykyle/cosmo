@@ -224,8 +224,9 @@ collectives).
   checkpoint and resume, warm starts, the early refusal of a basis that does not fit,
   distributed transfer and one-nucleon strength, and (slow) KSHELL at $10^8$ states.
 
-Run records cited on this site as `tools/*.json` (benchmarks, the Mg transfer runs, the 56Ni
-run) are kept on the `gpu-validation` branch; the test data the suites read stay with the code.
+The test references the suites read are committed with the code; how to regenerate each is on
+{doc}`development/references`. Benchmark and validation runs are made with the tools of
+{doc}`tools`, which write their records outside the repository (`--out`).
 
 Tolerances in brief: $10^{-13}$ relative for tables and kernels; $10^{-8}$ MeV against KSHELL;
 $6\times10^{-7}$ MeV against CoSMo's printed energies; $10^{-10}$ for sum rules and
