@@ -1,12 +1,14 @@
 """Table sizes and remote fractions of H for psdpf FSU9 1hw cases (stage-2 report).
 
-usage (from cosmo_gpu/, in a Slurm job for 28Si):
-    uv run python tools/remote_fraction.py [24Mg 28Si ...] > tools/remote_fraction.txt
+Prints a Markdown report to stdout (no files are written).
+
+usage (from cosmo_gpu/, in a Slurm job for 28Si, e.g. ``sbatch slurm/cpu_job.sb python ...``):
+    uv run python tools/remote_fraction.py [24Mg 28Si ...] > remote_fraction.txt
 """
 
 from __future__ import annotations
 
-import sys
+import argparse
 import time
 from dataclasses import dataclass
 
@@ -102,5 +104,13 @@ def report(nucleus: str) -> None:
 
 
 if __name__ == "__main__":
-    for nuc in sys.argv[1:] or ["24Mg", "28Si"]:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument(
+        "nuclei",
+        nargs="*",
+        default=["24Mg", "28Si"],
+        metavar="NUCLEUS",
+        help="nuclei, spsdpf FSU9 at 1hw- (default: 24Mg 28Si); the report goes to stdout",
+    )
+    for nuc in parser.parse_args().nuclei:
         report(nuc)

@@ -3,19 +3,20 @@
 Cases: spsdpf FSU9 1-3hw negative parity (20Ne to 28Si) and the full pf shell with KB3G
 (52Fe, 54Fe); together the "Measured table sizes" rows of the design plan. For each case:
 basis size, host table build time and peak RSS, bytes per table family, the task count and the
-remote fraction at 4 and 8 ranks. Cases run smallest first and the report is
-written after each, so a case that runs out of memory still leaves the smaller ones.
+remote fraction at 4 and 8 ranks. Cases run smallest first and the report
+(``capacity_1-3hw.json`` in ``--out``, merged into an existing one) is written after each, so a
+case that runs out of memory still leaves the smaller ones.
 
-usage (from cosmo_gpu/, in a large-memory Slurm job; see capacity.sb):
-    uv run --locked python tools/capacity.py [20Ne 22Na 24Mg 26Al 28Si 52Fe 54Fe]
-(default: the five spsdpf cases)
+usage (from cosmo_gpu/, in a large-memory job, e.g. ``sbatch slurm/cpu_job.sb python ...``):
+    uv run --locked python tools/capacity.py [20Ne 22Na 24Mg 26Al 28Si 52Fe 54Fe] [--out DIR]
+(default: the five spsdpf cases, written to the current directory)
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import resource
-import sys
 import time
 from pathlib import Path
 
@@ -28,7 +29,7 @@ from cosmo_gpu.modelspace import load_hamiltonian_spec, load_model_space, parse_
 from cosmo_gpu.operator_tables import hamiltonian_tables
 from cosmo_gpu.truncation import make_truncation
 
-OUT = Path(__file__).resolve().parent / "capacity_1-3hw.json"
+OUT_NAME = "capacity_1-3hw.json"
 NUCLEI = ("20Ne", "22Na", "24Mg", "26Al", "28Si")
 # nucleus -> (record key, model space, Hamiltonian, parity, hw window)
 CASES: dict[str, tuple[str, str, str, int | None, tuple[int, int] | None]] = {
@@ -85,15 +86,32 @@ def report(nucleus: str) -> dict[str, object]:
     return rec
 
 
-def main(names: list[str]) -> None:
+def main(names: list[str], out_dir: Path) -> None:
     """Run the cases in order and merge each into the JSON (re-read, so parallel jobs coexist)."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / OUT_NAME
     for nucleus in names or NUCLEI:
         rec = report(nucleus)
         print(nucleus, json.dumps(rec), flush=True)
-        out: dict[str, object] = json.loads(OUT.read_text()) if OUT.exists() else {}
+        out: dict[str, object] = json.loads(path.read_text()) if path.exists() else {}
         out[CASES[nucleus][0]] = rec
-        OUT.write_text(json.dumps(out, indent=1) + "\n")
+        path.write_text(json.dumps(out, indent=1) + "\n")
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument(
+        "nuclei",
+        nargs="*",
+        metavar="NUCLEUS",
+        help=f"cases, run smallest first, from {', '.join(CASES)} (default: {' '.join(NUCLEI)})",
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=Path(),
+        metavar="DIR",
+        help=f"directory of {OUT_NAME} (created if missing; an existing record is updated)",
+    )
+    args = parser.parse_args()
+    main(args.nuclei, args.out)

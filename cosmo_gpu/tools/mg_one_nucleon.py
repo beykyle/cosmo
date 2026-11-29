@@ -10,15 +10,15 @@ block Lanczos, strength functions for the rest, and pivot norms for the sum rule
 * both sum rules from the pivots (no final states needed);
 * strength-function moments 0 .. 2N - 1 against the dense distribution.
 
-Writes timings and the largest deviations to tools/mg_one_nucleon_<device>.json.
+Writes timings and the largest deviations to mg_one_nucleon_<device>.json in --out.
 
-usage (from cosmo_gpu/): uv run python tools/mg_one_nucleon.py cpu|gpu
+usage (from cosmo_gpu/): uv run python tools/mg_one_nucleon.py [cpu|gpu] [--out DIR]
 """
 
 from __future__ import annotations
 
+import argparse
 import json
-import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -35,7 +35,6 @@ from cosmo_gpu.onthefly import OnTheFlyOperator, hamiltonian_operator, j_expecta
 from cosmo_gpu.operators import State, expectation, number
 from cosmo_gpu.spectroscopy import addition_amplitudes, all_states, j2_interaction
 
-ROOT = Path(__file__).resolve().parents[1]
 N_INITIAL, N_FINAL, N_STEPS = 3, 50, 40
 GATE = {"resolved_amp2": 1e-10, "sum_rule": 1e-10, "moment": 1e-10}
 OPTS = SolverOptions(tol=1e-13, ncv=160)  # resolved |amp|^2 error ~ residual / level gap
@@ -79,7 +78,7 @@ def _worse(worst: dict[str, float], key: str, value: float) -> None:
     worst[key] = max(worst[key], float("inf") if np.isnan(value) else value)
 
 
-def main(device: str) -> int:  # noqa: PLR0915 (one linear gate script)
+def main(device: str, out_dir: Path) -> int:  # noqa: PLR0915 (one linear gate script)
     """Run the gate on the CPU or one GPU."""
     gpu = device == "gpu"
     rec: dict[str, Any] = {"device": device, "n_initial": N_INITIAL, "n_final": N_FINAL}
@@ -179,7 +178,8 @@ def main(device: str) -> int:  # noqa: PLR0915 (one linear gate script)
     rec["worst"] = worst
     rec["gate"] = GATE
     rec["passed"] = all(worst[k] <= GATE[k] for k in GATE)
-    out = ROOT / "tools" / f"mg_one_nucleon_{device}.json"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out = out_dir / f"mg_one_nucleon_{device}.json"
     out.write_text(json.dumps(rec, indent=1) + "\n")
     print(json.dumps(rec))
     del xp
@@ -187,4 +187,16 @@ def main(device: str) -> int:  # noqa: PLR0915 (one linear gate script)
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else "cpu"))
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument(
+        "device", nargs="?", default="cpu", choices=("cpu", "gpu"), help="default: cpu"
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=Path(),
+        metavar="DIR",
+        help="directory of the record (created if missing; default: current directory)",
+    )
+    args = parser.parse_args()
+    raise SystemExit(main(args.device, args.out))

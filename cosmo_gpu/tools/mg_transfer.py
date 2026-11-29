@@ -19,18 +19,21 @@ are final states with their exact strength, and the overlaps with the lowest N_F
 each final space (cross-check). A^2 = |<f||T||0>|^2 / (2j + 1): summed over every final state
 it is the vacancy (addition) or occupancy (removal) fraction of the orbit.
 
-Writes tools/mg_transfer_<interaction>.json and .csv (the columns of the CoSMo overlap file:
+Writes mg_transfer_<interaction>.json and .csv to --out (the columns of the CoSMo overlap file:
 sector,l,j,n_radial,label,Ex,eps,A with A = +sqrt(A^2), eigenvector signs being arbitrary, after
 initial and final columns) and,
-given a CoSMo overlap CSV, tools/mg_transfer_vs_cosmo_<interaction>.json. Exits 1 if a gate
+given a CoSMo overlap CSV, mg_transfer_vs_cosmo_<interaction>.json. Exits 1 if a gate
 fails.
 
-usage (from cosmo_gpu/): python tools/mg_transfer.py psdpf|fsu9 cpu|gpu [cosmo.csv]
-       python tools/mg_transfer.py compare psdpf cosmo.csv   (from a saved record)
+usage (from cosmo_gpu/): python tools/mg_transfer.py psdpf|fsu9 [cpu|gpu] [cosmo.csv] [--out DIR]
+       python tools/mg_transfer.py compare psdpf cosmo.csv [--records DIR] [--out DIR]
+           (from the saved record mg_transfer_psdpf.json in --records)
+       python tools/mg_transfer.py window   (CoSMo's 25Mg- window against our 1hw- basis)
 """
 
 from __future__ import annotations
 
+import argparse
 import csv
 import json
 import sys
@@ -63,7 +66,6 @@ from cosmo_gpu.operators import State, expectation, number
 from cosmo_gpu.spectroscopy import j2_interaction
 from cosmo_gpu.truncation import make_truncation, parse_rejection
 
-ROOT = Path(__file__).resolve().parents[1]
 INTERACTIONS = {"psdpf": ("psdpf", "psdpf"), "fsu9": ("spsdpf", "fsu9")}
 N_STEPS = 400  # reorthogonalized Lanczos steps per J part
 N_FINAL = 40  # lowest final states per space, resolved by block Lanczos (cross-check)
@@ -465,8 +467,8 @@ def mirror(neutron: list[dict[str, Any]], proton: list[dict[str, Any]], gates: G
     return worst
 
 
-def run(name: str, device: str) -> dict[str, Any]:
-    """Every part for one interaction; returns the record (and writes the CSV)."""
+def run(name: str, device: str, out_dir: Path) -> dict[str, Any]:
+    """Every part for one interaction; returns the record (and writes the CSV to ``out_dir``)."""
     space_name, ham = INTERACTIONS[name]
     gpu = device == "gpu"
     load = catalogue(space_name, ham)
@@ -538,7 +540,7 @@ def run(name: str, device: str) -> dict[str, Any]:
     rows = csv_rows(base, float(ini.e[0]))
     for k in excited:
         rows += csv_rows([c for c in exc if c["initial"] == ini.labels[k]], float(ini.e[k]))
-    out = ROOT / "tools" / f"mg_transfer_{name}.csv"
+    out = out_dir / f"mg_transfer_{name}.csv"
     with out.open("w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=list(rows[0]))
         w.writeheader()
@@ -701,19 +703,35 @@ def _parse_label(label: str) -> tuple[int, int]:
     return two_j, par
 
 
-def main(argv: list[str]) -> int:
-    """Run one interaction and write the records."""
-    name, device = argv[0], argv[1] if len(argv) > 1 else "cpu"
-    rec = run(name, device)
-    (ROOT / "tools" / f"mg_transfer_{name}.json").write_text(json.dumps(rec, indent=1) + "\n")
-    if len(argv) > 2 and name == "psdpf":  # CoSMo's overlap file is PSDPF: compare like with like
-        cmp = compare(rec, Path(argv[2]))
-        (ROOT / "tools" / f"mg_transfer_vs_cosmo_{name}.json").write_text(
-            json.dumps(cmp, indent=1) + "\n"
-        )
+def main(name: str, device: str, cosmo_csv: Path | None, out_dir: Path) -> int:
+    """Run one interaction and write the records to ``out_dir``."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    rec = run(name, device, out_dir)
+    (out_dir / f"mg_transfer_{name}.json").write_text(json.dumps(rec, indent=1) + "\n")
+    if cosmo_csv is not None and name == "psdpf":  # CoSMo's overlap file is PSDPF: like with like
+        cmp = compare(rec, cosmo_csv)
+        (out_dir / f"mg_transfer_vs_cosmo_{name}.json").write_text(json.dumps(cmp, indent=1) + "\n")
         print({k: v for k, v in cmp.items() if k not in ("rows", "channel_sums")})
     print(json.dumps({"gates": rec["gates"], "passed": rec["passed"]}))
     return 0 if rec["passed"] else 1
+
+
+def compare_saved(name: str, cosmo_csv: Path, records: Path, out_dir: Path) -> int:
+    """Redo the CoSMo comparison from the saved ``mg_transfer_<name>.json`` in ``records``."""
+    saved = records / f"mg_transfer_{name}.json"
+    if not saved.exists() or not cosmo_csv.exists():
+        missing = saved if not saved.exists() else cosmo_csv
+        print(
+            f"{missing} not found: give the records directory holding it with --records, or "
+            f"run python tools/mg_transfer.py {name} gpu first",
+            file=sys.stderr,
+        )
+        return 2
+    cmp = compare(json.loads(saved.read_text()), cosmo_csv)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / f"mg_transfer_vs_cosmo_{name}.json").write_text(json.dumps(cmp, indent=1) + "\n")
+    print({k: v for k, v in cmp.items() if k not in ("rows", "channel_sums")})
+    return 0
 
 
 def _window_gate() -> dict[str, int]:
@@ -730,25 +748,48 @@ def _window_gate() -> dict[str, int]:
     return {"cosmo_window": a, "one_hw": b}
 
 
+def _parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
+        "--out",
+        type=Path,
+        default=Path(),
+        metavar="DIR",
+        help="directory of the records written (created if missing; default: current directory)",
+    )
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True, metavar="NAME|compare|window")
+    for name in INTERACTIONS:
+        run_p = sub.add_parser(name, parents=[common], help=f"run every part with {name}")
+        run_p.add_argument("device", nargs="?", default="cpu", choices=("cpu", "gpu"))
+        run_p.add_argument(
+            "cosmo_csv",
+            nargs="?",
+            type=Path,
+            metavar="cosmo.csv",
+            help="CoSMo overlap CSV to compare with (psdpf only)",
+        )
+    cmp_p = sub.add_parser(
+        "compare", parents=[common], help="redo the CoSMo comparison from a saved record"
+    )
+    cmp_p.add_argument("name", choices=list(INTERACTIONS))
+    cmp_p.add_argument("cosmo_csv", type=Path, metavar="cosmo.csv")
+    cmp_p.add_argument(
+        "--records",
+        type=Path,
+        default=Path(),
+        metavar="DIR",
+        help="directory holding mg_transfer_<name>.json (default: current directory)",
+    )
+    sub.add_parser("window", help="CoSMo's 25Mg- window against our 1hw- basis (psdpf)")
+    return parser
+
+
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["compare"]:  # redo the CoSMo comparison from a saved record
-        nm, path = sys.argv[2], Path(sys.argv[3])
-        saved = ROOT / "tools" / f"mg_transfer_{nm}.json"
-        if not saved.exists() or not path.exists():
-            missing = saved if not saved.exists() else path
-            print(
-                f"{missing} not found: the run records are on the gpu-validation branch, or "
-                f"run python tools/mg_transfer.py {nm} gpu first",
-                file=sys.stderr,
-            )
-            sys.exit(2)
-        rec_ = json.loads(saved.read_text())
-        cmp_ = compare(rec_, path)
-        out_ = ROOT / "tools" / f"mg_transfer_vs_cosmo_{nm}.json"
-        out_.write_text(json.dumps(cmp_, indent=1) + "\n")
-        print({k: v for k, v in cmp_.items() if k not in ("rows", "channel_sums")})
-        sys.exit(0)
-    if sys.argv[1:2] == ["window"]:
+    args = _parser().parse_args()
+    if args.command == "compare":
+        sys.exit(compare_saved(args.name, args.cosmo_csv, args.records, args.out))
+    if args.command == "window":
         print(_window_gate())
         sys.exit(0)
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(main(args.command, args.device, args.cosmo_csv, args.out))

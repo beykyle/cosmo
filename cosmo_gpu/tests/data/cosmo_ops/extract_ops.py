@@ -1,16 +1,19 @@
 """Collect CoSMo's stage-2 operator results into ``cosmo_ops_reference.json``.
 
-Inputs (written by ``ops.sb`` and the ``XSHLSF`` run documented in ``README``-style comments of
-``ops.sb``): ``<X>_E2.xml`` and ``<X>_M1.xml`` from ``XSHLEMB`` (``B`` in oscillator units for
-E2 and in mu_N^2 for M1), ``<X>_occ.txt`` from ``XSHLAO`` (an XML file), ``dex-<X>.log`` for the
-Davidson eigenvector errors, and ``sf-25Mg-24Mg.log`` from
+Inputs (from the CoSMo runs: ``DEXHVJTcsb``, ``XSHLEMB``, ``XSHLAO`` and ``XSHLSF`` on the
+``<X>_usdb+.xml`` systems of this directory): ``<X>_E2.xml`` and ``<X>_M1.xml`` from ``XSHLEMB``
+(``B`` in oscillator units for E2 and in mu_N^2 for M1; committed next to this script), and,
+from ``<runs>/cosmo_ops/``: ``<X>_occ.txt`` from ``XSHLAO`` (an XML file), ``dex-<X>.log`` for
+the Davidson eigenvector errors, and ``sf-25Mg-24Mg.log`` from
 ``XSHLSF 25Mg_usdb+.xml -f 24Mg_usdb+.xml`` (per-orbit C2S for neutron removal).
 
-usage (from this directory): python3 extract_ops.py
+usage: python3 tests/data/cosmo_ops/extract_ops.py [--runs DIR]
+(default ``--runs``: tests/data, i.e. the logs next to this script)
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import xml.etree.ElementTree as ET
@@ -77,8 +80,9 @@ def spectroscopic_factors(log: Path) -> list[list[object]]:
     return rows
 
 
-def main() -> None:
-    """Write ``cosmo_ops_reference.json`` next to this script."""
+def main(runs: Path) -> None:
+    """Write ``cosmo_ops_reference.json`` (in tests/data) from the logs in ``runs/cosmo_ops``."""
+    logs = runs / "cosmo_ops"
     ref: dict[str, object] = {
         "e2_charges": [1.5, 0.5],
         "m1": {"gl": [1.0, 0.0], "mu": [2.79285, -1.91304]},
@@ -89,18 +93,26 @@ def main() -> None:
         states = [
             {"name": st.get("name"), "E": float(st.get("E", "nan"))} for st in root.iter("state")
         ]
-        for s, dv in zip(states, eigenvector_errors(HERE / f"dex-{x}.log"), strict=False):
+        for s, dv in zip(states, eigenvector_errors(logs / f"dex-{x}.log"), strict=False):
             s["vector_error"] = dv
         nuclei[x] = {
             "states": states,
             "E2": transitions(HERE / f"{x}_E2.xml"),
             "M1": transitions(HERE / f"{x}_M1.xml"),
-            "occupations": occupations(HERE / f"{x}_occ.txt"),
+            "occupations": occupations(logs / f"{x}_occ.txt"),
         }
     ref["nuclei"] = nuclei
-    ref["sf_25Mg_24Mg"] = spectroscopic_factors(HERE / "sf-25Mg-24Mg.log")
+    ref["sf_25Mg_24Mg"] = spectroscopic_factors(logs / "sf-25Mg-24Mg.log")
     (HERE.parent / "cosmo_ops_reference.json").write_text(json.dumps(ref, indent=1) + "\n")
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument(
+        "--runs",
+        type=Path,
+        default=HERE.parent,
+        metavar="DIR",
+        help="directory holding cosmo_ops/ with the CoSMo logs (default: tests/data)",
+    )
+    main(parser.parse_args().runs)
