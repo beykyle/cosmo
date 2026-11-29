@@ -29,6 +29,7 @@ from .systems import (  # noqa: E402
     ref_case,
     ref_scale,
     rel_error,
+    spec_system,
     system,
 )
 from .systems import REF_TOL as TOL  # noqa: E402
@@ -301,3 +302,33 @@ def test_backend_gemms_in_pieces(monkeypatch, chunk: int, span: int):
     into = cp.empty((4, 50))
     be.combine_into(into, C, Vd)
     np.testing.assert_allclose(cp.asnumpy(into), C @ V, rtol=1e-13)
+
+
+def test_planned_device_bytes_equal_the_upload():
+    """TableCounts.device_bytes is exactly what CudaOperator uploads: the whole operator, and
+    one rank's destination blocks with the task list split by source owner."""
+    from cosmo_gpu.distributed import deal_blocks, dealt_order, permute_tables, restrict_tables
+    from cosmo_gpu.onthefly_cuda import CudaOperator
+    from cosmo_gpu.operator_tables import (
+        hamiltonian_counts,
+        hamiltonian_tables,
+        jplus_counts,
+        jplus_tables,
+    )
+
+    s = spec_system(("24Mg", "spsdpf", "fsu9", -1, (1, 1)))
+    basis, inter = s.basis, s.inter
+    t, c = hamiltonian_tables(basis, inter), hamiltonian_counts(basis, inter)
+    assert CudaOperator(t).device_bytes == c.device_bytes()
+    assert CudaOperator(jplus_tables(basis)[0]).device_bytes == jplus_counts(basis).device_bytes()
+    n = 4
+    order, bounds = dealt_order(t, n)
+    owner = deal_blocks(c.block_cost, n)
+    tp = permute_tables(t, order)
+    for r in range(n):
+        op = CudaOperator(
+            restrict_tables(tp, int(bounds[r]), int(bounds[r + 1])),
+            dst_blocks=(int(bounds[r]), int(bounds[r + 1])),
+            src_bounds=bounds,
+        )
+        assert op.device_bytes == c.device_bytes(np.flatnonzero(owner == r), n_source_chunks=n)

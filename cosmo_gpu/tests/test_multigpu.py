@@ -321,3 +321,24 @@ def test_distributed_one_nucleon_matches_single_gpu(comm):
         assert got.strength is not None
         assert want.strength is not None
         np.testing.assert_allclose(got.strength.energies, want.strength.energies, atol=1e-8)
+
+
+def test_plan_predicts_tables_and_peak(comm):
+    """cosmo-gpu plan's layout: each rank's table bytes exactly as uploaded; its peak device
+    memory an upper bound of the solve's, at most 20% above (4-17% measured, 1e6 to 1e8)."""
+    import cupy as cp
+
+    from cosmo_gpu.distributed_cuda import solve_distributed
+    from cosmo_gpu.operator_tables import hamiltonian_counts, jplus_counts
+    from cosmo_gpu.plan import CONTEXT_BYTES, layout, option
+
+    basis, inter = _system(MG24)
+    lay = layout(hamiltonian_counts(basis, inter), jplus_counts(basis), comm.size)
+    cp.get_default_memory_pool().free_all_blocks()  # earlier tests' cached blocks
+    res = solve_distributed(basis, inter, 10, comm=comm)
+    assert round(res.info["device_table_mb"] * 1e6) == round(lay.table_bytes[comm.rank])
+    predicted = option(lay, 1e12, 10, basis.dim, 4).peak_bytes - CONTEXT_BYTES
+    peaks = np.zeros(comm.size)
+    peaks[comm.rank] = res.info["peak_device_gb"] * 1e9
+    worst = float(comm.allreduce(peaks).max())  # the worst rank, as the prediction
+    assert worst <= predicted <= 1.2 * worst, (predicted, worst)
