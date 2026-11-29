@@ -1,0 +1,41 @@
+<svg class="cg-diagram" role="img" aria-label="Timeline of one multiply on 4 GPUs: each rank applies its tables to the chunk it holds while the next chunk travels around the ring." viewBox="0 0 900 330" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="ahr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head-new"/></marker></defs>
+<text x="130" y="28" class="t-lane lane-new">STEP 0</text>
+<text x="320" y="28" class="t-lane lane-new">STEP 1</text>
+<text x="510" y="28" class="t-lane lane-new">STEP 2</text>
+<text x="700" y="28" class="t-lane lane-new">STEP 3</text>
+<g id="ranks">
+<text x="20" y="70" font-weight="600">GPU 0</text>
+<text x="20" y="140" font-weight="600">GPU 1</text>
+<text x="20" y="210" font-weight="600">GPU 2</text>
+<text x="20" y="280" font-weight="600">GPU 3</text>
+</g>
+<g>
+<rect x="100" y="48" width="180" height="32" rx="6" class="box-new"/><text x="190" y="69" text-anchor="middle" class="t-mono">H · x₀</text>
+<rect x="290" y="48" width="180" height="32" rx="6" class="box-new"/><text x="380" y="69" text-anchor="middle" class="t-mono">H · x₃</text>
+<rect x="480" y="48" width="180" height="32" rx="6" class="box-new"/><text x="570" y="69" text-anchor="middle" class="t-mono">H · x₂</text>
+<rect x="670" y="48" width="180" height="32" rx="6" class="box-new"/><text x="760" y="69" text-anchor="middle" class="t-mono">H · x₁</text>
+<rect x="100" y="118" width="180" height="32" rx="6" class="box-new"/><text x="190" y="139" text-anchor="middle" class="t-mono">H · x₁</text>
+<rect x="290" y="118" width="180" height="32" rx="6" class="box-new"/><text x="380" y="139" text-anchor="middle" class="t-mono">H · x₀</text>
+<rect x="480" y="118" width="180" height="32" rx="6" class="box-new"/><text x="570" y="139" text-anchor="middle" class="t-mono">H · x₃</text>
+<rect x="670" y="118" width="180" height="32" rx="6" class="box-new"/><text x="760" y="139" text-anchor="middle" class="t-mono">H · x₂</text>
+<rect x="100" y="188" width="180" height="32" rx="6" class="box-new"/><text x="190" y="209" text-anchor="middle" class="t-mono">H · x₂</text>
+<rect x="290" y="188" width="180" height="32" rx="6" class="box-new"/><text x="380" y="209" text-anchor="middle" class="t-mono">H · x₁</text>
+<rect x="480" y="188" width="180" height="32" rx="6" class="box-new"/><text x="570" y="209" text-anchor="middle" class="t-mono">H · x₀</text>
+<rect x="670" y="188" width="180" height="32" rx="6" class="box-new"/><text x="760" y="209" text-anchor="middle" class="t-mono">H · x₃</text>
+<rect x="100" y="258" width="180" height="32" rx="6" class="box-new"/><text x="190" y="279" text-anchor="middle" class="t-mono">H · x₃</text>
+<rect x="290" y="258" width="180" height="32" rx="6" class="box-new"/><text x="380" y="279" text-anchor="middle" class="t-mono">H · x₂</text>
+<rect x="480" y="258" width="180" height="32" rx="6" class="box-new"/><text x="570" y="279" text-anchor="middle" class="t-mono">H · x₁</text>
+<rect x="670" y="258" width="180" height="32" rx="6" class="box-new"/><text x="760" y="279" text-anchor="middle" class="t-mono">H · x₀</text>
+</g>
+<g>
+<rect x="110" y="86" width="120" height="8" rx="3" class="bar-ks"/><rect x="300" y="86" width="120" height="8" rx="3" class="bar-ks"/><rect x="490" y="86" width="120" height="8" rx="3" class="bar-ks"/>
+<rect x="110" y="156" width="120" height="8" rx="3" class="bar-ks"/><rect x="300" y="156" width="120" height="8" rx="3" class="bar-ks"/><rect x="490" y="156" width="120" height="8" rx="3" class="bar-ks"/>
+<rect x="110" y="226" width="120" height="8" rx="3" class="bar-ks"/><rect x="300" y="226" width="120" height="8" rx="3" class="bar-ks"/><rect x="490" y="226" width="120" height="8" rx="3" class="bar-ks"/>
+<rect x="110" y="296" width="120" height="8" rx="3" class="bar-ks"/><rect x="300" y="296" width="120" height="8" rx="3" class="bar-ks"/><rect x="490" y="296" width="120" height="8" rx="3" class="bar-ks"/>
+</g>
+<path d="M232 94 L298 118" class="arrow-new" marker-end="url(#ahr)"/>
+<path d="M232 164 L298 188" class="arrow-new" marker-end="url(#ahr)"/>
+<path d="M232 234 L298 258" class="arrow-new" marker-end="url(#ahr)"/>
+<text x="450" y="322" text-anchor="middle" class="t-small">teal: kernel on the compute stream · violet: send the held chunk to GPU r+1, receive the next from r−1, on the exchange stream</text>
+</svg>
