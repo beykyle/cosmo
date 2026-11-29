@@ -23,7 +23,7 @@ from cosmo_gpu.center_of_mass import cm_interaction, with_lawson
 from cosmo_gpu.cosmo_xml import CosmoSystem, read_cosmo_xml
 from cosmo_gpu.distributed import RunOptions, slurm_world
 from cosmo_gpu.interaction import MSchemeInteraction, read_interaction, to_mscheme
-from cosmo_gpu.lanczos import SolverOptions, block_lanczos, cliff_warning
+from cosmo_gpu.lanczos import SolverOptions, block_lanczos, cliff_warning, planned_basis
 from cosmo_gpu.modelspace import (
     ModelSpace,
     load_hamiltonian_spec,
@@ -37,7 +37,13 @@ from cosmo_gpu.onthefly import (
     j_expectation,
     jplus_operator,
 )
-from cosmo_gpu.operator_tables import OperatorTables, expand_to_csr, hamiltonian_tables
+from cosmo_gpu.operator_tables import (
+    OperatorTables,
+    expand_to_csr,
+    hamiltonian_counts,
+    hamiltonian_tables,
+    jplus_counts,
+)
 from cosmo_gpu.operators import (
     MatrixCache,
     State,
@@ -49,6 +55,16 @@ from cosmo_gpu.operators import (
     spectroscopic_factor,
     tensor_matrix,
     transition_strength,
+)
+from cosmo_gpu.plan import (
+    DEVICES_MIB,
+    HOST_BUILD_FACTOR,
+    device_total_bytes,
+    layout,
+    min_gpus,
+    option,
+    recommend,
+    usable_bytes,
 )
 from cosmo_gpu.snt import read_snt, read_snt_space
 from cosmo_gpu.spectroscopy import j2_interaction
@@ -991,6 +1007,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     _transfer_parser(sub)
+    _plan_parser(sub, parser)
 
     stp = sub.add_parser(
         "strength", allow_abbrev=False, help="Lanczos strength function from the ground state"
@@ -1013,9 +1030,124 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(str(e))
 
 
+def _plan_parser(
+    sub: argparse._SubParsersAction[argparse.ArgumentParser], parser: argparse.ArgumentParser
+) -> None:
+    pl = sub.add_parser(
+        "plan",
+        allow_abbrev=False,
+        help="predict device memory and fit a levels run to GPUs (no tables are built)",
+    )
+    pl.add_argument("nucleus", help="e.g. 56Ni, or a CoSMo system file ending in .xml")
+    _system_args(pl)
+    pl.add_argument("--system", default=None, help="system name in a multi-system CoSMo XML")
+    pl.add_argument("--m2", type=int, default=None, help="twice the total M (default lowest)")
+    pl.add_argument("--block", type=int, default=4, help="Lanczos block size (default 4)")
+    pl.add_argument("--ncv", type=int, default=None, help="Lanczos basis size (default: solver's)")
+    pl.add_argument("--n-keep", type=int, default=None, help="Ritz vectors kept at a restart")
+    pl.add_argument(
+        "--gpus",
+        default="1,2,4,8",
+        metavar="N[,N...]",
+        help="GPU counts to plan for (default 1,2,4,8)",
+    )
+    dev = pl.add_mutually_exclusive_group()
+    dev.add_argument(
+        "--device",
+        default="h200",
+        choices=sorted(DEVICES_MIB),
+        help="GPU model, for its memory (default h200)",
+    )
+    dev.add_argument(
+        "--gpu-mem",
+        type=float,
+        default=None,
+        metavar="GB",
+        help="memory per GPU in GB (10^9 bytes; nvidia-smi --query-gpu=memory.total)",
+    )
+    pl.set_defaults(func=lambda a: _cmd_plan(a, parser))
+
+
+def _cmd_plan(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    """Print, per GPU count, the device memory of the requested setting and a recommendation."""
+    try:
+        gpus = sorted({int(x) for x in args.gpus.split(",") if x.strip()})
+    except ValueError:
+        parser.error(f"--gpus takes comma-separated counts, not {args.gpus!r}")
+    if not gpus or min(gpus) < 1:
+        parser.error("--gpus needs positive counts")
+    total = args.gpu_mem * 1e9 if args.gpu_mem is not None else device_total_bytes(args.device)
+    t0 = time.perf_counter()
+    su = setup_system(
+        args.nucleus,
+        args.space,
+        args.hamiltonian,
+        args.parity,
+        args.m2,
+        cosmo_float32=args.cosmo_float32,
+        hw=args.hw,
+        rejections=tuple(args.rejection),
+        snt=args.snt,
+        system=_levels_system(args, parser),
+        beta_cm=args.lawson,
+    )
+    dim, nev = su.basis.dim, min(args.nev, su.basis.dim)
+    secs = time.perf_counter() - t0
+    print(f"# {args.nucleus}: D = {dim:,} in {su.basis.n_blocks:,} blocks ({secs:.1f} s)")
+    if dim <= DENSE_LIMIT:
+        print(f"# D <= {DENSE_LIMIT}: solved densely on the host; nothing to fit")
+        return 0
+    t0 = time.perf_counter()
+    h = hamiltonian_counts(su.basis, su.inter)
+    j = jplus_counts(su.basis)
+    host = sum(h.nbytes().values())
+    print(
+        f"# H tables {host / 1e9:.2f} GB ({h.n_tasks:,} tasks), counted in "
+        f"{time.perf_counter() - t0:.1f} s; every rank builds them on the host: about "
+        f"{HOST_BUILD_FACTOR * host / 1e9:.1f} GB of host memory per rank at the build"
+    )
+    label = f"{args.gpu_mem:g} GB" if args.gpu_mem is not None else f"{args.device}"
+    print(
+        f"# per GPU: {label}, {total / 1e9:.1f} GB, of which {usable_bytes(total) / 1e9:.1f} GB "
+        f"usable (CUDA context and the solver's margin of 4 GB + 4% kept free)"
+    )
+    try:
+        ncv0, kept0 = planned_basis(nev, args.block, dim, args.ncv, args.n_keep)
+    except ValueError as err:
+        parser.error(str(err))
+    print(f"# requested: {nev} states, block {args.block}, ncv {ncv0}, {kept0} kept at restart")
+    print("#  GPUs  tables/GPU  vector/GPU  peak/GPU  fits  recommendation")
+    for n in gpus:
+        lay = layout(h, j, n)
+        req = option(lay, total, nev, dim, args.block, args.ncv, args.n_keep)
+        rec = recommend(lay, total, nev, dim, args.block)
+        if req.fits and not req.stall:
+            advice = "as requested"
+        elif rec is None:
+            advice = "does not fit: more GPUs"
+        else:
+            advice = (
+                f"--block {rec.block} --ncv {rec.ncv} ({rec.kept} kept): "
+                f"{rec.peak_bytes / 1e9:.1f} GB"
+            )
+        print(
+            f"   {n:4d}  {lay.table_bytes.max() / 1e9:7.2f} GB  {8 * lay.max_width / 1e9:7.2f} GB"
+            f"  {req.peak_bytes / 1e9:6.1f} GB  {'yes' if req.fits else 'no ':>4}  {advice}"
+        )
+        if req.fits and req.stall:
+            print(f"#        requested setting fits but stalls: {req.stall}")
+    need = min_gpus(h, j, total, nev, args.block, args.ncv, args.n_keep)
+    print(
+        f"# the requested setting needs at least {need} GPU(s)"
+        if need is not None
+        else "# the requested setting does not fit on up to 64 GPUs"
+    )
+    return 0
+
+
 def _levels_system(args: argparse.Namespace, parser: argparse.ArgumentParser) -> CosmoSystem | None:
     """Check the option combinations of ``levels``; return the CoSMo system file's contents."""
-    if args.resume and args.checkpoint is None:
+    if getattr(args, "resume", False) and args.checkpoint is None:
         parser.error("--resume needs --checkpoint DIR")
     if args.nucleus.endswith(".xml"):
         return read_cosmo_xml(Path(args.nucleus), args.system)

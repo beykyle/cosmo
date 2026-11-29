@@ -1,0 +1,92 @@
+"""cosmo-gpu plan: table counts without task lists, layouts, and fitting a solve to GPUs."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from cosmo_gpu.cli import main, setup_system
+from cosmo_gpu.distributed import Layout, dealt_order, permute_tables
+from cosmo_gpu.distribution import block_costs
+from cosmo_gpu.operator_tables import (
+    hamiltonian_counts,
+    hamiltonian_tables,
+    jplus_counts,
+    jplus_tables,
+)
+from cosmo_gpu.plan import layout, min_gpus, option, recommend, usable_bytes
+
+CASES = [
+    ("20Ne", "sd", "usdb", None, None),
+    ("33Al", "spsdpf", "fsu9", -1, (1, 1)),
+    ("44Ti", "fp", "kb3g", None, None),
+]
+
+
+def _setup(case):
+    nuc, space, ham, parity, hw = case
+    return setup_system(nuc, space, ham, parity, hw=hw)
+
+
+@pytest.mark.parametrize("case", CASES, ids=[c[0] for c in CASES])
+def test_counts_equal_the_built_tables(case):
+    """Tasks and costs per block and bytes per family, for H and J+, exactly as built."""
+    su = _setup(case)
+    t, c = hamiltonian_tables(su.basis, su.inter), hamiltonian_counts(su.basis, su.inter)
+    np.testing.assert_array_equal(c.block_tasks, np.diff(t.task_ptr))
+    np.testing.assert_array_equal(c.block_cost, block_costs(t))
+    assert c.nbytes() == t.nbytes()
+    tj, cj = jplus_tables(su.basis)[0], jplus_counts(su.basis)
+    np.testing.assert_array_equal(cj.block_tasks, np.diff(tj.task_ptr))
+    assert cj.nbytes() == tj.nbytes()
+
+
+@pytest.mark.parametrize("n_gpus", [2, 4])
+def test_layout_is_the_solvers_deal(n_gpus: int):
+    """Per-rank basis shares equal those of dealt_order on the real tables."""
+    su = _setup(CASES[1])
+    t = hamiltonian_tables(su.basis, su.inter)
+    order, bounds = dealt_order(t, n_gpus)
+    real = Layout(bounds, permute_tables(t, order).dst.block_offset)
+    lay = layout(hamiltonian_counts(su.basis, su.inter), jplus_counts(su.basis), n_gpus)
+    np.testing.assert_array_equal(lay.width, [real.width(r) for r in range(n_gpus)])
+    assert lay.width.sum() == su.basis.dim
+
+
+def test_fit_recommendation_and_minimum_gpus():
+    """On a device too small for the defaults, the recommendation fits and the GPU count is
+    the fewest on which the requested setting fits."""
+    su = _setup(CASES[1])
+    h, j = hamiltonian_counts(su.basis, su.inter), jplus_counts(su.basis)
+    dim = su.basis.dim
+    one = layout(h, j, 1)
+    full = option(one, 1e12, 10, dim, 4)
+    assert full.fits
+    assert not full.stall
+    assert full.ncv == 60
+    # a device just short of the default setting on one GPU
+    total = (full.peak_bytes + 4e9) / (1 - 0.04) - 1e3  # peak_bytes includes the context
+    assert not option(one, total, 10, dim, 4).fits
+    rec = recommend(one, total, 10, dim, 4)
+    assert rec is not None
+    assert rec.fits
+    assert not rec.stall
+    assert rec.ncv < 60
+    assert rec.peak_bytes - 0.6e9 <= usable_bytes(total)
+    n = min_gpus(h, j, total, 10, 4, None, None)
+    assert n is not None
+    assert n > 1
+    assert option(layout(h, j, n), total, 10, dim, 4).fits
+    assert not option(layout(h, j, n - 1), total, 10, dim, 4).fits
+
+
+def test_plan_command(capsys: pytest.CaptureFixture[str]):
+    assert main(["plan", "20Ne", "sd", "usdb"]) == 0
+    assert "solved densely" in capsys.readouterr().out
+    argv = ["plan", "33Al", "spsdpf", "fsu9", "--parity", "-1", "--hw", "1:1", "--gpus", "1,2"]
+    assert main([*argv, "--device", "a100-40"]) == 0
+    out = capsys.readouterr().out
+    assert "D = 23,842" in out
+    assert out.count("as requested") == 2
+    assert main([*argv, "--gpu-mem", "4.7"]) == 0  # under 0.1 GB usable: nothing fits
+    assert "more GPUs" in capsys.readouterr().out

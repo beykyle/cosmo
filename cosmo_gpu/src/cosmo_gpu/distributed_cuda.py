@@ -50,6 +50,7 @@ from cosmo_gpu.lanczos import (
 from cosmo_gpu.onthefly import j_from_squares
 from cosmo_gpu.onthefly_cuda import CudaOperator
 from cosmo_gpu.operator_tables import OperatorTables, hamiltonian_tables, jplus_tables
+from cosmo_gpu.plan import MARGIN_BYTES, MARGIN_SHARE, RING_BUFFERS, solve_vector_bytes
 from cosmo_gpu.progress import ProgressLog
 from cosmo_gpu.start_vectors import embed_rows, window_start
 
@@ -204,10 +205,6 @@ def _spins(
     return j_from_squares(sums[0], sums[1], basis.m2), jop.device_bytes
 
 
-RING_BUFFERS = 3  # a rank can run one ring step ahead of a slower neighbour (~7% on 4 H200)
-WORK_BLOCKS = 6  # matvec output, scratch, the warm-start block, orthonormalization temporaries
-
-
 def _check_memory(ncv: int, block: int, layout: Layout, comm: NcclComm) -> None:
     """Raise on every rank if the Lanczos basis and working blocks do not fit on the GPUs.
 
@@ -218,10 +215,9 @@ def _check_memory(ncv: int, block: int, layout: Layout, comm: NcclComm) -> None:
     pool = cp.get_default_memory_pool()
     free, total = cp.cuda.runtime.memGetInfo()
     avail = free + pool.total_bytes() - pool.used_bytes()
-    row = 8.0 * layout.width(comm.rank)
-    max_row = 8.0 * max(layout.width(r) for r in range(layout.size))
-    vectors = (ncv + WORK_BLOCKS * block) * row + RING_BUFFERS * block * max_row
-    room = avail - 4e9 - 0.04 * total
+    max_width = max(layout.width(r) for r in range(layout.size))
+    vectors = solve_vector_bytes(layout.width(comm.rank), max_width, ncv, block, True)
+    room = avail - MARGIN_BYTES - MARGIN_SHARE * total  # cosmo_gpu.plan fits with the same
     table = np.zeros((comm.size, 2))
     table[comm.rank] = (vectors, room)
     table = comm.allreduce(table)
