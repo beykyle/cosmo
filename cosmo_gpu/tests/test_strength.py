@@ -6,7 +6,7 @@ import scipy.linalg as sla
 
 from cosmo_gpu.backend import NumpyBackend
 from cosmo_gpu.operators import e2, m1, tensor_matrix
-from cosmo_gpu.strength import lanczos_strength
+from cosmo_gpu.strength import lanczos_strength, lanczos_strengths
 
 from .systems import build_system
 
@@ -85,3 +85,15 @@ def test_smoothed_integrates_to_total():
     grid = np.linspace(st.energies.min() - 20, st.energies.max() + 20, 20001)
     area = np.trapezoid(st.smoothed(grid, 0.5, "gaussian"), grid)
     assert area == pytest.approx(st.norm2, rel=1e-6)
+
+
+def test_kept_basis_memory_is_checked_before_allocating(monkeypatch):
+    """A reorthogonalized run whose kept basis cannot fit raises with the steps that would."""
+    from cosmo_gpu.backend import host_free_bytes
+
+    assert host_free_bytes() > 0
+    p = np.random.default_rng(0).standard_normal((2, 1000))
+    monkeypatch.setattr(NumpyBackend, "free_bytes", lambda self: 8 * 2 * 1000 * 10)
+    with pytest.raises(MemoryError, match="at most 8 steps"):
+        lanczos_strengths(lambda x: x, p, 50, NumpyBackend(), reorthogonalize=True)
+    lanczos_strengths(lambda x: x, p, 50, NumpyBackend())  # plain recurrence: no basis kept

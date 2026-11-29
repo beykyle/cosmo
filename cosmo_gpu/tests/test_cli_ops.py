@@ -125,3 +125,31 @@ def test_transfer_flags_final_j_below_m(capsys: pytest.CaptureFixture[str]):
     out = capsys.readouterr().out
     assert "J_f = 1/2   not measurable" in out
     assert "incomplete at this M" in out
+
+
+def test_transfer_builds_the_final_h_once(monkeypatch, capsys: pytest.CaptureFixture[str]):
+    """The final solve's H is reused for the strength runs (on the dst basis: H and J^2 only);
+    --resolved 0 skips the final solve and gives the same sums."""
+    from cosmo_gpu.onthefly import hamiltonian_operator as real
+
+    built: list[int] = []
+
+    def counting(basis, inter):
+        built.append(basis.dim)
+        return real(basis, inter)
+
+    monkeypatch.setattr("cosmo_gpu.cli.hamiltonian_operator", counting)
+    argv = ["transfer", "21Ne", "22Ne", "sd", "usdb", "--resolved", "2", "--steps", "4"]
+    assert main(argv) == 0
+    out_resolved = capsys.readouterr().out
+    dst_dim = max(built)  # 22Ne (4206) > 21Ne (1935)
+    assert built.count(dst_dim) == 2  # H by the solve (reused), J^2 for the split
+    built.clear()
+    assert main([*argv[:5], "--resolved", "0"]) == 0
+    out_basis_only = capsys.readouterr().out
+    assert built.count(dst_dim) == 2  # H for the strength runs, J^2; no solve
+
+    def sums(text: str) -> list[str]:
+        return [line for line in text.splitlines() if "sum G" in line]
+
+    assert sums(out_resolved) == sums(out_basis_only)
