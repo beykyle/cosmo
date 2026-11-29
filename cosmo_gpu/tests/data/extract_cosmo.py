@@ -1,9 +1,8 @@
 """Extract CoSMo DEXHVJTcsb energies, spins and convergence into JSON test references.
 
-usage: ``python tests/data/extract_cosmo.py [--runs DIR]``. Reads the CoSMo logs
+usage: ``python tests/data/extract_cosmo.py --runs DIR``. Reads the CoSMo logs
 (``dex-*.log`` and the combined ``ref-21582054.out``, split into per-nucleus logs in place)
-from ``<runs>/cosmo_usdb/`` and ``<runs>/cosmo_fsu9/`` (default ``--runs``: this directory,
-next to the system XMLs) and writes ``cosmo_usdb_reference.json`` and
+from ``<runs>/cosmo_usdb/`` and ``<runs>/cosmo_fsu9/`` and writes ``cosmo_usdb_reference.json`` and
 ``cosmo_fsu9_reference.json`` next to this script.
 
 CoSMo prints ``State: k E=<energy> JJ=<int(J(J+1))>``; the truncated J(J+1) still fixes J once
@@ -88,9 +87,8 @@ if __name__ == "__main__":
     parser.add_argument(
         "--runs",
         type=Path,
-        default=HERE,
+        required=True,
         metavar="DIR",
-        help="directory holding cosmo_usdb/ and cosmo_fsu9/ with the CoSMo logs "
-        "(default: tests/data)",
+        help="directory holding cosmo_usdb/ and cosmo_fsu9/ with the CoSMo logs",
     )
     main(parser.parse_args().runs)

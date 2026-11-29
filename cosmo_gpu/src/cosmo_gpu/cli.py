@@ -1003,7 +1003,7 @@ def main(argv: list[str] | None = None) -> int:
         type=int,
         choices=(-1, 1),
         default=None,
-        help="parity of the A+1 states (default: both in mixed-parity spaces, else --parity)",
+        help="parity of the A+1 states (default: every parity one added nucleon reaches)",
     )
 
     _transfer_parser(sub)

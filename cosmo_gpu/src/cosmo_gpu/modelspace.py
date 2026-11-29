@@ -221,7 +221,7 @@ def load_model_space(name: str, interactions_dir: Path | None = None) -> ModelSp
         if vs.get("name") == name:
             return parse_valence_space(vs)
     msg = f"valence space {name!r} not found in int.xml"
-    raise KeyError(msg)
+    raise ValueError(msg)
 
 
 def parse_hamiltonian(h: ET.Element, interactions_dir: Path | None = None) -> HamiltonianSpec:
@@ -270,7 +270,7 @@ def load_hamiltonian_spec(
             continue
         return parse_hamiltonian(h, interactions_dir)
     msg = f"hamiltonian {name!r} (valence space {valence_space}) not found in int.xml"
-    raise KeyError(msg)
+    raise ValueError(msg)
 
 
 def parse_nucleus(label: str) -> tuple[int, int]:
