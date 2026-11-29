@@ -162,6 +162,17 @@ def cost_layout(t: OperatorTables, n_ranks: int) -> Layout:
     return Layout(partition_blocks(block_costs(t), n_ranks), t.dst.block_offset)
 
 
+def deal_blocks(cost: NDArray[np.float64], n_ranks: int) -> NDArray[np.int64]:
+    """Owner rank of each block: heaviest first to the least loaded rank (LPT; see dealt_order)."""
+    owner = np.empty(len(cost), np.int64)
+    heap = [(0.0, r) for r in range(n_ranks)]  # (load, rank): ties go to the lower rank
+    for b in np.argsort(-cost, kind="stable"):
+        load, r = heapq.heappop(heap)
+        owner[b] = r
+        heapq.heappush(heap, (load + float(cost[b]), r))
+    return owner
+
+
 def dealt_order(t: OperatorTables, n_ranks: int) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
     """Deal blocks to ranks by cost; return the block order (rank by rank) and the bounds.
 
@@ -173,13 +184,7 @@ def dealt_order(t: OperatorTables, n_ranks: int) -> tuple[NDArray[np.int64], NDA
     rank (``MBasis.permuted``, ``permute_tables``) keeps every rank's share contiguous; within
     a rank the original order is kept.
     """
-    cost = block_costs(t)
-    owner = np.empty(len(cost), np.int64)
-    heap = [(0.0, r) for r in range(n_ranks)]  # (load, rank): ties go to the lower rank
-    for b in np.argsort(-cost, kind="stable"):
-        load, r = heapq.heappop(heap)
-        owner[b] = r
-        heapq.heappush(heap, (load + float(cost[b]), r))
+    owner = deal_blocks(block_costs(t), n_ranks)
     order = np.argsort(owner, kind="stable")
     bounds = np.concatenate([[0], np.cumsum(np.bincount(owner, minlength=n_ranks))])
     return order.astype(np.int64), bounds.astype(np.int64)

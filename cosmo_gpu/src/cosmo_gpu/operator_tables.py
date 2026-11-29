@@ -26,6 +26,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from math import sqrt
+from typing import Any
 
 import numpy as np
 import scipy.sparse as sp
@@ -40,6 +41,7 @@ from cosmo_gpu.operator_tables_kernels import (
     MODE_IDENTITY,
     MODE_PAIR,
     build_tasks,
+    count_tasks,
     expand_tasks,
     jump_entries,
     order_ties,
@@ -353,6 +355,21 @@ class OperatorTables:
         return {k: sum(int(getattr(self, a).nbytes) for a in v) for k, v in fam.items()}
 
 
+#: Arguments of ``assemble`` and ``count_assembled``: dst, src, proton and neutron jump tables,
+#: class counts, couplings, proton and neutron same-species tables.
+_Parts = tuple[
+    MBasis,
+    MBasis,
+    JumpTables | None,
+    JumpTables | None,
+    int,
+    int,
+    dict[tuple[int, int], NDArray[np.float64]],
+    SpeciesTables | None,
+    SpeciesTables | None,
+]
+
+
 def _by_dst(
     table_dst_sub: NDArray[np.int32], n_sub: int, offset: int = 0
 ) -> tuple[NDArray[np.int64], NDArray[np.int32]]:
@@ -373,7 +390,25 @@ _EMPTY_SS = SpeciesTables(
 )
 
 
-def assemble(
+@dataclass(frozen=True)
+class _Flat:
+    """Flattened species tables and the arguments of the task-list kernels."""
+
+    jump_table_start: NDArray[np.int64]
+    jump_row_ptr: NDArray[np.int64]
+    jump_src: NDArray[np.int32]
+    jump_op: NDArray[np.int16]
+    coup_start: NDArray[np.int64]
+    coup_ncol: NDArray[np.int32]
+    coup_data: NDArray[np.float64]
+    ss_start: NDArray[np.int64]
+    ss_row_ptr: NDArray[np.int64]
+    ss_col: NDArray[np.int32]
+    ss_val: NDArray[np.float64]
+    args: tuple[Any, ...]
+
+
+def _flatten(
     dst: MBasis,
     src: MBasis,
     jp: JumpTables | None,
@@ -383,12 +418,8 @@ def assemble(
     couplings: dict[tuple[int, int], NDArray[np.float64]],
     ssp: SpeciesTables | None = None,
     ssn: SpeciesTables | None = None,
-) -> OperatorTables:
-    """Flatten species tables and build the task list.
-
-    ``couplings`` maps (proton class, neutron class) to a dense ``V[q, r]``; class ``-1`` on
-    either side means the identity on that species (a single label 0).
-    """
+) -> _Flat:
+    """Concatenate both species' tables and prepare the task kernels' arguments."""
     empty_j = JumpTables(
         *(np.zeros(0, np.int32),) * 3,
         np.zeros(0, np.int64),
@@ -453,16 +484,7 @@ def assemble(
         nss_src,
         max_opts,
     )
-    t_ptr, t_src, t_pj, t_nj, t_coup, t_kind = build_tasks(*args)
-    return OperatorTables(
-        dst=dst,
-        src=src,
-        task_ptr=t_ptr,
-        task_src_block=t_src,
-        task_pjump=t_pj,
-        task_njump=t_nj,
-        task_coupling=t_coup,
-        task_kind=t_kind,
+    return _Flat(
         jump_table_start=jump_table_start.astype(np.int64),
         jump_row_ptr=jump_row_ptr.astype(np.int64),
         jump_src=jump_src.astype(np.int32),
@@ -474,11 +496,174 @@ def assemble(
         ss_row_ptr=ss_row_ptr.astype(np.int64),
         ss_col=ss_col.astype(np.int32),
         ss_val=ss_val.astype(np.float64),
+        args=args,
+    )
+
+
+def assemble(
+    dst: MBasis,
+    src: MBasis,
+    jp: JumpTables | None,
+    jn: JumpTables | None,
+    n_pclass: int,
+    n_nclass: int,
+    couplings: dict[tuple[int, int], NDArray[np.float64]],
+    ssp: SpeciesTables | None = None,
+    ssn: SpeciesTables | None = None,
+) -> OperatorTables:
+    """Flatten species tables and build the task list.
+
+    ``couplings`` maps (proton class, neutron class) to a dense ``V[q, r]``; class ``-1`` on
+    either side means the identity on that species (a single label 0).
+    """
+    f = _flatten(dst, src, jp, jn, n_pclass, n_nclass, couplings, ssp, ssn)
+    t_ptr, t_src, t_pj, t_nj, t_coup, t_kind = build_tasks(*f.args)
+    return OperatorTables(
+        dst=dst,
+        src=src,
+        task_ptr=t_ptr,
+        task_src_block=t_src,
+        task_pjump=t_pj,
+        task_njump=t_nj,
+        task_coupling=t_coup,
+        task_kind=t_kind,
+        jump_table_start=f.jump_table_start,
+        jump_row_ptr=f.jump_row_ptr,
+        jump_src=f.jump_src,
+        jump_op=f.jump_op,
+        coup_start=f.coup_start,
+        coup_ncol=f.coup_ncol,
+        coup_data=f.coup_data,
+        ss_start=f.ss_start,
+        ss_row_ptr=f.ss_row_ptr,
+        ss_col=f.ss_col,
+        ss_val=f.ss_val,
+    )
+
+
+def _table_nnz(start: NDArray[np.int64], row_ptr: NDArray[np.int64]) -> NDArray[np.float64]:
+    """Entries of each table of a flattened family (tables are contiguous row ranges)."""
+    if len(start) == 0:
+        return np.zeros(0)
+    ends = np.append(start[1:], len(row_ptr) - 1)
+    return np.asarray(row_ptr[ends] - row_ptr[start], dtype=np.float64)
+
+
+@dataclass(frozen=True)
+class TableCounts:
+    """Sizes of an operator's tables, without the task list (``count_assembled``).
+
+    ``block_tasks`` and ``block_cost`` (multiply-adds, as ``distribution.block_costs``) are
+    per destination block; the species tables are counted entry by entry.
+    """
+
+    dst: MBasis
+    src: MBasis
+    block_tasks: NDArray[np.int64]
+    block_cost: NDArray[np.float64]
+    n_jump_tables: int
+    n_jump_rows: int  # length of the flattened row pointer
+    n_jump_entries: int
+    n_couplings: int
+    n_coupling_values: int
+    n_ss_tables: int
+    n_ss_rows: int
+    n_ss_entries: int
+
+    @property
+    def n_tasks(self) -> int:
+        """Number of tasks."""
+        return int(self.block_tasks.sum())
+
+    def nbytes(self) -> dict[str, int]:
+        """Host bytes per table family, as ``OperatorTables.nbytes``."""
+        nb = self.dst.n_blocks
+        return {
+            "tasks": 8 * (nb + 1) + 17 * self.n_tasks,
+            "jumps": 8 * self.n_jump_tables + 8 * self.n_jump_rows + 6 * self.n_jump_entries,
+            "couplings": 8 * (self.n_couplings + 1)
+            + 4 * self.n_couplings
+            + 8 * self.n_coupling_values,
+            "same_species": 8 * self.n_ss_tables + 8 * self.n_ss_rows + 12 * self.n_ss_entries,
+        }
+
+    def device_bytes(
+        self, blocks: NDArray[np.int64] | None = None, n_source_chunks: int = 0
+    ) -> int:
+        """Bytes ``CudaOperator`` uploads for destination ``blocks`` (default: all).
+
+        ``n_source_chunks`` > 0 is a distributed operator whose task list is split by source
+        owner (one task pointer per chunk plus dummies for the full list). Mirrors
+        ``CudaOperator.__init__``: per-block arrays of both bases, the owned tasks, jump
+        entries packed into one u64, couplings, same-species tables and one work item (two
+        int32) per 32 owned amplitudes.
+        """
+        dst, src = self.dst, self.src
+        nb, nbs = dst.n_blocks, src.n_blocks
+        sel = np.arange(nb) if blocks is None else np.asarray(blocks, dtype=np.int64)
+        sizes = dst.protons.sub_dim[dst.block_psub[sel]] * dst.neutrons.sub_dim[dst.block_nsub[sel]]
+        items = int(((sizes + 31) // 32).sum())
+        tasks = int(self.block_tasks[sel].sum())
+        task_bytes = 8 * (nb + 1) + 17 * tasks
+        if n_source_chunks:
+            task_bytes += 4 * 4 + 1 + 8 * (nb + 1) * n_source_chunks
+        per_block = 8 * (nb + 1) + 8 * nb + 8 * (nbs + 1) + 4 * nbs
+        sub = 8 * (dst.protons.n_sub + dst.neutrons.n_sub + src.neutrons.n_sub)
+        jumps = 8 * (self.n_jump_tables + self.n_jump_rows + self.n_jump_entries)
+        coup = 8 * (self.n_couplings + 1) + 4 * self.n_couplings + 8 * self.n_coupling_values
+        ss = 8 * (self.n_ss_tables + self.n_ss_rows) + 12 * self.n_ss_entries
+        return per_block + sub + task_bytes + jumps + coup + ss + 8 * items
+
+
+def count_assembled(
+    dst: MBasis,
+    src: MBasis,
+    jp: JumpTables | None,
+    jn: JumpTables | None,
+    n_pclass: int,
+    n_nclass: int,
+    couplings: dict[tuple[int, int], NDArray[np.float64]],
+    ssp: SpeciesTables | None = None,
+    ssn: SpeciesTables | None = None,
+) -> TableCounts:
+    """``assemble`` without the task list: task counts and costs per block, table sizes."""
+    f = _flatten(dst, src, jp, jn, n_pclass, n_nclass, couplings, ssp, ssn)
+    extra = (
+        _table_nnz(f.jump_table_start, f.jump_row_ptr),
+        _table_nnz(f.ss_start, f.ss_row_ptr),
+        dst.protons.sub_dim.astype(np.int64),
+        dst.neutrons.sub_dim.astype(np.int64),
+    )
+    kernel_args = (*f.args, *extra)
+    counts, cost = count_tasks(*kernel_args)
+    return TableCounts(
+        dst=dst,
+        src=src,
+        block_tasks=counts,
+        block_cost=cost,
+        n_jump_tables=len(f.jump_table_start),
+        n_jump_rows=len(f.jump_row_ptr),
+        n_jump_entries=len(f.jump_src),
+        n_couplings=len(f.coup_ncol),
+        n_coupling_values=len(f.coup_data),
+        n_ss_tables=len(f.ss_start),
+        n_ss_rows=len(f.ss_row_ptr),
+        n_ss_entries=len(f.ss_col),
     )
 
 
 def hamiltonian_tables(basis: MBasis, inter: MSchemeInteraction) -> OperatorTables:
     """Tables of H on ``basis``: pn coupling tables, pp and nn same-species tables."""
+    return assemble(*_hamiltonian_parts(basis, inter))
+
+
+def hamiltonian_counts(basis: MBasis, inter: MSchemeInteraction) -> TableCounts:
+    """Sizes of ``hamiltonian_tables`` without building its task list."""
+    return count_assembled(*_hamiltonian_parts(basis, inter))
+
+
+def _hamiltonian_parts(basis: MBasis, inter: MSchemeInteraction) -> _Parts:
+    """Species tables and couplings of H, the arguments of ``assemble``."""
     space = basis.space
     pn = inter.pn.reshape(-1, 4)  # (cp, ap, cn, an)
     mp = make_moves(space, pn[:, [0, 1]])
@@ -503,7 +688,7 @@ def hamiltonian_tables(basis: MBasis, inter: MSchemeInteraction) -> OperatorTabl
         V[q, r] += v
     ssp = species_tables(basis.protons, space, inter.spe_p, inter.pp, inter.pp_v)
     ssn = species_tables(basis.neutrons, space, inter.spe_n, inter.nn, inter.nn_v)
-    return assemble(basis, basis, jp, jn, mp.n_class, mn.n_class, couplings, ssp, ssn)
+    return (basis, basis, jp, jn, mp.n_class, mn.n_class, couplings, ssp, ssn)
 
 
 def one_body_tables(
@@ -516,6 +701,16 @@ def one_body_tables(
 
     ``dst`` and ``src`` share their species bases (different total M is allowed, as for J+).
     """
+    return assemble(*_one_body_parts(dst, src, p_terms, n_terms))
+
+
+def _one_body_parts(
+    dst: MBasis,
+    src: MBasis,
+    p_terms: list[tuple[int, int, float]],
+    n_terms: list[tuple[int, int, float]],
+) -> _Parts:
+    """Species tables and couplings of a one-body operator, the arguments of ``assemble``."""
     space = src.space
     couplings: dict[tuple[int, int], NDArray[np.float64]] = {}
     jp = jn = None
@@ -534,11 +729,32 @@ def one_body_tables(
             k = int(np.flatnonzero((mn.c == c) & (mn.a == a))[0])
             key = (-1, int(mn.cls[k]))
             couplings.setdefault(key, np.zeros((1, mn.class_size(key[1]))))[0, mn.label[k]] += v
-    return assemble(dst, src, jp, jn, mp.n_class if mp else 0, mn.n_class if mn else 0, couplings)
+    return (
+        dst,
+        src,
+        jp,
+        jn,
+        mp.n_class if mp else 0,
+        mn.n_class if mn else 0,
+        couplings,
+        None,
+        None,
+    )
 
 
 def jplus_tables(basis: MBasis) -> tuple[OperatorTables, MBasis]:
     """Tables of J+ from ``basis`` (2M) to the basis with 2M + 2, which is also returned."""
+    parts = _jplus_parts(basis)
+    return assemble(*parts), parts[0]
+
+
+def jplus_counts(basis: MBasis) -> TableCounts:
+    """Sizes of ``jplus_tables`` without building its task list."""
+    return count_assembled(*_jplus_parts(basis))
+
+
+def _jplus_parts(basis: MBasis) -> _Parts:
+    """J+ from ``basis`` (2M) to the basis with 2M + 2: the arguments of ``assemble``."""
     space = basis.space
     up = build_mbasis(
         space, basis.protons, basis.neutrons, basis.m2 + 2, basis.parity, basis.truncation
@@ -548,7 +764,7 @@ def jplus_tables(basis: MBasis) -> tuple[OperatorTables, MBasis]:
         if space.morb_orbit[k] == space.morb_orbit[k + 1]:
             j2, m2 = int(space.morb_j2[k]), int(space.morb_m2[k])
             terms.append((k + 1, k, sqrt((j2 * (j2 + 2) - m2 * (m2 + 2)) / 4.0)))
-    return one_body_tables(up, basis, terms, terms), up
+    return _one_body_parts(up, basis, terms, terms)
 
 
 #: Kinds of particle-number-changing operator (``transfer_tables``).
