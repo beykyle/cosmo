@@ -65,8 +65,8 @@ float64 energies at this size is the slow multi-GPU test `test_large_case_matche
 (`sbatch ... tools/gpu/dist_tests.sb -m slow -k kshell`).
 
 In the 2ħω cases KSHELL is asked for 15 states and the comparison keeps the lowest 10: under
-its eigenvalue-change rule KSHELL's highest requested states stayed $2\times10^{-8}$ MeV (12C)
-and $1.4\times10^{-7}$ MeV (16O) away from convergence. The 20Ne spsdpf 1ħω⁻ case is named
+its eigenvalue-change rule KSHELL's highest requested states stayed $2\times10^{-8}$ MeV (16O,
+solved densely here) and $1.4\times10^{-7}$ MeV (12C) away from convergence. The 20Ne spsdpf 1ħω⁻ case is named
 `20Ne_1hw-_cm20` in the reference file, because both sides carry $20\,O$: FSU9's own
 center-of-mass file and `beta_cm` = 10.
 
