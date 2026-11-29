@@ -64,10 +64,3 @@ $10^{-10}$ MeV.
 For CoSMo, `DEXHVJTcsb -l` sets the dimension below which it builds a dense matrix and
 diagonalizes it with Eigen's serial solver; its $J$ shift exists as an optional `JJ` attribute,
 off by default. Its spectroscopic factors (`XSHLSF`) are a per-pair loop without sum rules.
-
-:::{admonition} TODO: H200 timing
-:class: warning
-
-The GPU timing of the same all-states run (24Mg on cuSOLVER, 23Mg and 25Mg as the limit
-allows) is pending.
-:::

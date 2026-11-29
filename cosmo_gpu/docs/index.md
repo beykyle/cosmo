@@ -35,6 +35,8 @@ same `.snt` input and with CoSMo to its printed precision (see {doc}`validation`
 :::
 
 Details and settings for every number are on the {doc}`performance` page.
+What comes next (CoSMo feature parity, then jj spaces and multi-GPU `transfer`) is on the
+{ref}`roadmap <roadmap>`.
 
 ```{toctree}
 :caption: Getting started

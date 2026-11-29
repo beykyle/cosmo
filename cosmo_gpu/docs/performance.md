@@ -28,7 +28,7 @@ are context, not like-for-like speedups. See {doc}`physics/lanczos`.
 | 24Mg spsdpf 1ħω⁻ | $9.8\times10^5$ | 3.3 s | 5.1 s (872) | 164 s (1,060) | 42 s |
 | 28Si spsdpf 1ħω⁻ | $3.83\times10^6$ | 11.9 s | 21.1 s (960) | 661 s (1,100) | 168 s |
 
-One H200 is 26–56× faster than KSHELL on 16 cores and 8–14× faster than KSHELL on a whole
+The matvec counts in brackets are those of the A100 runs. One H200 is 26–56× faster than KSHELL on 16 cores and 8–14× faster than KSHELL on a whole
 192-core node; one A100 is 16–32× and 5–8× faster. Energies agree to $10^{-8}$ MeV, and under
 the same rule this solver needs slightly fewer matvecs than KSHELL.
 
@@ -97,7 +97,8 @@ interleaved A/B medians at full clock):
 
 One H200 sustains 440 G multiply-adds/s on 28Si 1ħω⁻ (234 G on the A100); the CPU kernel about
 10 G on 16 cores, the same cost per CoSMo nonzero as CoSMo's stored multiply, without storing
-$H$. See {doc}`gpu/kernel` for the optimization history.
+$H$. See {doc}`gpu/kernel` for the optimization history, including a measured change that
+was not adopted (skipping empty pn tasks by a warp vote: 3–6% slower).
 
 ## Multi-GPU scaling
 
@@ -117,12 +118,11 @@ and 6.5× faster on 8 than on one (650 ms). The exchange is hidden behind the ke
 remaining gap at 8 GPUs is load imbalance per ring step, addressed by the cost-dealt layout (see
 {doc}`gpu/multigpu`).
 
-:::{admonition} TODO: pending measurements
+:::{admonition} TODO: 8× H200 timing of the cost-dealt layout
 :class: warning
 
-- 1- and 2-GPU scaling on the final code, and the 8× H200 timing of the cost-dealt layout.
-- Like-for-like single-GPU matvec counts on the H200 (the table above gives H200 times; the
-  matvec counts shown are the A100 runs').
+The table above was measured with the contiguous layout; the 8× H200 benchmark of the
+cost-dealt layout is queued.
 :::
 
 ## The 56Ni run

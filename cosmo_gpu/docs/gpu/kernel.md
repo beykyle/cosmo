@@ -74,6 +74,14 @@ warm-up, 10 rounds, spread under 0.5%):
 - An interleaved $(D, n_\mathrm{vec})$ vector layout was within 6% (slower on the H200), so the
   $(n_\mathrm{vec}, D)$ layout stays.
 
+**Skipping empty pn tasks: measured, not adopted.** 19 to 31% of the warp visits to pn tasks
+find no lane with work (24Mg 1ħω⁻, 48Cr, 22Na 1–3ħω⁻). A warp vote (`__ballot_sync` of the
+live lanes, then `__any_sync` to skip the task), placed either after the proton row bounds or
+after both row bounds, gives bitwise identical outputs but is 3 to 6% slower on both the A100
+and the H200, in every case and at 1 and 8 vectors (`tools/kernel_skip_bench.py`,
+`tools/kernel_skip_{a100,h200}.json`). The vote serializes the bound loads that the warp
+otherwise overlaps, and an empty task costs only those loads. The kernel is unchanged.
+
 In a whole solve (28Si 1ħω⁻ on the H200, Nsight Systems, before the optimization) the GPU is
 busy 11.7 of 12.3 s: the matvec kernel is 91% of that, the Lanczos dense algebra (cuBLAS) about
 1 s, host-device transfers under 0.1 s.

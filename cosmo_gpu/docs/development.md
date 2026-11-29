@@ -75,6 +75,29 @@ Two GitHub Actions workflows at the repository root run on pushes and pull reque
 
 GPU tests do not run in CI; run the Slurm scripts above before merging GPU changes.
 
+(roadmap)=
+## Roadmap
+
+Done: the CPU reference, the operator layer, the CPU and GPU kernels, multi-GPU solves with
+checkpoints, all-states spectroscopy for small spaces, the Lawson term with inert cores, and
+one-nucleon strength (stages 1 to 6b). Next:
+
+Stage 7: CoSMo feature parity
+: - isospin $T$ reported per state;
+  - beta decay: Gamow-Teller and Fermi strengths with $ft$ values;
+  - more electromagnetic multipoles, in Weisskopf and other standard units;
+  - interactions built from formulas: delta, $|r_i - r_j|^k$, pairing and quadrupole-quadrupole
+    forces.
+
+Stage 8: larger spaces
+: - jj model spaces (jj44, jj45, jj55, jj56), generating same-species tables on the fly where
+    they do not fit;
+  - `transfer` on several GPUs (today only `levels` runs multi-GPU; `transfer` runs on one GPU
+    or the CPU).
+
+Possible later
+: The continuum shell model {cite:p}`volya2006`, which needs a non-Hermitian solver.
+
 ## Branches
 
 `gpu-rewrite`

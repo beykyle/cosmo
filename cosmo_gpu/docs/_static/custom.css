@@ -11,6 +11,7 @@ body {
   --cg-new: #0f7b7b;
   --cg-new-soft: #dcf0ef;
   --cg-ks: #6d5bb5;
+  --cg-fsu: #b8326e;
 }
 body[data-theme="dark"] {
   --cg-surface: #18202a;
@@ -23,6 +24,7 @@ body[data-theme="dark"] {
   --cg-new: #4cc2bf;
   --cg-new-soft: #12302f;
   --cg-ks: #a796ec;
+  --cg-fsu: #ec6fa5;
 }
 @media (prefers-color-scheme: dark) {
   body:not([data-theme="light"]) {
@@ -36,6 +38,7 @@ body[data-theme="dark"] {
     --cg-new: #4cc2bf;
     --cg-new-soft: #12302f;
     --cg-ks: #a796ec;
+    --cg-fsu: #ec6fa5;
   }
 }
 
@@ -79,3 +82,16 @@ svg.cg-diagram .bar-ks { fill: var(--cg-ks); }
 .cg-bit.on { background: var(--cg-new-soft); border-color: var(--cg-new); }
 .cg-bit.on b { color: var(--cg-new); }
 .cg-bits .cg-note { font-family: var(--font-stack--monospace); font-size: 0.85em; margin-left: 0.8rem; }
+
+/* Spectral-strength figure (docs/_static/diagrams/mg-spectral.svg, tutorial 4). */
+.cg-figure svg.cg-spectral { min-width: 720px; }
+svg.cg-diagram .sf-title { font-family: var(--font-stack--monospace); font-size: 11px; font-weight: 500; }
+svg.cg-diagram .sf-tick { font-family: var(--font-stack--monospace); font-size: 8px; fill: var(--cg-muted); }
+svg.cg-diagram .sf-legend { font-size: 11px; }
+svg.cg-diagram .sf-grid { stroke: var(--cg-line); stroke-width: 0.6; }
+svg.cg-diagram .sf-line { fill: none; stroke-width: 1.1; stroke-linejoin: round; }
+svg.cg-diagram .sf-line.sf-psdpf { stroke: var(--cg-new); }
+svg.cg-diagram .sf-line.sf-fsu { stroke: var(--cg-fsu); }
+svg.cg-diagram .sf-fermi { stroke-width: 0.8; stroke-dasharray: 2 2; }
+svg.cg-diagram .sf-fermi.sf-psdpf { stroke: var(--cg-new); }
+svg.cg-diagram .sf-fermi.sf-fsu { stroke: var(--cg-fsu); }
