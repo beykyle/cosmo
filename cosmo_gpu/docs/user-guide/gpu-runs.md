@@ -48,8 +48,10 @@ $ srun --ntasks-per-node=4 --gpus-per-node=4 uv run --no-sync \
 - Rank 0 prints the levels and sets the exit status.
 - Right after the tables are uploaded, the run checks that the Lanczos basis and working
   blocks fit on the GPUs. If they do not, every rank stops before the solve with a message
-  giving the number of GPUs that would fit. 56Ni ($D = 1.09\times10^9$, 10 states) needs one
-  8× H200 node; it does not fit on 4.
+  giving the number of GPUs that would fit. 56Ni ($D = 1.09\times10^9$, 10 states) at the
+  default settings needs 8 H200; on 4 it fits only at block 2 with a smaller basis. Check this
+  before submitting with {doc}`cosmo-gpu plan <plan>`, which predicts the memory per GPU on a
+  CPU node without building the tables.
 - `scancel --signal=USR1 <job>` dumps the Python stacks of every rank, to locate a hang.
 
 How the work is split is described on {doc}`../gpu/multigpu`.

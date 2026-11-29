@@ -45,10 +45,12 @@ The GPU scripts use a separate environment created once on the login node with
 `UV_PROJECT_ENVIRONMENT=.venv-gpu uv sync --locked --extra gpu`. What each test module checks is
 listed on {doc}`validation`.
 
-Reference data lives in `tests/data/`: CoSMo runs (system XMLs, logs and extracted JSON),
-KSHELL `.snt` files and reference energies (KSHELL itself is built outside the repository with
-`tools/kshell/build_kshell.sh`; its license is unclear, so only its outputs are committed), and
-frozen random-vector matvec references (`tools/freeze_matvec.py`).
+Reference data lives in `tests/data/`: CoSMo system XMLs and the references extracted from
+CoSMo's output, KSHELL `.snt` files and reference energies (KSHELL itself is built outside the
+repository; its license is unclear, so only its outputs are committed), and frozen
+random-vector matvec references. How to regenerate each, and when, is on
+{doc}`development/references`. The benchmark and validation tools are described on
+{doc}`tools`, and the Slurm templates in `slurm/` on the same page.
 
 ## Documentation
 
@@ -60,7 +62,7 @@ imported). Pages live in `cosmo_gpu/docs/`.
 $ uv run --group docs sphinx-build -W -b html docs docs/_build/html
 ```
 
-Warnings are errors. Numbers on the site must come from recorded runs or tests; a result that is
+Warnings are errors. Numbers on the site must come from measured runs or tests; a result that is
 pending gets a clearly marked TODO admonition rather than an estimate.
 
 ## CI
@@ -98,12 +100,11 @@ Stage 8: larger spaces
 Possible later
 : The continuum shell model {cite:p}`volya2006`, which needs a non-Hermitian solver.
 
-## Branches
+## Branch and data layout
 
-`gpu-rewrite`
-: The code: `src/`, tests and their small reference data, the job scripts and benchmark tools,
-  and this documentation site. Pull requests target it.
-
-`gpu-validation`
-: Run logs, benchmark records and internal notes. It is a record, never merged into
-  `gpu-rewrite`.
+Everything lives on one branch, `gpu-rewrite` (merged into `main`): `src/`, the tests and the
+small committed references they read, the tools in `tools/`, the Slurm templates in `slurm/`
+and this site. Pull requests target it. Run logs and benchmark records are not committed: the
+tools write them to a directory given with `--out` (and read earlier ones with `--records` or
+`--runs`), outside the repository. See {doc}`tools` and, for the committed test references,
+{doc}`development/references`.

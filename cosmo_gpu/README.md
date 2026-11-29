@@ -37,10 +37,13 @@ uv run cosmo-gpu transitions 24Mg sd usdb --op E2 --charges 1.5,0.5 --b 1.708 -n
 uv run cosmo-gpu transfer 24Mg 25Mg sd usdb --resolved 10 --steps 100
 ```
 
-Several GPUs: run `levels --matvec gpu` inside an `srun` step with one task per GPU;
-`slurm/levels.sb` adds checkpoints, and resubmitting the same command resumes:
+Several GPUs: first check what fits with `cosmo-gpu plan` (on any CPU node: memory per GPU,
+whether a setting fits, and a recommended one), then run `levels --matvec gpu` inside an `srun`
+step with one task per GPU; `slurm/levels.sb` adds checkpoints, and resubmitting the same
+command resumes:
 
 ```bash
+uv run cosmo-gpu plan 56Ni fp gx1a -n 10 --gpus 4,8 --device h200
 sbatch --gpus-per-node=8 --ntasks-per-node=8 slurm/levels.sb CKPT_DIR \
   56Ni fp gx1a -n 10 --start-rejection 0f5,1p3,1p1:pn:0:5 --max-restarts 20000
 ```
@@ -58,21 +61,16 @@ uv run --group docs sphinx-build -W -b html docs docs/_build/html   # the docume
 ```
 
 Slow, GPU and multi-GPU suites run in Slurm jobs (`uv run pytest -m slow`,
-`slurm/gpu_tests.sb`, `slurm/dist_tests.sb`; the templates in `slurm/` hold only portable
-settings, add your site's partition and account lines). `uvx pre-commit install` at the
+`slurm/gpu_tests.sb`, `slurm/dist_tests.sb`). `uvx pre-commit install` at the
 repository root runs ruff and mypy on staged files.
 
-## KSHELL references
+## Slurm templates and tools
 
-KSHELL (fork GaffaSnobb/kshell, pinned commit) has an unclear license, so it is built outside
-this repository and only its outputs are committed:
-
-```bash
-tools/kshell/build_kshell.sh                      # clone and build into ~/kshell (KSHELL_DIR overrides)
-uv run python tests/data/kshell/make_snt.py       # repository .int files -> snt/ (KSHELL's nushell2snt)
-sbatch slurm/cpu_job.sb python tests/data/kshell/run_kshell.py --runs runs/kshell
-                                                  # run kshell.exe -> kshell_reference.json
-```
-
-`run_kshell.py` writes partitions with KSHELL's `gen_partition`, so truncated dimensions are
-KSHELL's own, and reads eigenvalues at full precision from the `.wav` header.
+`slurm/` holds generic job templates with portable settings only (add your site's partition and
+account lines): `cpu_job.sb` (a CPU tool, the slow tests, a reference regeneration or a CoSMo
+command), `bench.sb` (a GPU tool on one or several GPUs), `levels.sb`, `gpu_tests.sb` and
+`dist_tests.sb`. The benchmark and validation scripts in `tools/` write their records to
+`--out DIR`; see the [Tools](https://beykyle.github.io/cosmo/tools.html) page. Regenerating the
+committed KSHELL and CoSMo test references (KSHELL is built outside this repository with
+`tools/kshell/build_kshell.sh`) is described under
+[Regenerating the test references](https://beykyle.github.io/cosmo/development/references.html).

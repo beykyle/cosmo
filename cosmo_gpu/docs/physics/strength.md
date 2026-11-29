@@ -95,7 +95,7 @@ Transitions
   function agree to $10^{-10}$ (`tests/test_one_nucleon.py`). A full run from the three lowest
   24Mg states closes the sum rules to $3\times10^{-13}$ and the resolved $A^2$ to
   $3\times10^{-10}$; on one CPU node the 50 lowest final states and all strength functions take
-  27 s for 23Mg and 58 s for 25Mg (`tools/mg_one_nucleon_cpu.json`), against 7 min (23Mg) and
+  27 s for 23Mg and 58 s for 25Mg (measured with `tools/mg_one_nucleon.py`), against 7 min (23Mg) and
   70 min (25Mg) for the dense all-states diagonalizations.
 - Sum rules for E2, M1 (all final states), Ikeda ($S_- - S_+ = 3(N-Z)$) and Macfarlane-French
   hold to $10^{-10}$ (`tests/test_operators.py`).
