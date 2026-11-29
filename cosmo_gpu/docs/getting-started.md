@@ -31,7 +31,7 @@ the login node:
 $ UV_PROJECT_ENVIRONMENT=.venv-gpu uv sync --locked --extra gpu
 ```
 
-The job scripts in `tools/gpu/` use `.venv-gpu`.
+The GPU job templates in `slurm/` use `.venv-gpu`.
 
 ## Where interactions come from
 

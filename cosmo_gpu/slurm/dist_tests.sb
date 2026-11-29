@@ -1,17 +1,23 @@
 #!/bin/bash
-# Multi-GPU tests (tests/test_multigpu.py), one task per GPU. Submit from cosmo_gpu/, e.g.
-#   sbatch --ntasks-per-node=2 --gpus-per-node=a100:2 tools/gpu/dist_tests.sb
-#   sbatch --ntasks-per-node=4 --gpus-per-node=h200:4 tools/gpu/dist_tests.sb
-#   (extra arguments go to pytest, e.g. -m slow -k kshell for the 24Mg 1-3hw KSHELL check)
+# Multi-GPU tests (tests/test_multigpu.py), one task per GPU on one node. Submit from cosmo_gpu/
+# (after one slurm/gpu_tests.sb run, which creates .venv-gpu), e.g.
+#   sbatch slurm/dist_tests.sb                                   (2 GPUs)
+#   sbatch --gpus-per-node=4 --ntasks-per-node=4 slurm/dist_tests.sb
+#   sbatch --gpus-per-node=4 --ntasks-per-node=4 slurm/dist_tests.sb -m slow -k kshell
+#   (extra arguments go to pytest; -m slow -k kshell runs the 24Mg 1-3hw KSHELL check)
+# DIST_TESTS_TIMEOUT (seconds, default 1800) stops a hung run.
 #SBATCH --job-name=dist-tests
-#SBATCH --partition=general-short
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=2
 #SBATCH --gpus-per-node=2
 #SBATCH --cpus-per-task=8
-#SBATCH --mem-per-cpu=8G
 #SBATCH --time=1:30:00
 #SBATCH --output=logs/%x-%j.out
+#
+# Site-specific lines (partition, account, constraints, memory): add yours here, e.g.
+#   #SBATCH --partition=...
+#   #SBATCH --account=...
+#   #SBATCH --mem-per-cpu=8G
 set -uo pipefail
 nvidia-smi --query-gpu=name --format=csv,noheader | sort | uniq -c
 nvidia-smi topo -m 2>/dev/null | head -8
@@ -20,8 +26,9 @@ export UV_PROJECT_ENVIRONMENT=.venv-gpu NUMBA_NUM_THREADS=$SLURM_CPUS_PER_TASK
 export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK OPENBLAS_NUM_THREADS=$SLURM_CPUS_PER_TASK  # host-side Numba and BLAS
 echo "ranks $SLURM_NTASKS on $SLURM_JOB_NUM_NODES node(s)"
 srun --label --gpu-bind=none bash -c 'echo "task $SLURM_PROCID local $SLURM_LOCALID CVD=$CUDA_VISIBLE_DEVICES"; env -u CUDA_VISIBLE_DEVICES nvidia-smi -L'
-# -v names each test as it runs and --line-buffered shows it at once, so a hang is located;
-# a test run normally takes 1-2 minutes (the slow KSHELL checks about 20)
+# Every task sees all GPUs of the node (CUDA_VISIBLE_DEVICES unset) and picks its own by local
+# rank. -v names each test as it runs and --line-buffered shows it at once, so a hang is
+# located; a test run normally takes 1-2 minutes (the slow KSHELL checks about 20)
 srun --label --kill-on-bad-exit=1 --gpu-bind=none env -u CUDA_VISIBLE_DEVICES \
   timeout "${DIST_TESTS_TIMEOUT:-1800}" uv run --no-sync pytest -v -p no:cacheprovider --durations=5 \
   tests/test_multigpu.py "$@" 2>&1 | grep --line-buffered -v -i "numbawarning\|warnings.warn\|tbb"

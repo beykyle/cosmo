@@ -86,7 +86,7 @@ each truncation in its own directory when generating references with CoSMo.
 
 ```console
 $ cosmo-gpu levels 24Mg --snt tests/data/kshell/snt/usdb_from_int.snt
-$ cosmo-gpu levels 48Cr --snt ~/kshell/snt/kb3g.snt --matvec gpu
+$ cosmo-gpu levels 48Cr --snt <path>/kb3g.snt --matvec gpu
 ```
 
 `.snt` is KSHELL's proton-neutron format {cite:p}`kshell` (comments start with `!` or `#`):

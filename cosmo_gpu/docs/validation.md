@@ -61,7 +61,7 @@ from the repository's OXBASH files by KSHELL's own `nushell2snt.py`
 | Occupations | against KSHELL's printed occupations | its printed digits |
 
 The multi-GPU row compares with KSHELL's printed energies. Against KSHELL's float64 energies,
-the slow multi-GPU test `test_large_case_matches_kshell` (`sbatch ... tools/gpu/dist_tests.sb
+the slow multi-GPU test `test_large_case_matches_kshell` (`sbatch ... slurm/dist_tests.sb
 -m slow -k kshell`) solves 24Mg spsdpf 1–3ħω⁻ ($D = 2.06\times10^8$), 52Fe and 54Fe KB3G
 ($1.10\times10^8$, $3.45\times10^8$) on four GPUs and checks the lowest 8 energies to
 $10^{-8}$ MeV and their $J$. It passed on 4× A100 (Nov 29, 2026): 21, 3 and 9 minutes.
@@ -116,9 +116,9 @@ All tests live in `cosmo_gpu/tests/` and run with pytest from `cosmo_gpu/`.
 | Suite | Command | Where | What |
 | --- | --- | --- | --- |
 | CPU (default) | `uv run pytest` | laptop, CI | everything not marked slow; GPU tests skip themselves |
-| Slow | `uv run pytest -m slow` | a Slurm job (`tests/data/slow.sb`) | larger physics checks: KSHELL cases above 20,000 states (48Cr, 28Si, ...), CoSMo 26Al, 28Si and 22Na 1ħω, operators of 24Mg and 25Mg, 24↔25Mg spectroscopic factors |
-| GPU | `sbatch --gpus=h200:1 tools/gpu/gpu_tests.sb` | one GPU | `tests/test_gpu.py`, slow tests included |
-| Multi-GPU | `sbatch --ntasks-per-node=4 --gpus-per-node=a100:4 tools/gpu/dist_tests.sb` | one task per GPU | `tests/test_multigpu.py`; `-m slow -k kshell` for the KSHELL check at scale |
+| Slow | `uv run pytest -m slow` | a Slurm job (`sbatch slurm/cpu_job.sb pytest -m slow`) | larger physics checks: KSHELL cases above 20,000 states (48Cr, 28Si, ...), CoSMo 26Al, 28Si and 22Na 1ħω, operators of 24Mg and 25Mg, 24↔25Mg spectroscopic factors |
+| GPU | `sbatch slurm/gpu_tests.sb` | one GPU | `tests/test_gpu.py`, slow tests included |
+| Multi-GPU | `sbatch --gpus-per-node=4 --ntasks-per-node=4 slurm/dist_tests.sb` | one task per GPU | `tests/test_multigpu.py`; `-m slow -k kshell` for the KSHELL check at scale |
 
 The GPU tests skip unless CuPy sees a device; the multi-GPU tests skip unless run under `srun`
 with several GPU tasks (every rank runs the same tests in the same order, since they are

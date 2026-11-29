@@ -56,21 +56,21 @@ How the work is split is described on {doc}`../gpu/multigpu`.
 
 ## Job scripts
 
-The Slurm scripts in `tools/gpu/` are written for MSU ICER nodes and are submitted from
-`cosmo_gpu/`. They write logs to `logs/<job-name>-<job-id>.out` and exit with the run's status.
+The Slurm templates in `slurm/` hold only portable settings; add your site's partition and
+account lines. They are submitted from `cosmo_gpu/`. They write logs to `logs/<job-name>-<job-id>.out` and exit with the run's status.
 
 | Script | Runs |
 | --- | --- |
-| `tools/gpu/levels.sb CKPT_DIR ARGS...` | a multi-GPU `levels` run with checkpoints; resubmitting the same command resumes |
-| `tools/gpu/gpu_tests.sb` | the single-GPU test suite (`tests/test_gpu.py`) |
-| `tools/gpu/dist_tests.sb` | the multi-GPU test suite (`tests/test_multigpu.py`), one task per GPU |
-| `tools/gpu/matched_bench.sb` | like-for-like solves against KSHELL on one GPU |
-| `tools/gpu/stage5_bench.sb` | the multi-GPU matvec and solve benchmark |
+| `slurm/levels.sb CKPT_DIR ARGS...` | a multi-GPU `levels` run with checkpoints; resubmitting the same command resumes |
+| `slurm/gpu_tests.sb` | the single-GPU test suite (`tests/test_gpu.py`) |
+| `slurm/dist_tests.sb` | the multi-GPU test suite (`tests/test_multigpu.py`), one task per GPU |
+| `slurm/bench.sb tools/matched_bench.py gpu` | like-for-like solves against KSHELL on one GPU |
+| `slurm/bench.sb tools/stage5_bench.py CASE` | the multi-GPU matvec and solve benchmark |
 
 The 56Ni run, for example:
 
 ```console
-$ sbatch --nodes=1 --ntasks-per-node=8 --gpus-per-node=h200:8 tools/gpu/levels.sb CKPT_DIR \
+$ sbatch --gpus-per-node=8 --ntasks-per-node=8 slurm/levels.sb CKPT_DIR \
     56Ni fp gx1a -n 10 --start-rejection 0f5,1p3,1p1:pn:0:5 --max-restarts 20000
 ```
 

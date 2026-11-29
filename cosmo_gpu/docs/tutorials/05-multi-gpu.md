@@ -6,7 +6,7 @@ Slurm: 52Fe with KB3G {cite:p}`kb3g` on 4 GPUs ($D = 1.1\times10^8$) and 56Ni wi
 there are no spurious center-of-mass states.
 
 Prerequisites: the GPU environment (`UV_PROJECT_ENVIRONMENT=.venv-gpu uv sync --locked --extra
-gpu`, once on the login node) and the job script `tools/gpu/levels.sb` (see
+gpu`, once on the login node) and the job template `slurm/levels.sb` (see
 {doc}`../user-guide/gpu-runs`). The examples use KSHELL's own `.snt` files, as the recorded runs
 did, so that the energies can be compared with KSHELL digit for digit; `fp kb3g` and `fp gx1a`
 from the catalogue work the same way.
@@ -14,8 +14,8 @@ from the catalogue work the same way.
 ## 52Fe on 4 GPUs, like for like with KSHELL
 
 ```console
-$ sbatch --nodes=1 --ntasks-per-node=4 --gpus-per-node=h200:4 tools/gpu/levels.sb ckpt-52fe \
-    52Fe --snt ~/kshell/snt/kb3g.snt -n 10 \
+$ sbatch --gpus-per-node=4 --ntasks-per-node=4 slurm/levels.sb ckpt-52fe \
+    52Fe --snt <path>/kb3g.snt -n 10 \
     --criterion eigenvalue --tol 1e-10 --ncv 80 --n-keep 15 --block 1
 ```
 
@@ -39,8 +39,8 @@ a full 192-core node: 14×. With `--block 4` the run needs 560 vector products b
 ## 56Ni on 8 H200
 
 ```console
-$ sbatch --nodes=1 --ntasks-per-node=8 --gpus-per-node=h200:8 tools/gpu/levels.sb ckpt-56ni \
-    56Ni --snt ~/kshell/snt/gxpf1a.snt -n 10 \
+$ sbatch --gpus-per-node=8 --ntasks-per-node=8 slurm/levels.sb ckpt-56ni \
+    56Ni --snt <path>/gxpf1a.snt -n 10 \
     --start-rejection 0f5,1p3,1p1:pn:0:5 --max-restarts 20000
 ```
 
