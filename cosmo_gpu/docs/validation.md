@@ -60,9 +60,11 @@ from the repository's OXBASH files by KSHELL's own `nushell2snt.py`
 | B(E2), B(M1) | against `transit.exe`, same charges, g factors and $b$ | $10^{-7}$ + $10^{-4}$ relative (KSHELL prints 8 decimals and its eigenvectors are good to about $\sqrt{\mathrm{tol}}$) |
 | Occupations | against KSHELL's printed occupations | its printed digits |
 
-The multi-GPU row compares with KSHELL's printed energies. The comparison against KSHELL's
-float64 energies at this size is the slow multi-GPU test `test_large_case_matches_kshell`
-(`sbatch ... tools/gpu/dist_tests.sb -m slow -k kshell`).
+The multi-GPU row compares with KSHELL's printed energies. Against KSHELL's float64 energies,
+the slow multi-GPU test `test_large_case_matches_kshell` (`sbatch ... tools/gpu/dist_tests.sb
+-m slow -k kshell`) solves 24Mg spsdpf 1–3ħω⁻ ($D = 2.06\times10^8$), 52Fe and 54Fe KB3G
+($1.10\times10^8$, $3.45\times10^8$) on four GPUs and checks the lowest 8 energies to
+$10^{-8}$ MeV and their $J$. It passed on 4× A100 (Nov 29, 2026): 21, 3 and 9 minutes.
 
 In the 2ħω cases KSHELL is asked for 15 states and the comparison keeps the lowest 10: under
 its eigenvalue-change rule KSHELL's highest requested states stayed $2\times10^{-8}$ MeV (16O,
