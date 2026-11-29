@@ -6,11 +6,14 @@ writes the NuShellX ``.sp`` orbit lists and, for Hamiltonians built from several
 multiplies each converted file by its CoSMo ``<scale>`` and its own mass factor for one mass
 number, then sums the files line by line.
 
+Writes the ``.snt`` files into ``tests/data/kshell/snt/``.
+
 usage (from cosmo_gpu/): KSHELL_DIR=~/kshell uv run python tests/data/kshell/make_snt.py
 """
 
 from __future__ import annotations
 
+import argparse
 import os
 import re
 import subprocess
@@ -210,4 +213,9 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    argparse.ArgumentParser(
+        description=__doc__.split("\n")[0],
+        epilog="KSHELL is taken from $KSHELL_DIR (default ~/kshell); the .snt files are written "
+        "to tests/data/kshell/snt/.",
+    ).parse_args()
     raise SystemExit(main())

@@ -1,21 +1,22 @@
-"""Stage-5 benchmark, one rank per GPU (run under srun; see tools/gpu/stage5_bench.sb).
+"""Stage-5 benchmark, one rank per GPU (run under srun; see slurm/bench.sb).
 
 For each case: host table build and upload per rank, then the 4-vector matvec timed three
 ways after a barrier: the full ring (kernel and exchange overlapped), the same kernel calls
 without the exchange, and the exchange alone. Optionally a 10-state solve. Per-rank values are
-gathered with an all-reduce; rank 0 merges the record into ``tools/stage5_bench_<gpu>.json``
-under ``<case>/<ranks>x<nodes>``.
+gathered with an all-reduce; rank 0 merges the record into ``stage5_bench_<gpu>.json`` in
+``--out`` (an existing record there is updated) under ``<case>/<ranks>x<nodes>``.
 
 usage:
-    srun ... uv run --no-sync python tools/stage5_bench.py CASE[:solve[:ncv]] ...
-CASE is one of the names in CASES.
+    srun ... uv run --no-sync python tools/stage5_bench.py CASE[:solve[:ncv]] ... [--out DIR]
+e.g. ``sbatch --gpus-per-node=4 --ntasks-per-node=4 slurm/bench.sb tools/stage5_bench.py
+28Si_1hw-:solve``. CASE is one of the names in CASES.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
-import sys
 import time
 from pathlib import Path
 
@@ -37,7 +38,6 @@ from cosmo_gpu.modelspace import load_hamiltonian_spec, load_model_space, parse_
 from cosmo_gpu.operator_tables import OperatorTables, hamiltonian_tables
 from cosmo_gpu.truncation import make_truncation
 
-ROOT = Path(__file__).resolve().parents[1]
 CASES = {  # name: nucleus, space, Hamiltonian (CoSMo catalogue), parity, hw window
     "28Si_1hw-": ("28Si", "spsdpf", "fsu9", -1, (1, 1)),
     "22Na_1-3hw-": ("22Na", "spsdpf", "fsu9", -1, (1, 3)),
@@ -162,11 +162,11 @@ def bench(comm: NcclComm, name: str, solve: bool, ncv: int | None) -> dict[str, 
     return rec
 
 
-def main(args: list[str]) -> int:
-    """Run the cases given as ``name[:solve[:ncv]]``."""
+def main(args: list[str], out_dir: Path) -> int:
+    """Run the cases given as ``name[:solve[:ncv]]``; rank 0 writes into ``out_dir``."""
     comm = init_nccl()
     tag = cp.cuda.runtime.getDeviceProperties(0)["name"].decode().split()[-1].split("-")[0].lower()
-    out_path = ROOT / "tools" / f"stage5_bench_{tag}.json"
+    out_path = out_dir / f"stage5_bench_{tag}.json"
     for arg in args:
         name, *rest = arg.split(":")
         solve = bool(rest) and rest[0] == "solve"
@@ -174,6 +174,7 @@ def main(args: list[str]) -> int:
         rec = bench(comm, name, solve, ncv)
         if comm.rank == 0:
             print(name, json.dumps(rec), flush=True)
+            out_dir.mkdir(parents=True, exist_ok=True)
             out = json.loads(out_path.read_text()) if out_path.exists() else {}
             out.setdefault(name, {})[f"{rec['ranks']}x{rec['nodes']}"] = rec
             out_path.write_text(json.dumps(out, indent=1) + "\n")
@@ -181,4 +182,19 @@ def main(args: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument(
+        "cases",
+        nargs="+",
+        metavar="CASE[:solve[:ncv]]",
+        help=f"case from {', '.join(CASES)}; ':solve' adds a 10-state solve with Krylov size ncv",
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=Path(),
+        metavar="DIR",
+        help="directory of the record (created if missing, else updated; default: current dir)",
+    )
+    args = parser.parse_args()
+    raise SystemExit(main(args.cases, args.out))

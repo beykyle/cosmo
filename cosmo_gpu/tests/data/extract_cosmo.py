@@ -1,15 +1,20 @@
 """Extract CoSMo DEXHVJTcsb energies, spins and convergence into JSON test references.
 
-Run from this directory: ``python extract_cosmo.py``. Writes ``cosmo_usdb_reference.json`` and
-``cosmo_fsu9_reference.json``.
+usage: ``python tests/data/extract_cosmo.py [--runs DIR]``. Reads the CoSMo logs
+(``dex-*.log`` and the combined ``ref-21582054.out``, split into per-nucleus logs in place)
+from ``<runs>/cosmo_usdb/`` and ``<runs>/cosmo_fsu9/`` (default ``--runs``: this directory,
+next to the system XMLs) and writes ``cosmo_usdb_reference.json`` and
+``cosmo_fsu9_reference.json`` next to this script.
 
 CoSMo prints ``State: k E=<energy> JJ=<int(J(J+1))>``; the truncated J(J+1) still fixes J once
 the parity of 2J (that of A) is known. After ``writing output to ...HH.EE`` it prints one row per
 state: energy, eigenvalue error, eigenvector error. A large eigenvector error marks a state the
-Davidson solver did not converge. ``cosmo_fsu9/dex-22Na_1hw-.log`` is the stage-0 benchmark run
-(``bench-psdpf/runs/22Na_bin-O3_t16/run.log``, 400 Davidson iterations).
+Davidson solver did not converge. ``<runs>/cosmo_fsu9/dex-22Na_1hw-.log`` is a copy of the
+stage-0 benchmark run log (``bench-psdpf/runs/22Na_bin-O3_t16/run.log`` of the benchmark
+directory, 400 Davidson iterations).
 """
 
+import argparse
 import json
 import re
 from pathlib import Path
@@ -55,8 +60,9 @@ def split_combined(out: Path, dest: Path) -> None:
             (dest / f"dex-{nuc}.log").write_text(chunk)
 
 
-def main() -> None:
-    usdb = HERE / "cosmo_usdb"
+def main(runs: Path) -> None:
+    """Parse the logs under ``runs`` and write the two reference JSONs next to this script."""
+    usdb = runs / "cosmo_usdb"
     split_combined(usdb / "ref-21582054.out", usdb)
     refs = {
         "cosmo_usdb_reference.json": {
@@ -64,7 +70,7 @@ def main() -> None:
             for nuc in ("18O", "19O", "20Ne", "22Na", "24Mg", "25Mg", "26Al", "28Si")
         },
         "cosmo_fsu9_reference.json": {
-            key: (HERE / "cosmo_fsu9" / f"dex-{key}.log", int(key[:2]))
+            key: (runs / "cosmo_fsu9" / f"dex-{key}.log", int(key[:2]))
             for key in ("33Al_0hw+", "33Al_1hw-", "20Ne_1hw-", "22Na_1hw-")
         },
     }
@@ -78,4 +84,13 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument(
+        "--runs",
+        type=Path,
+        default=HERE,
+        metavar="DIR",
+        help="directory holding cosmo_usdb/ and cosmo_fsu9/ with the CoSMo logs "
+        "(default: tests/data)",
+    )
+    main(parser.parse_args().runs)

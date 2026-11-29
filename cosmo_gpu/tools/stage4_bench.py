@@ -4,16 +4,17 @@ For each case: CPU table build, upload and device memory; the kernel alone (CUDA
 the (nvec, D) layout ("rows"; the "interleaved" (D, nvec) layout of the recorded JSON was
 removed in stage 5.1) at 1, 4, 8 and 16 vectors; and, for
 the solve cases, a 10-state block-Lanczos run on the device (block 4, tol 1e-8) timed end to
-end from the interaction to J. Writes ``tools/stage4_bench_<gpu>.json``.
+end from the interaction to J. Writes ``stage4_bench_<gpu>.json`` to ``--out``.
 
-usage (from cosmo_gpu/, on a GPU node; see stage4_bench.sb):
-    UV_PROJECT_ENVIRONMENT=.venv-gpu uv run --no-sync python tools/stage4_bench.py
+usage (from cosmo_gpu/, on a GPU node, e.g. ``sbatch slurm/bench.sb tools/stage4_bench.py``):
+    UV_PROJECT_ENVIRONMENT=.venv-gpu uv run --no-sync python tools/stage4_bench.py [case ...] \
+        [--out DIR]
 """
 
 from __future__ import annotations
 
+import argparse
 import json
-import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -120,8 +121,9 @@ def bench(b: Bench) -> dict[str, object]:
     return rec
 
 
-def main(names: list[str]) -> int:
-    """Run the cases (all by default) and write the JSON for this GPU."""
+def main(names: list[str], out_dir: Path) -> int:
+    """Run the cases (all by default) and write the JSON for this GPU into ``out_dir``."""
+    out_dir.mkdir(parents=True, exist_ok=True)
     props = cp.cuda.runtime.getDeviceProperties(0)
     gpu = props["name"].decode()
     tag = gpu.split()[-1].split("-")[0].lower()
@@ -131,9 +133,24 @@ def main(names: list[str]) -> int:
             continue
         out[b.name] = bench(b)
         print(b.name, json.dumps(out[b.name])[:600], flush=True)
-        (ROOT / "tools" / f"stage4_bench_{tag}.json").write_text(json.dumps(out, indent=1) + "\n")
+        (out_dir / f"stage4_bench_{tag}.json").write_text(json.dumps(out, indent=1) + "\n")
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument(
+        "cases",
+        nargs="*",
+        metavar="CASE",
+        help=f"cases from {', '.join(b.name for b in CASES)} (default: all)",
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=Path(),
+        metavar="DIR",
+        help="directory of the record (created if missing; default: current directory)",
+    )
+    args = parser.parse_args()
+    raise SystemExit(main(args.cases, args.out))

@@ -21,26 +21,17 @@ cosmo_gpu/tests/data/*.out
 core.*
 # uv project environment
 cosmo_gpu/.venv/
-cosmo_gpu/tests/data/kshell/runs/**/*.wav
-cosmo_gpu/tests/data/kshell/runs/**/*.ptn
-cosmo_gpu/tests/data/kshell/runs/**/tmp_*
 # Slurm job logs (#SBATCH --output=logs/%x-%j.out) and stray .out files
 cosmo_gpu/logs/*
 !cosmo_gpu/logs/.gitkeep
 cosmo_gpu/*.out
 cosmo_gpu/.venv-gpu/
-cosmo_gpu/tests/data/kshell/runs/*_bench/
-cosmo_gpu/tests/data/kshell/runs/*_benchfullnode/
-cosmo_gpu/tests/data/kshell/runs/*_bencht16/
-cosmo_gpu/tests/data/kshell/runs/*_bencht16_28si/
 cosmo_gpu/.nccl-id-*
 # Sphinx build output of the documentation site
 cosmo_gpu/docs/_build/
-# Validation records live on the gpu-validation branch (which drops these rules): run logs,
-# job outputs and the records the tools write
-cosmo_gpu/tests/data/cosmo_*/*.log
-cosmo_gpu/tests/data/cosmo_*/*.out
-cosmo_gpu/tests/data/cosmo_*/*.txt
+# Run directories and records written by the tools when run in place (the tools take
+# --out/--runs; records belong outside the repository)
+cosmo_gpu/runs/
 cosmo_gpu/tests/data/kshell/runs/
 cosmo_gpu/tools/*.json
 cosmo_gpu/tools/*.csv

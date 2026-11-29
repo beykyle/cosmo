@@ -3,15 +3,15 @@
 For each orbit j: <24Mg f||a+_j||23Mg i> and <25Mg f||a+_j||24Mg i> for every pair, then for
 every 24Mg state i both sum rules: removal sum_f |<i||a+_j||f(23)>|^2 / (2J_i+1) = <n_j>_i and
 addition sum_f |<f(25)||a+_j||i>|^2 / (2J_i+1) = (2j+1) - <n_j>_i. Writes timings and the
-largest violations to tools/mg_spectroscopy_<device>.json.
+largest violations to mg_spectroscopy_<device>.json in --out.
 
-usage (from cosmo_gpu/): uv run python tools/mg_spectroscopy.py cpu|gpu
+usage (from cosmo_gpu/): uv run python tools/mg_spectroscopy.py cpu|gpu [--out DIR]
 """
 
 from __future__ import annotations
 
+import argparse
 import json
-import sys
 import time
 from pathlib import Path
 
@@ -23,10 +23,8 @@ from cosmo_gpu.modelspace import load_hamiltonian_spec, load_model_space
 from cosmo_gpu.operators import number, tensor_matrix
 from cosmo_gpu.spectroscopy import addition_amplitudes, all_states, j_purity
 
-ROOT = Path(__file__).resolve().parents[1]
 
-
-def main(device: str) -> int:
+def main(device: str, out_dir: Path) -> int:
     """Run the gate on the CPU (LAPACK) or one GPU (cuSOLVER)."""
     gpu = device == "gpu"
     space = load_model_space("sd")
@@ -70,11 +68,22 @@ def main(device: str) -> int:
         print(o.name, worst, flush=True)
     rec["amplitudes_seconds"] = round(time.perf_counter() - t0, 1)
     rec["worst_sum_rule"] = worst
-    out = ROOT / "tools" / f"mg_spectroscopy_{device}.json"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out = out_dir / f"mg_spectroscopy_{device}.json"
     out.write_text(json.dumps(rec, indent=1) + "\n")
     print(json.dumps(rec))
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1]))
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("device", choices=("cpu", "gpu"), help="LAPACK or cuSOLVER (one GPU)")
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=Path(),
+        metavar="DIR",
+        help="directory of the record (created if missing; default: current directory)",
+    )
+    args = parser.parse_args()
+    raise SystemExit(main(args.device, args.out))

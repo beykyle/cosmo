@@ -5,12 +5,16 @@ Both codes read the same ``.snt`` files and use thick-restart block Lanczos with
 change of the eigenvalues, we stop on the residual norm, both at 1e-8, so the matvec counts are
 compared side by side with the convergence histories rather than as a pass/fail test.
 
-usage (from cosmo_gpu/, in a Slurm job; see stage3_bench.sb):
-    KSHELL_DIR=~/kshell uv run python tools/stage3_bench.py
+Writes ``stage3_bench[_<BENCH_TAG>].json`` and ``.md`` to ``--out``; KSHELL works in
+``<runs>/<case>_bench<BENCH_TAG>/``. ``BENCH_SOLVE=case,case`` adds solves to timing-only cases.
+
+usage (from cosmo_gpu/, in a Slurm job, e.g. ``sbatch slurm/cpu_job.sb python ...``):
+    KSHELL_DIR=~/kshell uv run python tools/stage3_bench.py [case ...] [--out DIR] [--runs DIR]
 """
 
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import json
 import os
@@ -32,7 +36,6 @@ from cosmo_gpu.truncation import make_truncation
 
 ROOT = Path(__file__).resolve().parents[1]
 SNT = ROOT / "tests" / "data" / "kshell" / "snt"
-OUT = ROOT / "tools"
 BLOCK, NCV, KEEP, TOL, NEV = 4, 60, 15, 1e-8, 10
 # CoSMo stored-H matvec (one vector, optimized build, 16 threads, AMD EPYC 9654), stage 0
 COSMO_MATVEC_S = {"24Mg_1hw-": 0.073, "28Si_1hw-": 0.365}
@@ -127,7 +130,7 @@ def ours(b: Bench) -> dict[str, object]:
     return rec
 
 
-def kshell(b: Bench, drv: ModuleType, kshell_bin: Path) -> dict[str, object]:
+def kshell(b: Bench, drv: ModuleType, kshell_bin: Path, runs: Path) -> dict[str, object]:
     """KSHELL block Lanczos with the same settings (timing-only cases stop after 25 iterations)."""
     case = drv.Case(b.name, b.nucleus, b.snt, b.z_val, b.n_val, b.parity, b.hw, n_eigen=NEV)
     settings: dict[str, object] = {
@@ -137,7 +140,7 @@ def kshell(b: Bench, drv: ModuleType, kshell_bin: Path) -> dict[str, object]:
         "tol": TOL,
         "maxiter": 2000 if _solve(b) else 25,
     }
-    rec: dict[str, object] = drv.run_solver(kshell_bin, case, settings, f"bench{TAG}")
+    rec: dict[str, object] = drv.run_solver(kshell_bin, case, settings, f"bench{TAG}", runs)
     calls = rec.get("operate_calls")
     if _solve(b) and calls is not None:
         rec["matvecs"] = BLOCK * len(rec["history"])  # one operate (block of 4) per iteration
@@ -175,26 +178,49 @@ def report(results: dict[str, dict[str, dict[str, object]]]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def main(names: list[str]) -> int:
-    """Run the benchmark and write ``stage3_bench.json`` and ``stage3_bench.md``."""
+def main(names: list[str], out: Path, runs: Path) -> int:
+    """Run the benchmark and write ``stage3_bench.json`` and ``stage3_bench.md`` to ``out``."""
     kshell_bin = Path(os.environ.get("KSHELL_DIR", Path.home() / "kshell")) / "bin"
     drv = _kshell_driver()
     results: dict[str, dict[str, dict[str, object]]] = {}
     for b in CASES:
         if names and b.name not in names:
             continue
-        results[b.name] = {"ours": ours(b), "kshell": kshell(b, drv, kshell_bin)}
+        results[b.name] = {"ours": ours(b), "kshell": kshell(b, drv, kshell_bin, runs)}
         print(
             b.name,
             json.dumps({k: v for k, v in results[b.name]["ours"].items() if k != "history"}),
             flush=True,
         )
     suffix = f"_{TAG}" if TAG else ""
-    (OUT / f"stage3_bench{suffix}.json").write_text(json.dumps(results, indent=1) + "\n")
-    (OUT / f"stage3_bench{suffix}.md").write_text(report(results))
+    out.mkdir(parents=True, exist_ok=True)
+    (out / f"stage3_bench{suffix}.json").write_text(json.dumps(results, indent=1) + "\n")
+    (out / f"stage3_bench{suffix}.md").write_text(report(results))
     print(report(results))
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument(
+        "cases",
+        nargs="*",
+        metavar="CASE",
+        help=f"cases from {', '.join(b.name for b in CASES)} (default: all)",
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=Path(),
+        metavar="DIR",
+        help="directory of the records (created if missing; default: current directory)",
+    )
+    parser.add_argument(
+        "--runs",
+        type=Path,
+        default=Path(),
+        metavar="DIR",
+        help="directory of the KSHELL work directories (default: current directory)",
+    )
+    args = parser.parse_args()
+    raise SystemExit(main(args.cases, args.out, args.runs))

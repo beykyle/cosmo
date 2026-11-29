@@ -5,12 +5,16 @@ so the Nħω truncation is KSHELL's. Eigenvalues are read at full precision from
 header, which KSHELL writes as a raw stream: ``neig`` (int32), ``mtotal`` (int32), ``neig``
 eigenvalues (float64), ``neig`` values of ``jj`` (int32). The log prints only 6 decimals.
 
-usage (from cosmo_gpu/, ideally in a Slurm job, see kshell.sb):
-    KSHELL_DIR=~/kshell uv run python tests/data/kshell/run_kshell.py [case-name ...]
+KSHELL runs in ``<runs>/<case>/`` (``--runs``, default the current directory); the reference
+is merged into ``kshell_reference.json`` next to this script.
+
+usage (from cosmo_gpu/, ideally in a Slurm job, e.g. ``sbatch slurm/cpu_job.sb python ...``):
+    KSHELL_DIR=~/kshell uv run python tests/data/kshell/run_kshell.py [case-name ...] [--runs DIR]
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
@@ -24,7 +28,6 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 SNT = HERE / "snt"
-RUN = HERE / "runs"
 REFERENCE = HERE / "kshell_reference.json"
 KSHELL_COMMIT = "41ea03a6707fb588e176e906edea85be2a46ac79"
 TOL = 1e-10
@@ -228,9 +231,9 @@ def read_occupations(text: str) -> list[dict[str, list[float]]]:
     return out
 
 
-def run_case(kshell_bin: Path, case: Case) -> dict[str, object]:
-    """Run one case in ``runs/<name>/`` and return its reference record."""
-    work = RUN / case.name
+def run_case(kshell_bin: Path, case: Case, runs: Path) -> dict[str, object]:
+    """Run one case in ``<runs>/<name>/`` and return its reference record."""
+    work = runs / case.name
     work.mkdir(parents=True, exist_ok=True)
     ptn, wav, inp, log = (work / f"{case.name}.{ext}" for ext in ("ptn", "wav", "input", "log"))
     for f in (ptn, wav):
@@ -306,10 +309,10 @@ def parse_solver_log(text: str) -> dict[str, object]:
 
 
 def run_solver(
-    kshell_bin: Path, case: Case, settings: dict[str, object], tag: str
+    kshell_bin: Path, case: Case, settings: dict[str, object], tag: str, runs: Path
 ) -> dict[str, object]:
-    """Run ``case`` with namelist overrides in ``runs/<name>_<tag>/``; return its solver data."""
-    work = RUN / f"{case.name}_{tag}"
+    """Run ``case`` with namelist overrides in ``<runs>/<name>_<tag>/``; return its solver data."""
+    work = runs / f"{case.name}_{tag}"
     work.mkdir(parents=True, exist_ok=True)
     ptn, wav, inp, log = (work / f"{case.name}.{ext}" for ext in ("ptn", "wav", "input", "log"))
     for f in (ptn, wav):
@@ -342,7 +345,8 @@ def run_solver(
     }
 
 
-def main(names: list[str]) -> int:
+def main(names: list[str], runs: Path) -> int:
+    """Run the cases (all by default) in ``runs`` and merge their records into the reference."""
     kshell_bin = Path(os.environ.get("KSHELL_DIR", Path.home() / "kshell")) / "bin"
     if not (kshell_bin / "kshell.exe").exists():
         print(
@@ -353,7 +357,7 @@ def main(names: list[str]) -> int:
     for case in CASES:
         if names and case.name not in names:
             continue
-        rec = run_case(kshell_bin, case)
+        rec = run_case(kshell_bin, case, runs)
         # re-read just before writing: concurrent jobs (one case each) must not drop records
         records = json.loads(REFERENCE.read_text()) if REFERENCE.exists() else {}
         records[case.name] = rec
@@ -365,4 +369,16 @@ def main(names: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument(
+        "cases", nargs="*", metavar="CASE", help="case names (default: every case in CASES)"
+    )
+    parser.add_argument(
+        "--runs",
+        type=Path,
+        default=Path(),
+        metavar="DIR",
+        help="directory of the KSHELL work directories <DIR>/<case>/ (default: current directory)",
+    )
+    args = parser.parse_args()
+    raise SystemExit(main(args.cases, args.runs))
