@@ -177,7 +177,11 @@ class CupyBackend:
         return cp.ascontiguousarray(cp.asarray(a, dtype=cp.float64))
 
     def free_bytes(self) -> int:
-        """Free device memory, counting blocks the CuPy pool holds but does not use."""
+        """Free device memory after returning the CuPy pool's unused blocks to the device.
+
+        Cached blocks are released rather than counted: a large allocation needs one contiguous
+        block, which a pool split by later small allocations may no longer offer.
+        """
+        cp.get_default_memory_pool().free_all_blocks()
         free, _ = cp.cuda.runtime.memGetInfo()
-        pool = cp.get_default_memory_pool()
-        return int(free) + int(pool.total_bytes() - pool.used_bytes())
+        return int(free)

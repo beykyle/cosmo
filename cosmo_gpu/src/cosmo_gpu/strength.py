@@ -113,21 +113,26 @@ def global_dim(backend: VectorBackend, rows: Array) -> int:
     return int(layout.dim) if layout is not None else int(rows.shape[1])
 
 
-BASIS_SHARE = 0.85  # of the free memory the kept basis may take (working blocks need the rest)
+WORK_BLOCKS = 4  # pivot-sized blocks the recurrence needs besides the kept basis
 
 
 def _check_basis_memory(backend: VectorBackend, steps: int, k: int, width: int) -> None:
     """Raise before allocating a kept Lanczos basis that cannot fit (``width``: local columns).
+
+    The basis takes ``steps`` blocks of ``k`` x ``width`` doubles; the recurrence needs about
+    ``WORK_BLOCKS`` more. A basis that only just fits is allowed (24Mg -> 25Mg 1hw- on an 80 GB
+    A100 keeps 79.8 GB).
 
     Raises
     ------
     MemoryError
         With the bytes needed and free, and the number of steps that would fit.
     """
-    need = 8 * steps * k * width
+    block = 8 * k * width
+    need = block * steps
     free = backend.free_bytes()
-    if need > BASIS_SHARE * free:
-        fit = int(BASIS_SHARE * free // max(8 * k * width, 1))
+    if need + WORK_BLOCKS * block > free:
+        fit = max(free // max(block, 1) - WORK_BLOCKS, 0)
         msg = (
             f"the reorthogonalized strength run keeps {steps} steps x {k} pivots x {width} "
             f"amplitudes = {need / 1e9:.1f} GB, but only {free / 1e9:.1f} GB are free: "

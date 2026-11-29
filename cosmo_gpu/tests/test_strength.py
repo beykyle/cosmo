@@ -94,6 +94,6 @@ def test_kept_basis_memory_is_checked_before_allocating(monkeypatch):
     assert host_free_bytes() > 0
     p = np.random.default_rng(0).standard_normal((2, 1000))
     monkeypatch.setattr(NumpyBackend, "free_bytes", lambda self: 8 * 2 * 1000 * 10)
-    with pytest.raises(MemoryError, match="at most 8 steps"):
+    with pytest.raises(MemoryError, match="at most 6 steps"):
         lanczos_strengths(lambda x: x, p, 50, NumpyBackend(), reorthogonalize=True)
     lanczos_strengths(lambda x: x, p, 50, NumpyBackend())  # plain recurrence: no basis kept
