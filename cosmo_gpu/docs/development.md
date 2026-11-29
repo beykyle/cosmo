@@ -1,0 +1,86 @@
+# Development
+
+## Checks
+
+Run these from `cosmo_gpu/`. Every commit must pass them, and CI runs the same set on Python
+3.12 and 3.13:
+
+```console
+$ uv run ruff check .            # lint
+$ uv run ruff format --check .   # formatting
+$ uv run mypy                    # strict type checking
+$ uv run pytest                  # fast CPU tests
+```
+
+`uvx pre-commit install` at the repository root runs ruff and mypy on staged `cosmo_gpu` files.
+
+Lint
+: ruff with pycodestyle, pyflakes, isort, pep8-naming, pyupgrade, bugbear, comprehensions,
+  simplify, ruff-specific, NumPy, pytest-style, performance, pylint, pydocstyle (NumPy
+  convention) and annotation rules; line length 100. Physics names (`J`, `M`, `V`, `Hpp`, `D`)
+  are allowed as arguments and locals, and `l` is the orbital angular momentum. Numba kernel
+  modules (`*_kernels.py`) relax the performance and complexity rules. Docstrings are
+  NumPy-style; they are what the {doc}`API reference <api/cosmo_gpu/index>` shows.
+
+Types
+: mypy in strict mode on `src/cosmo_gpu` and `tests` (tests relaxed to checked untyped defs).
+  Arrays carry their dtype in the type (`NDArray[np.uint64]`, `NDArray[np.int64]`, ...),
+  because index widths are part of the kernel interface. Numba kernels live in
+  `*_kernels.py`, and typed wrappers carry the public API.
+
+Conventions
+: Angular momenta are stored doubled (`j2`, `m2`), so they are integers. The solver never
+  imports NumPy or CuPy for vector work; it goes through a backend object.
+
+## Tests
+
+| Suite | Command | Notes |
+| --- | --- | --- |
+| CPU | `uv run pytest` | not slow; GPU and multi-GPU tests skip themselves |
+| Slow | `uv run pytest -m slow` | in a Slurm job (`tests/data/slow.sb`) |
+| GPU | `sbatch --gpus=h200:1 tools/gpu/gpu_tests.sb` | `tests/test_gpu.py` on one GPU (V100, A100, H200, ...) |
+| Multi-GPU | `sbatch --ntasks-per-node=4 --gpus-per-node=a100:4 tools/gpu/dist_tests.sb` | `tests/test_multigpu.py`, one task per GPU; extra arguments go to pytest |
+
+The GPU scripts use a separate environment created once on the login node with
+`UV_PROJECT_ENVIRONMENT=.venv-gpu uv sync --locked --extra gpu`. What each test module checks is
+listed on {doc}`validation`.
+
+Reference data lives in `tests/data/`: CoSMo runs (system XMLs, logs and extracted JSON),
+KSHELL `.snt` files and reference energies (KSHELL itself is built outside the repository with
+`tools/kshell/build_kshell.sh`; its license is unclear, so only its outputs are committed), and
+frozen random-vector matvec references (`tools/freeze_matvec.py`).
+
+## Documentation
+
+This site is built with Sphinx, MyST Markdown and the Furo theme; the API reference is generated
+by sphinx-autoapi from the source by static analysis (the package, CuPy and the GPU are never
+imported). Pages live in `cosmo_gpu/docs/`.
+
+```console
+$ uv run --group docs sphinx-build -W -b html docs docs/_build/html
+```
+
+Warnings are errors. Numbers on the site must come from recorded runs or tests; a result that is
+pending gets a clearly marked TODO admonition rather than an estimate.
+
+## CI
+
+Two GitHub Actions workflows at the repository root run on pushes and pull requests that touch
+`cosmo_gpu/`:
+
+- `.github/workflows/cosmo_gpu.yml`: lint, format, type check and the CPU tests, on Python 3.12
+  and 3.13, with uv and the locked dependencies;
+- `.github/workflows/docs.yml`: builds this site with warnings as errors and, on pushes to
+  `gpu-rewrite` or `main`, deploys it to GitHub Pages.
+
+GPU tests do not run in CI; run the Slurm scripts above before merging GPU changes.
+
+## Branches
+
+`gpu-rewrite`
+: The code: `src/`, tests and their small reference data, the job scripts and benchmark tools,
+  and this documentation site. Pull requests target it.
+
+`gpu-validation`
+: Run logs, benchmark records and internal notes. It is a record, never merged into
+  `gpu-rewrite`.
