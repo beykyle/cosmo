@@ -185,3 +185,31 @@ def test_closed_form_radials_match_quadrature():
                 for l2 in range(4):
                     want = ho_radial(n1, l1, n2, l2, 1) if abs(l1 - l2) == 1 else 0.0  # Y1
                     assert abs(radial_r1(n1, l1, n2, l2) - want) < 1e-12
+
+
+@pytest.mark.parametrize(
+    ("ham", "space_name", "nucleus", "parity", "hw"),
+    [
+        ("psdmk", "psd", (2, 3), 1, (1, 1)),  # psdcm.int, 4He core: 9Be 1hw is +
+        ("sdpf-mu", "sdpf", (2, 3), -1, (1, 1)),  # sdpfcm.int, 16O core
+    ],
+)
+def test_other_catalogue_cm_files_equal_the_folded_operator(ham, space_name, nucleus, parity, hw):
+    """Every CM file the catalogue adds is recognized and equals O (folded) to its digits."""
+    import dataclasses
+
+    from cosmo_gpu.modelspace import CM_FILES
+    from cosmo_gpu.onthefly import hamiltonian_operator
+
+    space = load_model_space(space_name)
+    spec = load_hamiltonian_spec(ham, space_name)
+    cm = [f for f in spec.files if f.path.stem.lower() in CM_FILES]
+    assert len(cm) == 1
+    assert spec.builtin_lawson == cm[0].tbme_scale > 0
+    one = dataclasses.replace(spec, files=(dataclasses.replace(cm[0], spe_scale=1, tbme_scale=1),))
+    z, n = nucleus
+    b = build_basis(space, z, n, None, parity, make_truncation(space, z, n, hw))
+    x = np.random.default_rng(3).standard_normal((3, b.dim))
+    got = hamiltonian_operator(b, cm_interaction(space)).matvec(x)
+    want = hamiltonian_operator(b, to_mscheme(read_interaction(one, space, z + n))).matvec(x)
+    assert float(np.abs(got - want).max() / np.abs(want).max()) < 1e-6

@@ -5,7 +5,7 @@ From the 24Mg 0hw+ ground state: addition into 25Mg 0hw+ (sd) and 1hw- (fp), rem
 10 MeV); energies are left unshifted, as CoSMo prints them.
 
 For every channel (orbit j, final J): the total strength against the sum rule from n_j, a
-fully reorthogonalized strength function whose converged Ritz states (residual < PEAK_TOL)
+fully reorthogonalized strength function whose converged Ritz states (residual/gap < PEAK_ERR)
 are final states with their exact strength, and the overlaps with the lowest N_FINAL states of
 each final space (cross-check). A^2 = |<f||T||0>|^2 / (2j + 1): summed over every final state
 it is the vacancy (addition) or occupancy (removal) fraction of the orbit.
@@ -48,8 +48,10 @@ ROOT = Path(__file__).resolve().parents[1]
 INTERACTIONS = {"psdpf": ("psdpf", "psdpf"), "fsu9": ("spsdpf", "fsu9")}
 N_STEPS = 400  # reorthogonalized Lanczos steps per J part
 N_FINAL = 40  # lowest final states per space, resolved by block Lanczos (cross-check)
-PEAK_TOL = 1e-6  # MeV: a Ritz state with a smaller residual counts as converged
-PEAK_MATCH = 0.005  # MeV: a CoSMo state beyond our resolved ones matches a lone peak this close
+PEAK_ERR = 1e-6  # converged Ritz state: residual / gap below this (A^2 good to ~2e-6 relative)
+PEAK_MATCH = 0.01  # MeV: a CoSMo row beyond our resolved states matches a peak this close, 1:1
+SPURIOUS_EX = 60.0  # MeV: the Lawson term puts spurious strength near 10 A MeV (~250 MeV) up
+MIN_COUNT = {"sum_rule": 12, "peak_vs_resolved": 20, "n_cm_low": 10}  # comparisons per gate
 OPTS = SolverOptions(tol=1e-10)
 # (final nucleus, parity, hw window, addition?)
 CHANNELS = [
@@ -136,6 +138,7 @@ def run(name: str, device: str) -> dict[str, Any]:  # noqa: PLR0912, PLR0915 (on
     n_j = {o: expectation(number(space, o, False), st) for o in range(space.n_orbits)}
     rec["24Mg"]["n_j"] = {space.orbits[o].name: v for o, v in n_j.items()}
     gates: dict[str, float] = {"sum_rule": 0.0, "peak_vs_resolved": 0.0, "n_cm_low": 0.0}
+    counts = dict.fromkeys(gates, 0)
     rows: list[dict[str, Any]] = []
     ground: dict[int, float] = {}
     channels: list[dict[str, Any]] = []
@@ -147,6 +150,7 @@ def run(name: str, device: str) -> dict[str, Any]:  # noqa: PLR0912, PLR0915 (on
         ef, vf, jf, rf = _lowest(ops, dst, N_FINAL)
         ncm_f = _n_cm(ops, vf[: min(5, len(ef))], a_f)
         gates["n_cm_low"] = max(gates["n_cm_low"], float(np.abs(ncm_f).max()))
+        counts["n_cm_low"] += len(ncm_f)
         ground[a_f] = min(ground.get(a_f, np.inf), float(ef[0]))
         chans = one_nucleon_strength(
             src,
@@ -172,18 +176,26 @@ def run(name: str, device: str) -> dict[str, Any]:  # noqa: PLR0912, PLR0915 (on
             gates["sum_rule"] = max(
                 gates["sum_rule"], abs(total - rule) if np.isfinite(total) else np.inf
             )
+            counts["sum_rule"] += 1
             resolved = (c.resolved**2 / (o.j2 + 1)).tolist()
             peaks = []
             if c.strength is not None:
-                conv = c.strength.converged(PEAK_TOL)
-                for e, w, r, ok in zip(
-                    c.strength.energies, c.strength.weights, c.strength.residuals, conv, strict=True
+                err = c.strength.vector_errors()
+                for e, w, r, ve in zip(
+                    c.strength.energies, c.strength.weights, c.strength.residuals, err, strict=True
                 ):
+                    ok = bool(ve < PEAK_ERR)
                     a2 = float(w * c.scale / (o.j2 + 1))
                     if a2 < 1e-10:
                         continue
                     peaks.append(
-                        {"E": float(e), "A2": a2, "residual": float(r), "converged": bool(ok)}
+                        {
+                            "E": float(e),
+                            "A2": a2,
+                            "residual": float(r),
+                            "vector_error": float(ve),
+                            "converged": ok,
+                        }
                     )
                     if ok:  # against the resolved state at this energy, if it is among them
                         same = np.flatnonzero((jf == c.jf2) & (np.abs(ef - e) < 1e-7))
@@ -191,6 +203,7 @@ def run(name: str, device: str) -> dict[str, Any]:  # noqa: PLR0912, PLR0915 (on
                             gates["peak_vs_resolved"] = max(
                                 gates["peak_vs_resolved"], abs(a2 - resolved[int(same[0])])
                             )
+                            counts["peak_vs_resolved"] += 1
             # spurious share of this channel's pivot: <p|O|p> / (A <p|p>)
             kind, cc, aa, _ = transfer_terms(src, dst, c.orbit, False)
             piv = ops.factory(transfer_tables(dst, src, kind, cc, aa, [1.0]))(gs)
@@ -251,6 +264,15 @@ def run(name: str, device: str) -> dict[str, Any]:  # noqa: PLR0912, PLR0915 (on
             r["Ex"] = r["E"] - egs
         for p in ch["peaks"]:
             p["Ex"] = p["E"] - egs
+        phys = [p for p in ch["peaks"] if p["Ex"] < SPURIOUS_EX]
+        ch["physical_A2"] = sum(p["A2"] for p in phys)
+        ch["spurious_A2"] = ch["sum_A2"] - ch["physical_A2"]  # Lawson-shifted, ~ pivot N_cm
+        ch["physical_centroid_Ex"] = (
+            sum(p["A2"] * p["Ex"] for p in phys) / ch["physical_A2"] if ch["physical_A2"] else None
+        )
+        conv = [p for p in phys if p["converged"]]
+        ch["converged_A2"] = sum(p["A2"] for p in conv)
+        ch["n_converged"] = len(conv)
         for r in ch["resolved"]:  # CSV rows: the resolved states with strength
             if r["A2"] < 1e-10:
                 continue
@@ -270,8 +292,10 @@ def run(name: str, device: str) -> dict[str, Any]:  # noqa: PLR0912, PLR0915 (on
     rec["channels"] = channels
     rec["ground_E"] = {f"{a}Mg": e for a, e in ground.items()} | {"24Mg": e24gs}
     rec["gates"] = gates
+    rec["gate_counts"] = counts
     rec["gate_limits"] = GATE
-    rec["passed"] = all(gates[k] <= GATE[k] for k in GATE)
+    rec["gate_min_counts"] = MIN_COUNT
+    rec["passed"] = all(gates[k] <= GATE[k] and counts[k] >= MIN_COUNT[k] for k in GATE)
     out = ROOT / "tools" / f"mg_transfer_{name}.csv"
     with out.open("w", newline="") as fh:
         w = csv.DictWriter(
@@ -327,7 +351,15 @@ def compare(rec: dict[str, Any], cosmo_csv: Path) -> dict[str, Any]:
         s = sums.setdefault(k, {"cosmo": 0.0})
         s["ours_total"] = s.get("ours_total", 0.0) + ch["sum_A2"]
         s["rule"] = ch["rule"]
-    for x in out:  # CoSMo's 23Mg negative-parity rows: zero overlaps, not our 1hw- space
+    claims: dict[tuple[str, int, float, float], list[int]] = {}
+    for i, x in enumerate(out):  # one peak, one CoSMo row: rows sharing a peak are unmatched
+        if x["match"] == "peak":
+            claims.setdefault((x["sector"], x["l"], x["j"], x["ours_Ex"]), []).append(i)
+    for rows_i in claims.values():
+        if len(rows_i) > 1:
+            for i in rows_i:
+                out[i].update(match=None, ours_Ex=None, ours_A2=None, shared_peak=True)
+    for x in out:  # CoSMo's 23Mg negative-parity rows: another space (p closed), see the report
         x["comparable"] = not (x["sector"] == "hole" and _parse_label(x["label"])[1] < 0)
     matched = [x for x in out if x["match"] and x["comparable"]]
     low = [x for x in matched if x["match"] == "label"]
@@ -359,7 +391,7 @@ def main(argv: list[str]) -> int:
     name, device = argv[0], argv[1] if len(argv) > 1 else "cpu"
     rec = run(name, device)
     (ROOT / "tools" / f"mg_transfer_{name}.json").write_text(json.dumps(rec, indent=1) + "\n")
-    if len(argv) > 2:
+    if len(argv) > 2 and name == "psdpf":  # CoSMo's overlap file is PSDPF: compare like with like
         cmp = compare(rec, Path(argv[2]))
         (ROOT / "tools" / f"mg_transfer_vs_cosmo_{name}.json").write_text(
             json.dumps(cmp, indent=1) + "\n"

@@ -39,8 +39,32 @@ class Strength:
     exact strength; without it, copies of converged states (ghosts) also appear."""
 
     def converged(self, tol: float) -> NDArray[np.bool_]:
-        """Mask of the energies whose Ritz residual is below ``tol`` (MeV)."""
+        """Mask of the energies whose Ritz residual is below ``tol`` (MeV).
+
+        Converged Ritz values with (numerically) zero weight also appear: eigenstates the
+        pivot does not reach (another J), which rounding brings into the Krylov space.
+        """
         return np.asarray(self.residuals < tol)
+
+    def vector_errors(self, weight_floor: float = 1e-20) -> NDArray[np.float64]:
+        """Bound on each Ritz vector's error, residual / gap to the nearest other Ritz value.
+
+        The weight of a Ritz value with error e is off by about 2 e of itself, its energy by
+        about residual^2 / gap. The gap counts only Ritz values carrying weight above
+        ``weight_floor`` of ``norm2``: the others are states the pivot does not reach (another
+        J), which do not couple; their own error is inf.
+        """
+        e = self.energies
+        real = self.weights > weight_floor * max(self.norm2, 1e-300)
+        out = np.full(len(e), np.inf)
+        idx = np.flatnonzero(real)
+        if len(idx) == 1:  # one weighted state: no gap to measure; its residual (MeV) stands in
+            out[idx] = self.residuals[idx]
+        elif len(idx) > 1:
+            er = e[idx]
+            d = np.abs(er[:, None] - er[None, :]) + np.diag(np.full(len(er), np.inf))
+            out[idx] = self.residuals[idx] / d.min(axis=1)
+        return out
 
     @property
     def n_steps(self) -> int:
