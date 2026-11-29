@@ -1,13 +1,20 @@
 #!/bin/bash
-# GPU test suite on one GPU. Submit from cosmo_gpu/, e.g.:
-#   sbatch --gpus=v100:1 tools/gpu/gpu_tests.sb
-#   sbatch --gpus=h200:1 tools/gpu/gpu_tests.sb [extra pytest args]
+# GPU test suite (tests/test_gpu.py) on one GPU. Submit from cosmo_gpu/, e.g.
+#   sbatch slurm/gpu_tests.sb
+#   sbatch slurm/gpu_tests.sb -k lanczos          (extra arguments go to pytest)
+# The first run creates the GPU environment .venv-gpu (CuPy) next to .venv.
 #SBATCH --job-name=gpu-tests
-#SBATCH --partition=general-short
+#SBATCH --nodes=1
+#SBATCH --ntasks-per-node=1
+#SBATCH --gpus-per-node=1
 #SBATCH --cpus-per-task=8
-#SBATCH --mem=48G
 #SBATCH --time=1:00:00
 #SBATCH --output=logs/%x-%j.out
+#
+# Site-specific lines (partition, account, constraints, memory): add yours here, e.g.
+#   #SBATCH --partition=...
+#   #SBATCH --account=...
+#   #SBATCH --mem=48G
 set -euo pipefail
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader
 export UV_PROJECT_ENVIRONMENT=.venv-gpu NUMBA_NUM_THREADS=$SLURM_CPUS_PER_TASK

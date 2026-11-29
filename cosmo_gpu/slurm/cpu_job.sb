@@ -1,0 +1,42 @@
+#!/bin/bash
+# A CPU tool or a reference regeneration on one node. Submit from cosmo_gpu/; the arguments are
+# the command run by `uv run --locked`, e.g.
+#   sbatch slurm/cpu_job.sb python tools/capacity.py 24Mg 28Si --out runs/records
+#   sbatch slurm/cpu_job.sb python tools/remote_fraction.py 28Si
+#   sbatch slurm/cpu_job.sb python tools/mg_one_nucleon.py cpu --out runs/records
+#   KSHELL_DIR=<path>/kshell sbatch slurm/cpu_job.sb python tools/stage3_bench.py \
+#     --out runs/records --runs runs/kshell
+#   KSHELL_DIR=<path>/kshell sbatch slurm/cpu_job.sb python tests/data/kshell/run_kshell.py \
+#     20Ne 24Mg --runs runs/kshell
+#   sbatch --cpus-per-task=32 slurm/cpu_job.sb cosmo-gpu levels 28Si sd usdb -n 10
+# For CoSMo itself (DEXHVJTcsb, Xlevels, ...; the reference runs behind tests/data/cosmo_*),
+# COSMO_SETUP=1 sources cosmovar.sh of COSMO_ROOT (default: the repository root, the parent of
+# the submit directory) and runs the command as is, e.g. in a run directory holding the XML:
+#   COSMO_SETUP=1 sbatch --chdir=runs/cosmo_usdb --output=%x-%j.out slurm/cpu_job.sb \
+#     DEXHVJTcsb 24Mg_usdb+.xml -n 10
+#SBATCH --job-name=cpu-job
+#SBATCH --nodes=1
+#SBATCH --ntasks-per-node=1
+#SBATCH --cpus-per-task=16
+#SBATCH --time=4:00:00
+#SBATCH --output=logs/%x-%j.out
+#
+# Site-specific lines (partition, account, constraints, memory): add yours here, e.g.
+#   #SBATCH --partition=...
+#   #SBATCH --account=...
+#   #SBATCH --mem=64G
+set -uo pipefail
+threads=${SLURM_CPUS_PER_TASK:-1}
+export NUMBA_NUM_THREADS=$threads OMP_NUM_THREADS=$threads OPENBLAS_NUM_THREADS=$threads
+export OMP_STACKSIZE=${OMP_STACKSIZE:-1g}  # KSHELL
+ulimit -s unlimited 2>/dev/null || true
+# CoSMo lives in the repository root of this fork (cosmo_gpu/..)
+COSMO_ROOT=${COSMO_ROOT:-$(cd "$SLURM_SUBMIT_DIR/.." && pwd)}
+if [ "${COSMO_SETUP:-0}" = 1 ]; then
+  # shellcheck disable=SC1091
+  source "$COSMO_ROOT/cosmovar.sh" "$COSMO_ROOT"
+  "$@" </dev/null
+  exit $?
+fi
+uv run --locked "$@" 2>&1 | grep --line-buffered -v -i "numbawarning\|warnings.warn\|tbb"
+exit "${PIPESTATUS[0]}"  # the run's status, not grep's

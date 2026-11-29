@@ -37,9 +37,9 @@ Conventions
 | Suite | Command | Notes |
 | --- | --- | --- |
 | CPU | `uv run pytest` | not slow; GPU and multi-GPU tests skip themselves |
-| Slow | `uv run pytest -m slow` | in a Slurm job (`tests/data/slow.sb`) |
-| GPU | `sbatch --gpus=h200:1 tools/gpu/gpu_tests.sb` | `tests/test_gpu.py` on one GPU (V100, A100, H200, ...) |
-| Multi-GPU | `sbatch --ntasks-per-node=4 --gpus-per-node=a100:4 tools/gpu/dist_tests.sb` | `tests/test_multigpu.py`, one task per GPU; extra arguments go to pytest |
+| Slow | `uv run pytest -m slow` | in a Slurm job (`sbatch slurm/cpu_job.sb pytest -m slow`) |
+| GPU | `sbatch slurm/gpu_tests.sb` | `tests/test_gpu.py` on one GPU (V100, A100, H200, ...) |
+| Multi-GPU | `sbatch --gpus-per-node=4 --ntasks-per-node=4 slurm/dist_tests.sb` | `tests/test_multigpu.py`, one task per GPU; extra arguments go to pytest |
 
 The GPU scripts use a separate environment created once on the login node with
 `UV_PROJECT_ENVIRONMENT=.venv-gpu uv sync --locked --extra gpu`. What each test module checks is

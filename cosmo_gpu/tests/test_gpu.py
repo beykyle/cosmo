@@ -1,6 +1,6 @@
 """GPU checks; skipped unless CuPy is installed and sees a device (``uv sync --extra gpu``).
 
-Run on GPU nodes with ``tools/gpu/gpu_tests.sb``.
+Run on GPU nodes with ``slurm/gpu_tests.sb``.
 """
 
 from __future__ import annotations

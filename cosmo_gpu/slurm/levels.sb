@@ -1,19 +1,24 @@
 #!/bin/bash
 # Multi-GPU levels run (one task per GPU) with checkpoints; resubmit the same command to
-# continue after a time limit (it resumes from CKPT_DIR when a state is there). From cosmo_gpu/:
-#   sbatch --nodes=1 --ntasks-per-node=8 --gpus-per-node=h200:8 tools/gpu/levels.sb CKPT_DIR \
+# continue after a time limit (it resumes from CKPT_DIR when a state is there). Submit from
+# cosmo_gpu/ (.venv-gpu must exist: run slurm/gpu_tests.sb once), e.g.
+#   sbatch --gpus-per-node=8 --ntasks-per-node=8 slurm/levels.sb CKPT_DIR \
 #     56Ni fp gxpf1a -n 10 --start-rejection 0f5,1p3,1p1:pn:0:4 --max-restarts 20000
-# Useful options: --ncv, --n-keep, --criterion {residual,eigenvalue}, --start-hw MIN:MAX,
-# --start-rejection ..., --vectors DIR, --checkpoint-every SECONDS.
+# The arguments after CKPT_DIR go to cosmo-gpu levels. Useful options: --ncv, --n-keep,
+# --criterion {residual,eigenvalue}, --start-hw MIN:MAX, --start-rejection ..., --vectors DIR,
+# --checkpoint-every SECONDS.
 #SBATCH --job-name=levels-mgpu
-#SBATCH --partition=general-short
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4
 #SBATCH --gpus-per-node=4
 #SBATCH --cpus-per-task=16
-#SBATCH --mem-per-cpu=10G
-#SBATCH --time=3:59:00
+#SBATCH --time=4:00:00
 #SBATCH --output=logs/%x-%j.out
+#
+# Site-specific lines (partition, account, constraints, memory): add yours here, e.g.
+#   #SBATCH --partition=...
+#   #SBATCH --account=...
+#   #SBATCH --mem-per-cpu=10G
 set -uo pipefail
 ckpt=$1; shift
 nvidia-smi --query-gpu=name --format=csv,noheader | sort | uniq -c

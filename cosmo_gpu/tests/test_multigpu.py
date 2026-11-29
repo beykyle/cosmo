@@ -1,7 +1,8 @@
 """Multi-GPU checks, one rank per GPU; skipped unless run under ``srun`` with several tasks.
 
 Every rank runs the same tests in the same order (the tests are collectives). Run with
-``tools/gpu/dist_tests.sb``, e.g. ``sbatch --gpus-per-node=a100:4 --ntasks-per-node=4``.
+``slurm/dist_tests.sb``, e.g. ``sbatch --gpus-per-node=4 --ntasks-per-node=4 slurm/dist_tests.sb``
+from cosmo_gpu/.
 """
 
 from __future__ import annotations
