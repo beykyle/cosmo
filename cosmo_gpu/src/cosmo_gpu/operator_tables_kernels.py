@@ -660,3 +660,87 @@ def build_tasks(
             t_coup, t_kind,
         )  # fmt: skip
     return t_ptr, t_src, t_pj, t_nj, t_coup, t_kind
+
+
+@njit(cache=True, parallel=True)
+def count_tasks(
+    dst_block_psub: NDArray[np.int32],
+    dst_block_nsub: NDArray[np.int32],
+    src_block_of: NDArray[np.int32],
+    pj_ptr: NDArray[np.int64],
+    pj_ids: NDArray[np.int32],
+    pj_src: NDArray[np.int32],
+    pj_class: NDArray[np.int32],
+    nj_ptr: NDArray[np.int64],
+    nj_ids: NDArray[np.int32],
+    nj_src: NDArray[np.int32],
+    nj_class: NDArray[np.int32],
+    coup_lookup: NDArray[np.int32],
+    pss_ptr: NDArray[np.int64],
+    pss_ids: NDArray[np.int32],
+    pss_src: NDArray[np.int32],
+    nss_ptr: NDArray[np.int64],
+    nss_ids: NDArray[np.int32],
+    nss_src: NDArray[np.int32],
+    max_opts: int,
+    jump_nnz: NDArray[np.float64],
+    ss_nnz: NDArray[np.float64],
+    p_sub_dim: NDArray[np.int64],
+    n_sub_dim: NDArray[np.int64],
+) -> tuple[NDArray[np.int64], NDArray[np.float64]]:
+    """Tasks and multiply-adds per destination block, without the global task arrays.
+
+    The same per-block pass as ``build_tasks`` (each block's tasks go to a scratch buffer
+    that is dropped), with the cost of ``distribution.task_costs``: a pn task costs
+    ``nnz(proton jumps) * nnz(neutron jumps)``, a spectator dimension standing in for an
+    identity; a pp (nn) task ``nnz(table) * dn`` (``* dp``).
+    """
+    n_pc = coup_lookup.shape[0] - 1
+    n_nc = coup_lookup.shape[1] - 1
+    use_id_p = False
+    use_id_n = False
+    for c in range(n_nc):
+        if coup_lookup[n_pc, c] >= 0:
+            use_id_p = True
+    for c in range(n_pc):
+        if coup_lookup[c, n_nc] >= 0:
+            use_id_n = True
+    nb = dst_block_psub.shape[0]
+    d32 = np.zeros(0, np.int32)
+    d8 = np.zeros(0, np.int8)
+    counts = np.zeros(nb, np.int64)
+    cost = np.zeros(nb, np.float64)
+    for B in prange(nb):
+        n = _block_tasks(
+            B, dst_block_psub, dst_block_nsub, src_block_of, pj_ptr, pj_ids, pj_src, pj_class,
+            nj_ptr, nj_ids, nj_src, nj_class, coup_lookup, pss_ptr, pss_ids, pss_src, nss_ptr,
+            nss_ids, nss_src, use_id_p, use_id_n, max_opts, False, 0, d32, d32, d32, d32, d8,
+        )  # fmt: skip
+        counts[B] = n
+        if n == 0:
+            continue
+        t_src = np.empty(n, np.int32)
+        t_pj = np.empty(n, np.int32)
+        t_nj = np.empty(n, np.int32)
+        t_coup = np.empty(n, np.int32)
+        t_kind = np.empty(n, np.int8)
+        _block_tasks(
+            B, dst_block_psub, dst_block_nsub, src_block_of, pj_ptr, pj_ids, pj_src, pj_class,
+            nj_ptr, nj_ids, nj_src, nj_class, coup_lookup, pss_ptr, pss_ids, pss_src, nss_ptr,
+            nss_ids, nss_src, use_id_p, use_id_n, max_opts, True, 0, t_src, t_pj, t_nj,
+            t_coup, t_kind,
+        )  # fmt: skip
+        dp = float(p_sub_dim[dst_block_psub[B]])
+        dn = float(n_sub_dim[dst_block_nsub[B]])
+        acc = 0.0
+        for i in range(n):
+            if t_kind[i] == 0:
+                pp = jump_nnz[t_pj[i]] if t_pj[i] >= 0 else dp
+                nn = jump_nnz[t_nj[i]] if t_nj[i] >= 0 else dn
+                acc += pp * nn
+            elif t_kind[i] == 1:
+                acc += ss_nnz[t_coup[i]] * dn
+            else:
+                acc += ss_nnz[t_coup[i]] * dp
+        cost[B] = acc
+    return counts, cost
