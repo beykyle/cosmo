@@ -32,6 +32,7 @@ Details are on {doc}`performance`.
 :caption: Getting started
 :maxdepth: 1
 
+installation
 getting-started
 tutorials/01-sd-usdb
 tutorials/02-cross-shell-fsu

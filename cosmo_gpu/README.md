@@ -18,6 +18,9 @@ uv sync                  # CPU only
 uv sync --extra gpu      # one or several NVIDIA GPUs
 ```
 
+Requirements, cluster setup and how to verify the install are on the
+[Installation](https://beykyle.github.io/cosmo/installation.html) page.
+
 ## Quick start
 
 ```bash
