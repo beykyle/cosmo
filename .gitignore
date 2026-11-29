@@ -15,7 +15,7 @@ __pycache__/
 .ruff_cache/
 *.egg-info/
 bench-psdpf/.seen
-# CoSMo reference runs for cosmo_gpu tests: keep XMLs and logs only
+# CoSMo reference runs for cosmo_gpu tests: the system XMLs and extracted JSONs are tracked
 cosmo_gpu/tests/data/**/*.status
 cosmo_gpu/tests/data/*.out
 core.*
@@ -36,3 +36,14 @@ cosmo_gpu/tests/data/kshell/runs/*_bencht16_28si/
 cosmo_gpu/.nccl-id-*
 # Sphinx build output of the documentation site
 cosmo_gpu/docs/_build/
+# Validation records live on the gpu-validation branch (which drops these rules): run logs,
+# job outputs and the records the tools write
+cosmo_gpu/tests/data/cosmo_*/*.log
+cosmo_gpu/tests/data/cosmo_*/*.out
+cosmo_gpu/tests/data/cosmo_*/*.txt
+cosmo_gpu/tests/data/kshell/runs/
+cosmo_gpu/tools/*.json
+cosmo_gpu/tools/*.csv
+cosmo_gpu/tools/*.out
+cosmo_gpu/tools/gpu/*.jsonl
+bench-psdpf/
