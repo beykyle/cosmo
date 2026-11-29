@@ -17,7 +17,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from cosmo_gpu.modelspace import ModelSpace, load_hamiltonian_spec, load_model_space
+from cosmo_gpu.modelspace import CM_FILES, ModelSpace, load_hamiltonian_spec, load_model_space
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE / "snt"
@@ -29,8 +29,10 @@ TARGETS: list[tuple[str, str, tuple[int, ...] | None]] = [
     ("fsu9", "spsdpf", (20, 22, 24, 28, 33)),
     ("psdpf", "psdpf", (17, 20)),  # without its com.int: KSHELL adds its own H_cm (beta_cm)
 ]
-#: Center-of-mass files left out of the conversion: the KSHELL runs add H_cm themselves.
-CM_FILES = ("com",)
+#: Center-of-mass files are left out of the conversion of psdpf (``CM_KEEP`` excepted): the
+#: KSHELL runs add H_cm themselves. FSU9's spsdpfcm stays in, as before (its KSHELL cases then
+#: carry 10 O from the file and beta_cm O from KSHELL, and so do ours from the same .snt).
+CM_KEEP = ("fsu9",)
 
 
 def write_sp(space: ModelSpace, path: Path) -> None:
@@ -158,7 +160,7 @@ def main() -> int:
             write_sp(space, sp)
             converted = []
             for k, f in enumerate(spec.files):
-                if f.path.stem.lower() in CM_FILES:
+                if f.path.stem.lower() in CM_FILES and ham not in CM_KEEP:
                     print(f"{ham}: left out {f.path.name} (center of mass)")
                     continue
                 out = tmp / f"{ham}_{k}.snt"

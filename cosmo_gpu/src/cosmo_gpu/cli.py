@@ -6,6 +6,7 @@ import argparse
 import os
 import sys
 import time
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -135,7 +136,24 @@ def load_interaction(
     spec = load_hamiltonian_spec(hamiltonian, space_name)
     zv, nv = Z - space.core_z, N - space.core_n
     inter = to_mscheme(read_interaction(spec, space, zv + nv, cosmo_float32))
-    return space, zv, nv, with_lawson(inter, space, spec.lawson)  # CoSMo's Lawson attribute
+    return space, zv, nv, _attribute_lawson(inter, space, spec.lawson)
+
+
+def _attribute_lawson(
+    inter: MSchemeInteraction, space: ModelSpace, beta: float
+) -> MSchemeInteraction:
+    """Apply CoSMo's ``Lawson`` attribute (``beta_cm`` MeV) as CoSMo does on reading.
+
+    CoSMo's operator (``GenerateCMINT``) has no core fold, this code's does (KSHELL's
+    convention): they agree in spaces without a core, which is where the catalogue uses it.
+    """
+    if beta and (space.core_z or space.core_n):
+        warnings.warn(
+            f"{space.name} has a core: CoSMo applies its Lawson attribute without folding the "
+            "core, this code folds it, so the levels will differ from CoSMo's",
+            stacklevel=3,
+        )
+    return with_lawson(inter, space, beta)
 
 
 def _levels_multi_gpu(
@@ -226,7 +244,7 @@ def compute_levels(
             raise ValueError(msg)
         space, zv, nv = system.space, system.z_val, system.n_val
         coupled = read_interaction(system.hamiltonian, space, zv + nv, cosmo_float32)
-        inter = with_lawson(to_mscheme(coupled), space, system.hamiltonian.lawson)
+        inter = _attribute_lawson(to_mscheme(coupled), space, system.hamiltonian.lawson)
         builtin = system.hamiltonian.builtin_lawson
         parity = system.parity if parity is None else parity
         m2 = system.m2 if m2 is None else m2
@@ -267,9 +285,17 @@ def compute_levels(
         basis, inter, nev, matvec, solver or SolverOptions(), run or RunOptions(), t
     )
     if (beta_cm or builtin) and lev.vectors is not None:
-        expect = _cm_expectation(basis, lev.vectors, matvec == "gpu" and basis.dim > DENSE_LIMIT)
+        try:
+            expect = _cm_expectation(
+                basis, lev.vectors, matvec == "gpu" and basis.dim > DENSE_LIMIT
+            )
+        except MemoryError as err:  # cupy's OutOfMemoryError is one: keep the solve
+            if beta_cm:
+                raise
+            print(f"# WARNING: N_cm not computed ({err})", file=sys.stderr)
+            return lev
         lev.energies = lev.energies - beta_cm * expect  # a built-in term stays in E, as CoSMo
-        lev.n_cm = expect / (zv + nv)
+        lev.n_cm = expect / (zv + nv + space.core_z + space.core_n)  # <O>/A, A with the core
     return lev
 
 

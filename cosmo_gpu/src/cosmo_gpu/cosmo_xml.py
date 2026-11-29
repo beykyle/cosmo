@@ -19,6 +19,7 @@ missing ``NMAX`` or ``HWMAX`` is an error. CoSMo's ``<matrix JJ=...>`` J^2 shift
 
 from __future__ import annotations
 
+import dataclasses
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -167,10 +168,12 @@ def read_cosmo_xml(
         msg = f"{path.name}: choose one system (found {names})"
         raise ValueError(msg)
     sysnode = systems[0]
+    matrix_lawson = 0.0
     for m in sysnode.findall("matrix"):
         if float(m.get("JJ", "0")) != 0.0:
             msg = f"{path.name}: the <matrix JJ=...> J^2 shift is not supported"
             raise NotImplementedError(msg)
+        matrix_lawson = matrix_lawson or float(m.get("Lawson", "0") or 0.0)
     if sysnode.get("hwmax") is not None or sysnode.find("hwmax") is not None:
         msg = f"{path.name}: the <system hwmax> form is not supported; use <hwrejection>"
         raise NotImplementedError(msg)
@@ -195,7 +198,7 @@ def read_cosmo_xml(
     return CosmoSystem(
         name=sysnode.get("name", ""),
         space=space,
-        hamiltonian=parse_hamiltonian(ham, interactions_dir),
+        hamiltonian=_with_matrix_lawson(parse_hamiltonian(ham, interactions_dir), matrix_lawson),
         z_val=z_val,
         n_val=n_val,
         m2=spin2(jz) if jz is not None else (z_val + n_val) % 2,  # CoSMo: Jz = spin(A % 2)
@@ -205,3 +208,8 @@ def read_cosmo_xml(
         cosmo_dimension=_dimension(sysnode),
         cosmo_states=states,
     )
+
+
+def _with_matrix_lawson(spec: HamiltonianSpec, beta: float) -> HamiltonianSpec:
+    """CoSMo takes ``Lawson`` from ``<matrix>`` if set there, else from ``<hamiltonian>``."""
+    return dataclasses.replace(spec, lawson=beta) if beta else spec
