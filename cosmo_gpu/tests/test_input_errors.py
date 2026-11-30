@@ -229,3 +229,28 @@ def test_snt_inconsistent_duplicate_names_file_labels(tmp_path):
     f = write_snt(tmp_path / "dup.snt", ["2 5 2 5 1 -1.0", "2 5 2 5 1 -2.0"])
     with pytest.raises(ValueError, match=r"dup\.snt, line 17: <2 5\|V\|2 5> J=1: incons"):
         read_snt(f, 2)
+
+
+# ------------------------------------------------------------------ system XML attributes
+
+
+def test_system_without_parity_in_a_mixed_space(tmp_path):
+    src = DATA / "cosmo_fsu9" / "33Al_0hw+.xml"
+    path = tmp_path / src.name
+    text = src.read_text(encoding="utf-8-sig")
+    path.write_text(text.replace(' P="+" name=', " name=", 1), encoding="utf-8")
+    with pytest.raises(ValueError, match="33Al_fsu9_M1T7\\+.*mixes parities.*P"):
+        read_cosmo_xml(path)
+
+
+def test_system_without_parity_in_a_one_parity_space(tmp_path):
+    path = _xml_variant(tmp_path, ' P="+" name=', " name=")
+    assert read_cosmo_xml(path).parity == 1
+    # the same file with odd-l orbits and one valence nucleon: parity -
+    text = path.read_text(encoding="utf-8").replace('l="2"', 'l="3"').replace('l="0"', 'l="1"')
+    path.write_text(text.replace('Av="2" Nv="2"', 'Av="1" Nv="1"', 1), encoding="utf-8")
+    assert read_cosmo_xml(path).parity == -1
+
+
+def test_many_body_states_element_gives_the_dimension():
+    assert read_cosmo_xml(DATA / "cosmo_usdb" / "18O_usdb+.xml").cosmo_dimension == 14

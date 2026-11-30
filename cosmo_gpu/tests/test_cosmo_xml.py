@@ -15,6 +15,11 @@ XMLS = sorted([*DATA.glob("cosmo_usdb/*.xml"), *DATA.glob("cosmo_fsu9/*.xml")])
 SIZED = [p for p in XMLS if read_cosmo_xml(p).cosmo_dimension is not None]
 
 
+def test_sized_files():
+    """Both the ``<?ManyBodyStates?>`` instruction and the element form carry CoSMo's size."""
+    assert {p.stem for p in XMLS} - {p.stem for p in SIZED} == {"19O_usdb+", "20Ne_usdb+"}
+
+
 @pytest.mark.parametrize("path", SIZED, ids=lambda p: p.stem)
 def test_dimension_matches_cosmo_file(path: Path):
     s = read_cosmo_xml(path)
