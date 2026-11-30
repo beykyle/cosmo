@@ -139,8 +139,9 @@ def one_nucleon_strength(
     and ``j2_matvec`` apply H and J^2 on ``dst``, ``initial_j2_matvec`` J^2 on ``src``.
     ``n_steps`` > 0 adds Lanczos strength functions (``reorthogonalize`` keeps every Lanczos
     vector, so converged Ritz states, marked by ``Strength.residuals``, have exact strengths);
-    ``final`` (rows, with ``final_j2``) adds resolved amplitudes. ``orbits`` defaults to every
-    orbit of the space; orbits that parity forbids give no channels.
+    ``final`` (rows, with ``final_j2``; one without the other raises) adds resolved
+    amplitudes. ``orbits`` defaults to every orbit of the space; orbits that parity forbids
+    give no channels, and an allowed orbit with j < |M_f - M_i| raises (it has no such m).
 
     The initial states are first projected onto their J (``_purify``, which raises if a state
     keeps less than ``PURE_SHARE`` of its norm: a wrong ``initial_j2``). Lanczos states carry
@@ -153,14 +154,27 @@ def one_nucleon_strength(
     add = dst.protons.n_particles + dst.neutrons.n_particles > (
         src.protons.n_particles + src.neutrons.n_particles
     )
+    if (final is None) != (final_j2 is None):
+        msg = "final and final_j2 must be given together"
+        raise ValueError(msg)
+    m2_abs = abs(dst.m2 - src.m2)
+    todo = [
+        orb
+        for orb in (range(space.n_orbits) if orbits is None else orbits)
+        if dst.parity == src.parity * space.orbits[orb].parity
+    ]
+    for orb in todo:
+        if space.orbits[orb].j2 < m2_abs:
+            msg = (
+                f"orbit {space.orbits[orb].name} (2j = {space.orbits[orb].j2}) cannot change"
+                f" 2M by {m2_abs}: choose final and initial bases with closer M"
+            )
+            raise ValueError(msg)
     n_i = int(initial.shape[0])
     initial = _purify(initial, initial_j2, initial_j2_matvec, backend, src)
     rows: list[Array] = []
     meta: list[tuple[int, int, int]] = []  # (orbit, initial state, doubled m) per pivot
-    m2_abs = abs(dst.m2 - src.m2)
-    for orb in range(space.n_orbits) if orbits is None else orbits:
-        if dst.parity != src.parity * space.orbits[orb].parity or space.orbits[orb].j2 < m2_abs:
-            continue
+    for orb in todo:
         kind, c, a, m2 = transfer_terms(src, dst, orb, proton)
         rows.append(apply(transfer_tables(dst, src, kind, c, a, [1.0]))(initial))
         meta += [(orb, i, m2) for i in range(n_i)]
