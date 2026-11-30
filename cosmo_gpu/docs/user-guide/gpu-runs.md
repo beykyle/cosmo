@@ -85,7 +85,11 @@ Long multi-GPU runs can save their state and resume after a job's time limit. Wi
 state. `levels.sb` uses both, so resubmitting the same command resumes the run. A resume never
 deletes files: if the directory holds checkpoints of this run that cannot be loaded (damaged, or
 written by another code version), it stops with the reason, and you remove them or choose
-another directory. Checkpoints are
+another directory. Jobs whose runs differ only in the tolerance, convergence criterion, kept
+vectors or seed would share checkpoint files, so a run locks its checkpoints with a
+`<fingerprint>.lock` file in `DIR`, and a second such job running at the same time stops with an
+error. A lock left by a job that was killed is taken over once Slurm reports that job finished;
+when that cannot be checked, the error names the lock file to delete. Checkpoints are
 large, about one vector's share per kept Lanczos vector on each GPU, so keep the hourly default
 unless the job is short of time.
 

@@ -363,17 +363,21 @@ def solve_distributed(
     _plan_basis(nev, basis.dim, opts, layout, comm)  # the same ncv, checked against the memory
     del hop
     t0 = time.perf_counter()
-    res = block_lanczos(
-        H.matvec,
-        basis.dim,
-        nev,
-        backend,
-        replace(opts, ncv=ncv),
-        checkpoint=saver,
-        resume=state,
-        history=ProgressLog(opts.tol, comm.rank == 0),
-        start=_start_shard(window, layout, comm.rank, opts.block),
-    )
+    try:
+        res = block_lanczos(
+            H.matvec,
+            basis.dim,
+            nev,
+            backend,
+            replace(opts, ncv=ncv),
+            checkpoint=saver,
+            resume=state,
+            history=ProgressLog(opts.tol, comm.rank == 0),
+            start=_start_shard(window, layout, comm.rank, opts.block),
+        )
+    finally:
+        if saver is not None:
+            saver.close()  # the run's checkpoint lock
     cp.cuda.Device().synchronize()
     t["solve"] = time.perf_counter() - t0
     peak_solve = cp.get_default_memory_pool().total_bytes()
