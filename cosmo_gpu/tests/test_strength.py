@@ -5,7 +5,7 @@ import pytest
 import scipy.linalg as sla
 
 from cosmo_gpu.backend import NumpyBackend
-from cosmo_gpu.operators import e2, m1, tensor_matrix
+from cosmo_gpu.operators import e2, m1, tensor_operator
 from cosmo_gpu.strength import lanczos_strength, lanczos_strengths
 
 from .systems import build_system
@@ -30,7 +30,7 @@ def _ground_state_pivot(name: str, op_name: str):
     else:
         psi = V[:, 0]
     op = e2(s.space, 1.5, 0.5) if op_name == "E2" else m1(s.space, 1.0, 5.5857, 0.0, -3.82608)
-    pivot = tensor_matrix(op, 0, s.basis, s.basis) @ psi
+    pivot = tensor_operator(op, 0, s.basis, s.basis) @ psi
     return s, np.ascontiguousarray(pivot[None, :])
 
 

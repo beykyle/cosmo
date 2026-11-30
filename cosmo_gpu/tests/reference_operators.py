@@ -12,7 +12,7 @@ import numpy as np
 from cosmo_gpu.angular import threej
 from cosmo_gpu.basis import MBasis, SpeciesBasis, build_mbasis
 from cosmo_gpu.modelspace import ModelSpace
-from cosmo_gpu.operators import THREEJ_MIN, State, Tensor, tensor_matrix
+from cosmo_gpu.operators import THREEJ_MIN, State, Tensor, tensor_operator
 from cosmo_gpu.truncation import make_truncation
 
 
@@ -51,7 +51,7 @@ def total_strength(
         dst = basis_at(i.basis, i.basis.m2 + q2, parity, protons, neutrons)
         if dst.dim == 0:
             continue
-        v = tensor_matrix(op, q2, dst, i.basis) @ i.vector
+        v = tensor_operator(op, q2, dst, i.basis) @ i.vector
         tot += float(v @ v)
     return tot
 
