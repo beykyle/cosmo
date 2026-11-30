@@ -312,3 +312,14 @@ def test_lawson_levels_survive_a_failed_n_cm(monkeypatch, capsys: pytest.Capture
     header = next(x for x in out.splitlines() if "residual" in x)
     assert "N_cm" not in header
     assert len([x for x in out.splitlines() if not x.startswith("#")]) == 3
+
+
+@pytest.mark.parametrize(("nucleus", "m2"), [("21Ne", "0"), ("20Ne", "1"), ("20Ne", "-3")])
+def test_m2_of_the_wrong_parity_is_named(nucleus: str, m2: str, capsys):
+    """2M must have the parity of the valence nucleon number; said so, not "basis is empty"."""
+    with pytest.raises(SystemExit) as e:
+        main(["levels", nucleus, "sd", "usdb", "--m2", m2])
+    assert e.value.code == 2
+    err = capsys.readouterr().err
+    assert f"cosmo-gpu: error: 2M = {m2} is" in err
+    assert "empty" not in err
