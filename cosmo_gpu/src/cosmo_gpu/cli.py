@@ -7,7 +7,6 @@ import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import scipy.sparse as sp
@@ -77,125 +76,6 @@ def _format_j(j: float) -> str:
     return _j_label(j2)
 
 
-def _count(text: str, least: int, what: str) -> int:
-    try:
-        n = int(text)
-    except ValueError:
-        n = least - 1
-    if n < least:
-        msg = f"expected a {what} integer, not {text!r}"
-        raise argparse.ArgumentTypeError(msg)
-    return n
-
-
-def _positive(text: str) -> int:
-    """Return ``text`` as an integer >= 1 (an argparse type)."""
-    return _count(text, 1, "positive")
-
-
-def _nonnegative(text: str) -> int:
-    """Return ``text`` as an integer >= 0 (an argparse type)."""
-    return _count(text, 0, "non-negative")
-
-
-def _gpu_counts(text: str) -> list[int]:
-    """Return ``plan --gpus``'s comma-separated positive counts, sorted, without repeats."""
-    try:
-        gpus = sorted({_positive(x) for x in text.split(",") if x.strip()})
-    except argparse.ArgumentTypeError:
-        gpus = []
-    if not gpus:
-        msg = f"expected comma-separated positive integers, not {text!r}"
-        raise argparse.ArgumentTypeError(msg)
-    return gpus
-
-
-def _system_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument("space", nargs="?", help="CoSMo valence space, e.g. sd")
-    p.add_argument("hamiltonian", nargs="?", help="CoSMo Hamiltonian name, e.g. usdb")
-    p.add_argument("--snt", type=Path, default=None, help="KSHELL .snt file instead")
-    p.add_argument("--parity", type=int, choices=(-1, 1), default=None)
-    p.add_argument(
-        "--hw",
-        type=parse_hw,
-        default=None,
-        metavar="MIN:MAX",
-        help="oscillator quanta above the lowest configuration, e.g. 1:1",
-    )
-    p.add_argument(
-        "--rejection",
-        action="append",
-        default=[],
-        metavar="ORBS:TYPE:NMIN:NMAX",
-        help="occupation window, e.g. 0f5,1p3,1p1:pn:0:4 (repeatable)",
-    )
-    p.add_argument(
-        "--lawson",
-        type=float,
-        default=0.0,
-        metavar="BETA_CM",
-        help="add the Lawson term BETA_CM * (A H_cm / hw - 3A/2), BETA_CM in MeV as KSHELL's "
-        "beta_cm (= beta hw / A; Gloeckner-Lawson beta = 10 with hw = 41 A^-1/3 is "
-        "410 A^-4/3); an inert core is folded in as KSHELL does",
-    )
-    _advanced(p).add_argument(
-        "--cosmo-float32",
-        action="store_true",
-        help="read interaction files in single precision, as CoSMo does",
-    )
-
-
-def _nev_arg(p: argparse.ArgumentParser) -> None:
-    """``-n``: every subcommand but transfer (which counts with --initial and --resolved)."""
-    p.add_argument("-n", "--nev", type=_positive, default=10, help="lowest states (default 10)")
-
-
-def _advanced(p: argparse.ArgumentParser) -> argparse._ArgumentGroup:
-    """Return the parser's "advanced" group: rarely needed options (comparisons, restart cap)."""
-    for g in p._action_groups:
-        if g.title == "advanced":
-            return g
-    return p.add_argument_group("advanced", "comparisons with KSHELL or CoSMo, long runs")
-
-
-def _solver_args(p: argparse.ArgumentParser) -> None:
-    """Options of the eigensolver, shared by every subcommand."""
-    p.add_argument(
-        "--m2",
-        type=int,
-        default=None,
-        help="doubled total M (default 0 or 1: every J; J < |M| is absent at larger M)",
-    )
-    p.add_argument(
-        "--matvec",
-        choices=("auto", "gpu"),
-        default="auto",
-        help="H on the fly from tables on the CPU (auto) or the GPU (gpu)",
-    )
-    p.add_argument("--block", type=_positive, default=4)
-    p.add_argument("--tol", type=float, default=1e-8)
-    p.add_argument(
-        "--ncv", type=_positive, default=None, help="Lanczos basis size before a restart"
-    )
-    adv = _advanced(p)
-    adv.add_argument(
-        "--n-keep", type=_positive, default=None, help="Ritz vectors kept at a restart"
-    )
-    adv.add_argument(
-        "--criterion",
-        choices=("residual", "eigenvalue"),
-        default="residual",
-        help="residual (default): |Hy - θy| <= tol max(1,|θ|); eigenvalue: stop when the "
-        "Ritz values settle, as KSHELL does",
-    )
-    adv.add_argument(
-        "--max-restarts",
-        type=_nonnegative,
-        default=1000,
-        help="give up (unconverged) after this many restarts; counted across resumes",
-    )
-
-
 def _solver_options(args: argparse.Namespace) -> SolverOptions:
     return SolverOptions(
         block=args.block,
@@ -205,19 +85,6 @@ def _solver_options(args: argparse.Namespace) -> SolverOptions:
         criterion=args.criterion,
         max_restarts=args.max_restarts,
     )
-
-
-def _operator_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--op", choices=("E2", "M1"), default="E2")
-    p.add_argument(
-        "--charges", default="1.5,0.5", help="E2 effective charges e_p,e_n (default 1.5,0.5)"
-    )
-    p.add_argument(
-        "--g",
-        default="1,5.5857,0,-3.82608",
-        help="M1 g factors gl_p,gs_p,gl_n,gs_n (default free nucleons)",
-    )
-    p.add_argument("--b", type=float, default=1.0, help="oscillator length in fm (E2 units)")
 
 
 def _system_for(
@@ -262,6 +129,68 @@ def _cosmo_system(args: argparse.Namespace) -> CosmoSystem | None:
         msg = "--system needs a CoSMo XML file"
         raise ValueError(msg)
     return None
+
+
+def _cmd_levels(args: argparse.Namespace) -> int:
+    if args.resume and args.checkpoint is None:
+        msg = "--resume needs --checkpoint [DIR]"
+        raise ValueError(msg)
+    system = _cosmo_system(args)
+    run = RunOptions(
+        checkpoint=args.checkpoint,
+        resume=args.resume,
+        checkpoint_every=args.checkpoint_every,
+        vectors=args.vectors,
+    )
+    su = _system_for(args, args.nucleus, system=system)
+    lev = solve_system(su, args.nev, args.matvec, _solver_options(args), run=run)
+    rank0 = slurm_world()[0] == 0
+    if args.vectors is not None and lev.vectors is not None and rank0:  # not sharded: rank 0
+        args.vectors.mkdir(parents=True, exist_ok=True)
+        np.save(args.vectors / "vectors.npy", lev.vectors)
+        np.savez(args.vectors / "levels.npz", energies=lev.energies, spins=lev.spins)
+    if not rank0:
+        # multi-GPU: rank 0 reports and sets the exit status; another rank exiting nonzero
+        # would make srun (--kill-on-bad-exit) kill rank 0 before it prints the levels
+        return 0
+    _print_levels(args, system, lev)
+    if not lev.converged:
+        print("# WARNING: not all requested states converged", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _print_levels(args: argparse.Namespace, system: CosmoSystem | None, lev: Levels) -> None:
+    b = lev.basis
+    sign = "+" if b.parity > 0 else "-"
+    trunc = b.truncation.describe() if b.truncation else "none"
+    if system is not None:
+        source = f"{system.name} ({system.space.name} {system.hamiltonian.name})"
+    elif args.snt:
+        source = f"{args.nucleus} {args.snt}"
+    else:
+        source = f"{args.nucleus} {args.space} {args.hamiltonian}"
+    print(f"# {source}  2M={b.m2} parity={sign}")
+    print(f"# truncation {trunc}")
+    dim_note = ""
+    if system is not None and system.cosmo_dimension is not None:
+        same = "matches" if system.cosmo_dimension == b.dim else "DIFFERS FROM"
+        dim_note = f"  ({same} CoSMo {system.cosmo_dimension})"
+    print(f"# dimension {b.dim}{dim_note}  blocks {b.n_blocks}  matvecs {lev.n_matvec}")
+    print("# timings " + "  ".join(f"{k}={v:.2f}s" for k, v in lev.timings.items()))
+    if lev.info:
+        print("# rank 0 " + "  ".join(f"{k}={v:.6g}" for k, v in lev.info.items()))
+    cosmo_e = [st.energy for st in system.cosmo_states] if system is not None else []
+    extra = f" {'CoSMo E':>11}" if cosmo_e else ""
+    extra += f" {'N_cm':>8}" if lev.n_cm is not None else ""
+    if args.lawson and lev.n_cm is None:
+        print("# energies are eigenvalues of H + beta_cm O (N_cm not computed)")
+    print(f"# {'k':>3} {'E (MeV)':>14} {'Ex':>10} {'J':>6} {'residual':>10}{extra}")
+    for i, (e, j, r) in enumerate(zip(lev.energies, lev.spins, lev.residuals, strict=True)):
+        ex = e - lev.energies[0]
+        col = f" {cosmo_e[i]:11.3f}" if i < len(cosmo_e) else ""
+        col += f" {lev.n_cm[i]:8.4f}" if lev.n_cm is not None else ""
+        print(f"  {i + 1:>3} {e:14.6f} {ex:10.4f} {_format_j(j) + sign:>6} {r:10.2e}{col}")
 
 
 def _operator(args: argparse.Namespace, space: ModelSpace) -> tuple[Tensor, float, str]:
@@ -509,147 +438,6 @@ def _print_channel(
                 print(f"             {tag} {ex:11.4f}  G {w * c.scale / (st.j2 + 1):12.8f}")
 
 
-def _transfer_parser(sub: Any) -> None:  # noqa: ANN401 (argparse's private subparsers type)
-    tr = sub.add_parser(
-        "transfer",
-        allow_abbrev=False,
-        help="one-nucleon addition or removal strength, resolved and as strength functions",
-    )
-    tr.add_argument("nucleus", help="initial nucleus (A)")
-    tr.add_argument("final", help="final nucleus (A + 1 or A - 1)")
-    _system_args(tr)
-    _solver_args(tr)
-    tr.add_argument("--final-parity", type=int, choices=(-1, 1), default=None)
-    tr.add_argument(
-        "--final-hw", type=parse_hw, default=None, metavar="MIN:MAX", help="default: --hw"
-    )
-    tr.add_argument("--initial", type=_positive, default=1, help="initial states (lowest)")
-    tr.add_argument(
-        "--resolved", type=_nonnegative, default=10, help="lowest final states resolved"
-    )
-    tr.add_argument(
-        "--steps", type=_nonnegative, default=0, help="Lanczos steps per strength function"
-    )
-    tr.set_defaults(func=_cmd_transfer)
-
-
-def main(argv: list[str] | None = None) -> int:
-    """Entry point of the ``cosmo-gpu`` command."""
-    parser = argparse.ArgumentParser(prog="cosmo-gpu", allow_abbrev=False)
-    sub = parser.add_subparsers(dest="command", required=True)
-    lv = sub.add_parser("levels", allow_abbrev=False, help="lowest levels of a nucleus")
-    lv.add_argument("nucleus", help="e.g. 24Mg, or a CoSMo system file ending in .xml")
-    lv.set_defaults(func=_cmd_levels)
-    _system_args(lv)
-    _nev_arg(lv)
-    lv.add_argument("--system", default=None, help="system name in a multi-system CoSMo XML")
-    _solver_args(lv)
-    lv.add_argument(
-        "--vectors",
-        type=Path,
-        default=None,
-        metavar="DIR",
-        help="write the eigenvectors here: vectors.npy and levels.npz (several GPUs: one shard "
-        "per rank and layout.npz, read with cosmo_gpu.distributed.read_vectors)",
-    )
-    lv.add_argument(
-        "--checkpoint",
-        type=Path,
-        nargs="?",
-        const=Path.cwd(),
-        default=None,
-        metavar="DIR",
-        help="multi-GPU: save the solver state at a restart every --checkpoint-every seconds, "
-        "in DIR (created if needed; default: the current directory)",
-    )
-    lv.add_argument("--resume", action="store_true", help="continue from --checkpoint")
-    lv.add_argument(
-        "--checkpoint-every",
-        type=float,
-        default=3600.0,
-        metavar="SECONDS",
-        help="multi-GPU: save at the first restart after this many seconds (default 3600)",
-    )
-
-    tr = sub.add_parser(
-        "transitions", allow_abbrev=False, help="B(E2) or B(M1) among the lowest levels"
-    )
-    tr.add_argument("nucleus")
-    _system_args(tr)
-    _nev_arg(tr)
-    _solver_args(tr)
-    _operator_args(tr)
-    tr.set_defaults(func=_cmd_transitions)
-
-    _transfer_parser(sub)
-    _plan_parser(sub, parser)
-
-    stp = sub.add_parser(
-        "strength", allow_abbrev=False, help="Lanczos strength function from the ground state"
-    )
-    stp.add_argument("nucleus")
-    _system_args(stp)
-    _nev_arg(stp)
-    _solver_args(stp)
-    _operator_args(stp)
-    stp.set_defaults(func=_cmd_strength)
-    stp.add_argument("--steps", type=_nonnegative, default=100)
-    args = parser.parse_args(argv)
-    if slurm_world()[1] > 1:  # every rank would run the whole command otherwise
-        if args.command != "levels":
-            parser.error(f"{args.command} runs as one task; only levels runs on several GPUs")
-        if args.matvec != "gpu":
-            parser.error("several tasks in this srun step: use --matvec gpu (one per GPU)")
-    try:  # bad input (space, Hamiltonian, parity, truncation, file) is a usage error: exit 2
-        return int(args.func(args))
-    except (ValueError, FileNotFoundError, NotImplementedError) as e:
-        parser.error(str(e))
-
-
-def _plan_parser(
-    sub: argparse._SubParsersAction[argparse.ArgumentParser], parser: argparse.ArgumentParser
-) -> None:
-    pl = sub.add_parser(
-        "plan",
-        allow_abbrev=False,
-        help="predict device memory and fit a levels run to GPUs (no tables are built)",
-    )
-    pl.add_argument("nucleus", help="e.g. 56Ni, or a CoSMo system file ending in .xml")
-    _system_args(pl)
-    _nev_arg(pl)
-    pl.add_argument("--system", default=None, help="system name in a multi-system CoSMo XML")
-    pl.add_argument("--m2", type=int, default=None, help="twice the total M (default lowest)")
-    pl.add_argument("--block", type=_positive, default=4, help="Lanczos block size (default 4)")
-    pl.add_argument(
-        "--ncv", type=_positive, default=None, help="Lanczos basis size (default: solver's)"
-    )
-    _advanced(pl).add_argument(
-        "--n-keep", type=_positive, default=None, help="Ritz vectors kept at a restart"
-    )
-    pl.add_argument(
-        "--gpus",
-        type=_gpu_counts,
-        default=[1, 2, 4, 8],
-        metavar="N[,N...]",
-        help="GPU counts to plan for (default 1,2,4,8)",
-    )
-    dev = pl.add_mutually_exclusive_group()
-    dev.add_argument(
-        "--device",
-        default="h200",
-        choices=sorted(DEVICES_MIB),
-        help="GPU model, for its memory (default h200)",
-    )
-    dev.add_argument(
-        "--gpu-mem",
-        type=float,
-        default=None,
-        metavar="GB",
-        help="memory per GPU in GB (10^9 bytes; nvidia-smi --query-gpu=memory.total)",
-    )
-    pl.set_defaults(func=_cmd_plan)
-
-
 def _cmd_plan(args: argparse.Namespace) -> int:
     """Print, per GPU count, the device memory of the requested setting and a recommendation."""
     gpus: list[int] = args.gpus
@@ -709,63 +497,268 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_levels(args: argparse.Namespace) -> int:
-    if args.resume and args.checkpoint is None:
-        msg = "--resume needs --checkpoint [DIR]"
-        raise ValueError(msg)
-    system = _cosmo_system(args)
-    run = RunOptions(
-        checkpoint=args.checkpoint,
-        resume=args.resume,
-        checkpoint_every=args.checkpoint_every,
-        vectors=args.vectors,
+def _count(text: str, least: int, what: str) -> int:
+    try:
+        n = int(text)
+    except ValueError:
+        n = least - 1
+    if n < least:
+        msg = f"expected a {what} integer, not {text!r}"
+        raise argparse.ArgumentTypeError(msg)
+    return n
+
+
+def _positive(text: str) -> int:
+    """Return ``text`` as an integer >= 1 (an argparse type)."""
+    return _count(text, 1, "positive")
+
+
+def _nonnegative(text: str) -> int:
+    """Return ``text`` as an integer >= 0 (an argparse type)."""
+    return _count(text, 0, "non-negative")
+
+
+def _gpu_counts(text: str) -> list[int]:
+    """Return ``plan --gpus``'s comma-separated positive counts, sorted, without repeats."""
+    try:
+        gpus = sorted({_positive(x) for x in text.split(",") if x.strip()})
+    except argparse.ArgumentTypeError:
+        gpus = []
+    if not gpus:
+        msg = f"expected comma-separated positive integers, not {text!r}"
+        raise argparse.ArgumentTypeError(msg)
+    return gpus
+
+
+Group = argparse._ArgumentGroup
+
+
+def _system_args(p: argparse.ArgumentParser, adv: Group) -> None:
+    """Add the system: CoSMo space and Hamiltonian (or ``--snt``), parity, truncations."""
+    p.add_argument("space", nargs="?", help="CoSMo valence space, e.g. sd")
+    p.add_argument("hamiltonian", nargs="?", help="CoSMo Hamiltonian name, e.g. usdb")
+    p.add_argument("--snt", type=Path, default=None, help="KSHELL .snt file instead")
+    p.add_argument("--parity", type=int, choices=(-1, 1), default=None)
+    p.add_argument(
+        "--hw",
+        type=parse_hw,
+        default=None,
+        metavar="MIN:MAX",
+        help="oscillator quanta above the lowest configuration, e.g. 1:1",
     )
-    su = _system_for(args, args.nucleus, system=system)
-    lev = solve_system(su, args.nev, args.matvec, _solver_options(args), run=run)
-    rank0 = slurm_world()[0] == 0
-    if args.vectors is not None and lev.vectors is not None and rank0:  # not sharded: rank 0
-        args.vectors.mkdir(parents=True, exist_ok=True)
-        np.save(args.vectors / "vectors.npy", lev.vectors)
-        np.savez(args.vectors / "levels.npz", energies=lev.energies, spins=lev.spins)
-    if not rank0:
-        # multi-GPU: rank 0 reports and sets the exit status; another rank exiting nonzero
-        # would make srun (--kill-on-bad-exit) kill rank 0 before it prints the levels
-        return 0
-    _print_levels(args, system, lev)
-    if not lev.converged:
-        print("# WARNING: not all requested states converged", file=sys.stderr)
-        return 1
-    return 0
+    p.add_argument(
+        "--rejection",
+        action="append",
+        default=[],
+        metavar="ORBS:TYPE:NMIN:NMAX",
+        help="occupation window, e.g. 0f5,1p3,1p1:pn:0:4 (repeatable)",
+    )
+    p.add_argument(
+        "--lawson",
+        type=float,
+        default=0.0,
+        metavar="BETA_CM",
+        help="add the Lawson term BETA_CM * (A H_cm / hw - 3A/2), BETA_CM in MeV as KSHELL's "
+        "beta_cm (= beta hw / A; Gloeckner-Lawson beta = 10 with hw = 41 A^-1/3 is "
+        "410 A^-4/3); an inert core is folded in as KSHELL does",
+    )
+    adv.add_argument(
+        "--cosmo-float32",
+        action="store_true",
+        help="read interaction files in single precision, as CoSMo does",
+    )
 
 
-def _print_levels(args: argparse.Namespace, system: CosmoSystem | None, lev: Levels) -> None:
-    b = lev.basis
-    sign = "+" if b.parity > 0 else "-"
-    trunc = b.truncation.describe() if b.truncation else "none"
-    if system is not None:
-        source = f"{system.name} ({system.space.name} {system.hamiltonian.name})"
-    elif args.snt:
-        source = f"{args.nucleus} {args.snt}"
-    else:
-        source = f"{args.nucleus} {args.space} {args.hamiltonian}"
-    print(f"# {source}  2M={b.m2} parity={sign}")
-    print(f"# truncation {trunc}")
-    dim_note = ""
-    if system is not None and system.cosmo_dimension is not None:
-        same = "matches" if system.cosmo_dimension == b.dim else "DIFFERS FROM"
-        dim_note = f"  ({same} CoSMo {system.cosmo_dimension})"
-    print(f"# dimension {b.dim}{dim_note}  blocks {b.n_blocks}  matvecs {lev.n_matvec}")
-    print("# timings " + "  ".join(f"{k}={v:.2f}s" for k, v in lev.timings.items()))
-    if lev.info:
-        print("# rank 0 " + "  ".join(f"{k}={v:.6g}" for k, v in lev.info.items()))
-    cosmo_e = [st.energy for st in system.cosmo_states] if system is not None else []
-    extra = f" {'CoSMo E':>11}" if cosmo_e else ""
-    extra += f" {'N_cm':>8}" if lev.n_cm is not None else ""
-    if args.lawson and lev.n_cm is None:
-        print("# energies are eigenvalues of H + beta_cm O (N_cm not computed)")
-    print(f"# {'k':>3} {'E (MeV)':>14} {'Ex':>10} {'J':>6} {'residual':>10}{extra}")
-    for i, (e, j, r) in enumerate(zip(lev.energies, lev.spins, lev.residuals, strict=True)):
-        ex = e - lev.energies[0]
-        col = f" {cosmo_e[i]:11.3f}" if i < len(cosmo_e) else ""
-        col += f" {lev.n_cm[i]:8.4f}" if lev.n_cm is not None else ""
-        print(f"  {i + 1:>3} {e:14.6f} {ex:10.4f} {_format_j(j) + sign:>6} {r:10.2e}{col}")
+def _nev_arg(p: argparse.ArgumentParser) -> None:
+    """``-n``: every subcommand but transfer (which counts with --initial and --resolved)."""
+    p.add_argument("-n", "--nev", type=_positive, default=10, help="lowest states (default 10)")
+
+
+def _cosmo_system_arg(p: argparse.ArgumentParser) -> None:
+    """``--system``: levels and plan, which read CoSMo system files."""
+    p.add_argument("--system", default=None, help="system name in a multi-system CoSMo XML")
+
+
+def _solver_args(p: argparse.ArgumentParser, adv: Group, sizing_only: bool = False) -> None:
+    """Options of the eigensolver; ``sizing_only``: those that set its memory (plan)."""
+    p.add_argument(
+        "--m2",
+        type=int,
+        default=None,
+        help="doubled total M (default 0 or 1: every J; J < |M| is absent at larger M)",
+    )
+    if not sizing_only:
+        p.add_argument(
+            "--matvec",
+            choices=("auto", "gpu"),
+            default="auto",
+            help="H on the fly from tables on the CPU (auto) or the GPU (gpu)",
+        )
+    p.add_argument("--block", type=_positive, default=4, help="Lanczos block size (default 4)")
+    if not sizing_only:
+        p.add_argument("--tol", type=float, default=1e-8)
+    p.add_argument(
+        "--ncv", type=_positive, default=None, help="Lanczos basis size before a restart"
+    )
+    adv.add_argument(
+        "--n-keep", type=_positive, default=None, help="Ritz vectors kept at a restart"
+    )
+    if sizing_only:
+        return
+    adv.add_argument(
+        "--criterion",
+        choices=("residual", "eigenvalue"),
+        default="residual",
+        help="residual (default): |Hy - θy| <= tol max(1,|θ|); eigenvalue: stop when the "
+        "Ritz values settle, as KSHELL does",
+    )
+    adv.add_argument(
+        "--max-restarts",
+        type=_nonnegative,
+        default=1000,
+        help="give up (unconverged) after this many restarts; counted across resumes",
+    )
+
+
+def _operator_command_args(p: argparse.ArgumentParser, adv: Group) -> None:
+    """Transitions and strength: the system, ``-n``, the solver and ``--op``."""
+    _system_args(p, adv)
+    _nev_arg(p)
+    _solver_args(p, adv)
+    p.add_argument("--op", choices=("E2", "M1"), default="E2")
+    p.add_argument(
+        "--charges", default="1.5,0.5", help="E2 effective charges e_p,e_n (default 1.5,0.5)"
+    )
+    p.add_argument(
+        "--g",
+        default="1,5.5857,0,-3.82608",
+        help="M1 g factors gl_p,gs_p,gl_n,gs_n (default free nucleons)",
+    )
+    p.add_argument("--b", type=float, default=1.0, help="oscillator length in fm (E2 units)")
+
+
+def _output_args(p: argparse.ArgumentParser) -> None:
+    """levels: eigenvectors and (multi-GPU) checkpoints."""
+    p.add_argument(
+        "--vectors",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="write the eigenvectors here: vectors.npy and levels.npz (several GPUs: one shard "
+        "per rank and layout.npz, read with cosmo_gpu.distributed.read_vectors)",
+    )
+    p.add_argument(
+        "--checkpoint",
+        type=Path,
+        nargs="?",
+        const=Path.cwd(),
+        default=None,
+        metavar="DIR",
+        help="multi-GPU: save the solver state at a restart every --checkpoint-every seconds, "
+        "in DIR (created if needed; default: the current directory)",
+    )
+    p.add_argument("--resume", action="store_true", help="continue from --checkpoint")
+    p.add_argument(
+        "--checkpoint-every",
+        type=float,
+        default=3600.0,
+        metavar="SECONDS",
+        help="multi-GPU: save at the first restart after this many seconds (default 3600)",
+    )
+
+
+def _transfer_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--final-parity", type=int, choices=(-1, 1), default=None)
+    p.add_argument(
+        "--final-hw", type=parse_hw, default=None, metavar="MIN:MAX", help="default: --hw"
+    )
+    p.add_argument("--initial", type=_positive, default=1, help="initial states (lowest)")
+    p.add_argument("--resolved", type=_nonnegative, default=10, help="lowest final states resolved")
+    p.add_argument(
+        "--steps", type=_nonnegative, default=0, help="Lanczos steps per strength function"
+    )
+
+
+def _gpu_args(p: argparse.ArgumentParser) -> None:
+    """plan: GPU counts and the memory per GPU."""
+    p.add_argument(
+        "--gpus",
+        type=_gpu_counts,
+        default=[1, 2, 4, 8],
+        metavar="N[,N...]",
+        help="GPU counts to plan for (default 1,2,4,8)",
+    )
+    dev = p.add_mutually_exclusive_group()
+    dev.add_argument(
+        "--device",
+        default="h200",
+        choices=sorted(DEVICES_MIB),
+        help="GPU model, for its memory (default h200)",
+    )
+    dev.add_argument(
+        "--gpu-mem",
+        type=float,
+        default=None,
+        metavar="GB",
+        help="memory per GPU in GB (10^9 bytes; nvidia-smi --query-gpu=memory.total)",
+    )
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="cosmo-gpu", allow_abbrev=False)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    def command(
+        name: str, func: Callable[[argparse.Namespace], int], about: str, nucleus: str | None
+    ) -> tuple[argparse.ArgumentParser, Group]:
+        p = sub.add_parser(name, allow_abbrev=False, help=about)
+        p.set_defaults(func=func)
+        p.add_argument("nucleus", help=nucleus)
+        return p, p.add_argument_group("advanced", "comparisons with KSHELL or CoSMo, long runs")
+
+    xml = "or a CoSMo system file ending in .xml"
+    lv, adv = command("levels", _cmd_levels, "lowest levels of a nucleus", f"e.g. 24Mg, {xml}")
+    _system_args(lv, adv)
+    _nev_arg(lv)
+    _cosmo_system_arg(lv)
+    _solver_args(lv, adv)
+    _output_args(lv)
+
+    about = "B(E2) or B(M1) among the lowest levels"
+    _operator_command_args(*command("transitions", _cmd_transitions, about, None))
+
+    about = "one-nucleon addition or removal strength, resolved and as strength functions"
+    tr, adv = command("transfer", _cmd_transfer, about, "initial nucleus (A)")
+    tr.add_argument("final", help="final nucleus (A + 1 or A - 1)")
+    _system_args(tr, adv)
+    _solver_args(tr, adv)
+    _transfer_args(tr)
+
+    about = "predict device memory and fit a levels run to GPUs (no tables are built)"
+    pl, adv = command("plan", _cmd_plan, about, f"e.g. 56Ni, {xml}")
+    _system_args(pl, adv)
+    _nev_arg(pl)
+    _cosmo_system_arg(pl)
+    _solver_args(pl, adv, sizing_only=True)
+    _gpu_args(pl)
+
+    about = "Lanczos strength function from the ground state"
+    st, adv = command("strength", _cmd_strength, about, None)
+    _operator_command_args(st, adv)
+    st.add_argument("--steps", type=_nonnegative, default=100)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Entry point of the ``cosmo-gpu`` command."""
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    if slurm_world()[1] > 1:  # every rank would run the whole command otherwise
+        if args.command != "levels":
+            parser.error(f"{args.command} runs as one task; only levels runs on several GPUs")
+        if args.matvec != "gpu":
+            parser.error("several tasks in this srun step: use --matvec gpu (one per GPU)")
+    try:  # bad input (space, Hamiltonian, parity, truncation, file) is a usage error: exit 2
+        return int(args.func(args))
+    except (ValueError, FileNotFoundError, NotImplementedError) as e:
+        parser.error(str(e))
