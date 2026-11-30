@@ -204,6 +204,11 @@ def jplus_terms(basis: MBasis) -> OperatorTerms:
 def jplus_csr(basis: MBasis) -> tuple[sp.csr_matrix, MBasis]:
     """J+ from ``basis`` (total 2M) to the basis with total 2M + 2, which is also returned."""
     up = build_mbasis(
-        basis.space, basis.protons, basis.neutrons, basis.m2 + 2, basis.parity, basis.truncation
+        basis.space,
+        basis.protons,
+        basis.neutrons,
+        basis.m2 + 2,
+        parity=basis.parity,
+        truncation=basis.truncation,
     )
     return build_operator(up, basis, jplus_terms(basis)), up

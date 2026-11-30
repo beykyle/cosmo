@@ -26,7 +26,7 @@ CASES = [
 
 def _setup(case):
     nuc, space, ham, parity, hw = case
-    return setup_system(nuc, space, ham, parity, hw=hw)
+    return setup_system(nuc, space, ham, parity=parity, hw=hw)
 
 
 @pytest.mark.parametrize("case", CASES, ids=[c[0] for c in CASES])

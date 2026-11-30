@@ -35,7 +35,7 @@ def basis_at(
         trunc = make_truncation(
             template.space, P.n_particles, N.n_particles, trunc.hw, trunc.occupation
         )
-    return build_mbasis(template.space, P, N, m2, parity, trunc)
+    return build_mbasis(template.space, P, N, m2, parity=parity, truncation=trunc)
 
 
 def total_strength(

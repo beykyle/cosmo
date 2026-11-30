@@ -117,7 +117,9 @@ def test_macfarlane_french_18o_to_19o(orbit: int):
     direct = 0.0
     for x in np.flatnonzero(space.morb_orbit == orbit):
         m2 = int(space.morb_m2[x])
-        dst = build_mbasis(space, i.basis.protons, finals[0].basis.neutrons, i.basis.m2 + m2, 1)
+        dst = build_mbasis(
+            space, i.basis.protons, finals[0].basis.neutrons, i.basis.m2 + m2, parity=1
+        )
         v = creation_matrix(space, orbit, m2, False, dst, i.basis) @ i.vector
         direct += float(v @ v)
     assert direct == pytest.approx(holes, abs=SUM_TOL)

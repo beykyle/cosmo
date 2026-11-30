@@ -265,6 +265,7 @@ def build_mbasis(
     protons: SpeciesBasis,
     neutrons: SpeciesBasis,
     m2: int,
+    *,
     parity: int | None = None,
     truncation: Truncation | None = None,
 ) -> MBasis:
@@ -341,6 +342,7 @@ def build_basis(
     space: ModelSpace,
     z_val: int,
     n_val: int,
+    *,
     m2: int | None = None,
     parity: int | None = None,
     truncation: Truncation | None = None,
@@ -354,4 +356,4 @@ def build_basis(
     protons = build_species_basis(space, z_val, cap_p)
     neutrons = build_species_basis(space, n_val, cap_n)
     m2 = (z_val + n_val) % 2 if m2 is None else m2
-    return build_mbasis(space, protons, neutrons, m2, parity, truncation)
+    return build_mbasis(space, protons, neutrons, m2, parity=parity, truncation=truncation)

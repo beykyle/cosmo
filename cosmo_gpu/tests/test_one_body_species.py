@@ -23,8 +23,12 @@ from .reference import OperatorTerms, build_operator
 def bases() -> tuple[MBasis, MBasis]:
     """spsdpf Z = N = 2: 0-2ħω positive parity and 1ħω negative parity."""
     space = load_model_space("spsdpf")
-    plus = build_basis(space, 2, 2, 0, 1, make_truncation(space, 2, 2, (0, 2), ()))
-    minus = build_basis(space, 2, 2, 0, -1, make_truncation(space, 2, 2, (1, 1), ()))
+    plus = build_basis(
+        space, 2, 2, m2=0, parity=1, truncation=make_truncation(space, 2, 2, (0, 2), ())
+    )
+    minus = build_basis(
+        space, 2, 2, m2=0, parity=-1, truncation=make_truncation(space, 2, 2, (1, 1), ())
+    )
     assert plus.protons.dets.shape != minus.protons.dets.shape  # the species bases differ
     return plus, minus
 

@@ -29,7 +29,7 @@ def test_dimension_matches_cosmo_file(path: Path):
         if (s.hw or s.occupation)
         else None
     )
-    basis = build_basis(s.space, s.z_val, s.n_val, s.m2, s.parity, trunc)
+    basis = build_basis(s.space, s.z_val, s.n_val, m2=s.m2, parity=s.parity, truncation=trunc)
     assert basis.dim == s.cosmo_dimension
 
 

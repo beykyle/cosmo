@@ -860,7 +860,12 @@ def _jplus_parts(basis: MBasis) -> _Parts:
     """J+ from ``basis`` (2M) to the basis with 2M + 2: the arguments of ``assemble``."""
     space = basis.space
     up = build_mbasis(
-        space, basis.protons, basis.neutrons, basis.m2 + 2, basis.parity, basis.truncation
+        space,
+        basis.protons,
+        basis.neutrons,
+        basis.m2 + 2,
+        parity=basis.parity,
+        truncation=basis.truncation,
     )
     terms = [
         (k + 1, k, jplus_coefficient(int(space.morb_j2[k]), int(space.morb_m2[k])))

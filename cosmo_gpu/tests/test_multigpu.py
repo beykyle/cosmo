@@ -270,8 +270,12 @@ def test_distributed_transfer_matches_single_gpu(comm):
     from cosmo_gpu.truncation import make_truncation
 
     space = load_model_space("spsdpf")
-    lo = build_basis(space, 12, 12, 0, 1, make_truncation(space, 12, 12, (0, 0)))
-    hi = build_basis(space, 12, 13, 1, -1, make_truncation(space, 12, 13, (1, 1)))
+    lo = build_basis(
+        space, 12, 12, m2=0, parity=1, truncation=make_truncation(space, 12, 12, (0, 0))
+    )
+    hi = build_basis(
+        space, 12, 13, m2=1, parity=-1, truncation=make_truncation(space, 12, 13, (1, 1))
+    )
     _, inter = _system(MG24)  # any interaction gives the costs used to deal the blocks
     o_lo, b_lo = dealt_order(hamiltonian_tables(lo, inter), comm.size)
     o_hi, b_hi = dealt_order(hamiltonian_tables(hi, inter), comm.size)
@@ -305,8 +309,12 @@ def test_distributed_one_nucleon_matches_single_gpu(comm):
     from cosmo_gpu.truncation import make_truncation
 
     space = load_model_space("spsdpf")
-    lo = build_basis(space, 12, 12, 0, 1, make_truncation(space, 12, 12, (0, 0)))
-    hi = build_basis(space, 12, 13, 1, -1, make_truncation(space, 12, 13, (1, 1)))
+    lo = build_basis(
+        space, 12, 12, m2=0, parity=1, truncation=make_truncation(space, 12, 12, (0, 0))
+    )
+    hi = build_basis(
+        space, 12, 13, m2=1, parity=-1, truncation=make_truncation(space, 12, 13, (1, 1))
+    )
     _, inter = _system(MG24)
     gs = block_lanczos(CudaOperator(hamiltonian_tables(lo, inter)).matvec, lo.dim, 1, CupyBackend())
     psi = cp.asnumpy(gs.eigenvectors)

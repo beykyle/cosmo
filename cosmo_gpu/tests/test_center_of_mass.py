@@ -21,7 +21,9 @@ def spsdpf():
 
 
 def _dense(space, op, hw, parity, m2=0):
-    b = build_basis(space, 6, 6, m2, parity, make_truncation(space, 6, 6, hw, ()))
+    b = build_basis(
+        space, 6, 6, m2=m2, parity=parity, truncation=make_truncation(space, 6, 6, hw, ())
+    )
     return b, expand_to_csr(hamiltonian_tables(b, op)).toarray()
 
 
@@ -42,7 +44,9 @@ def test_cm_spectrum_in_a_complete_1hw_space(spsdpf):
     np.testing.assert_allclose(ev, np.round(ev), atol=1e-9)
     assert set(np.round(ev).astype(int).tolist()) == {0, 12}
     d0 = [
-        build_basis(spsdpf, 6, 6, m2, 1, make_truncation(spsdpf, 6, 6, (0, 0), ())).dim
+        build_basis(
+            spsdpf, 6, 6, m2=m2, parity=1, truncation=make_truncation(spsdpf, 6, 6, (0, 0), ())
+        ).dim
         for m2 in (0, 2)
     ]
     assert int(np.sum(np.round(ev) == 12)) == d0[0] + 2 * d0[1]
@@ -64,8 +68,8 @@ def test_levels_report_h_and_n_cm(spsdpf):
     """FSU9 carries its Lawson term (spsdpfcm.int): N_cm is reported, a second one refused.
     (The --lawson path on a Hamiltonian without one is covered by the KSHELL .snt cases.)"""
     with pytest.raises(ValueError, match="already carries"):
-        compute_levels("12C", "spsdpf", "fsu9", 4, -1, hw=(1, 1), beta_cm=10.0)
-    lev = compute_levels("12C", "spsdpf", "fsu9", 4, -1, hw=(1, 1))
+        compute_levels("12C", "spsdpf", "fsu9", 4, parity=-1, hw=(1, 1), beta_cm=10.0)
+    lev = compute_levels("12C", "spsdpf", "fsu9", 4, parity=-1, hw=(1, 1))
     assert lev.n_cm is not None
     assert float(np.max(np.abs(lev.n_cm))) < 1e-3  # low states have the CM at rest
 
@@ -82,7 +86,7 @@ def test_spsdpf_cm_file_equals_the_coreless_operator(spsdpf):
     one = dataclasses.replace(spec, files=(dataclasses.replace(cm, spe_scale=1, tbme_scale=1),))
     mine = cm_interaction(spsdpf)
     for z, n in ((2, 2), (8, 9)):  # 4He, 17O 1hw-
-        b = build_basis(spsdpf, z, n, None, -1, make_truncation(spsdpf, z, n, (1, 1)))
+        b = build_basis(spsdpf, z, n, parity=-1, truncation=make_truncation(spsdpf, z, n, (1, 1)))
         x = np.random.default_rng(2).standard_normal((3, b.dim))
         got = hamiltonian_operator(b, mine).matvec(x)
         want = hamiltonian_operator(b, to_mscheme(read_interaction(one, spsdpf, z + n))).matvec(x)
@@ -90,7 +94,7 @@ def test_spsdpf_cm_file_equals_the_coreless_operator(spsdpf):
 
 
 def _o_dense(space, z, n, parity, hw, rules=()):
-    b = build_basis(space, z, n, None, parity, make_truncation(space, z, n, hw, rules))
+    b = build_basis(space, z, n, parity=parity, truncation=make_truncation(space, z, n, hw, rules))
     return b, expand_to_csr(hamiltonian_tables(b, cm_interaction(space))).toarray()
 
 
@@ -107,7 +111,7 @@ def test_core_fold_equals_the_strasbourg_com_int():
     one = dataclasses.replace(spec, files=(dataclasses.replace(com, spe_scale=1, tbme_scale=1),))
     mine = cm_interaction(space)
     for z, n in ((2, 2), (6, 7)):  # 8Be, 17O 1hw-
-        b = build_basis(space, z, n, None, -1, make_truncation(space, z, n, (1, 1)))
+        b = build_basis(space, z, n, parity=-1, truncation=make_truncation(space, z, n, (1, 1)))
         theirs = to_mscheme(read_interaction(one, space, z + n))
         x = np.random.default_rng(1).standard_normal((3, b.dim))
         got = hamiltonian_operator(b, mine).matvec(x)
@@ -152,8 +156,8 @@ def test_builtin_lawson_terms():
     assert load_hamiltonian_spec("fsux", "spsdpfg9").lawson == 10.0
     assert load_hamiltonian_spec("usdb", "sd").builtin_lawson == 0.0
     with pytest.raises(ValueError, match="already carries a Lawson term"):
-        compute_levels("17O", "psdpf", "psdpf", 2, -1, hw=(1, 1), beta_cm=5.0)
-    lev = compute_levels("17O", "psdpf", "psdpf", 6, -1, hw=(1, 1))
+        compute_levels("17O", "psdpf", "psdpf", 2, parity=-1, hw=(1, 1), beta_cm=5.0)
+    lev = compute_levels("17O", "psdpf", "psdpf", 6, parity=-1, hw=(1, 1))
     assert lev.n_cm is not None
     assert float(np.abs(lev.n_cm[:3]).max()) < 1e-2  # the lowest states are not spurious
 
@@ -163,7 +167,9 @@ def test_cm_spectrum_in_complete_0_to_2hw_spaces():
     space = load_model_space("spsdpf")
     O = cm_interaction(space)
     for z, n, a in ((2, 2, 4), (8, 8, 16)):
-        b = build_basis(space, z, n, 0, 1, make_truncation(space, z, n, (0, 2), ()))
+        b = build_basis(
+            space, z, n, m2=0, parity=1, truncation=make_truncation(space, z, n, (0, 2), ())
+        )
         ev = sla.eigvalsh(expand_to_csr(hamiltonian_tables(b, O)).toarray())
         np.testing.assert_allclose(ev, np.round(ev), atol=1e-9)
         assert set(np.round(ev).astype(int).tolist()) <= {0, a, 2 * a}
@@ -208,7 +214,7 @@ def test_other_catalogue_cm_files_equal_the_folded_operator(ham, space_name, nuc
     assert spec.builtin_lawson == cm[0].tbme_scale > 0
     one = dataclasses.replace(spec, files=(dataclasses.replace(cm[0], spe_scale=1, tbme_scale=1),))
     z, n = nucleus
-    b = build_basis(space, z, n, None, parity, make_truncation(space, z, n, hw))
+    b = build_basis(space, z, n, parity=parity, truncation=make_truncation(space, z, n, hw))
     x = np.random.default_rng(3).standard_normal((3, b.dim))
     got = hamiltonian_operator(b, cm_interaction(space)).matvec(x)
     want = hamiltonian_operator(b, to_mscheme(read_interaction(one, space, z + n))).matvec(x)

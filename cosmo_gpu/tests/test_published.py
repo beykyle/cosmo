@@ -25,7 +25,7 @@ BINDING = [
 
 
 def _be(nucleus: str, parity: int) -> float:
-    lev = compute_levels(nucleus, "psdpf", "psdpf", 1, parity, hw=(0, 0))
+    lev = compute_levels(nucleus, "psdpf", "psdpf", 1, parity=parity, hw=(0, 0))
     return -float(lev.energies[0])
 
 
@@ -54,8 +54,8 @@ def test_shell_gaps(binding):
 
 def test_40ca_first_negative_parity_0():
     """The predicted 0- of 40Ca (p and sd full, sd->fp 1p1h): 5.37 MeV above the 0+ g.s."""
-    gs = compute_levels("40Ca", "psdpf", "psdpf", 1, 1, hw=(0, 0))
-    neg = compute_levels("40Ca", "psdpf", "psdpf", 10, -1, hw=(1, 1))
+    gs = compute_levels("40Ca", "psdpf", "psdpf", 1, parity=1, hw=(0, 0))
+    neg = compute_levels("40Ca", "psdpf", "psdpf", 10, parity=-1, hw=(1, 1))
     zero = [e for e, j in zip(neg.energies, neg.spins, strict=True) if abs(j) < 1e-6]
     assert zero
     assert zero[0] - gs.energies[0] == pytest.approx(5.37, abs=0.005)
