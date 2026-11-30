@@ -187,26 +187,16 @@ def _shared_dir(comm, tmp_path_factory, name: str) -> Path:
 
 
 CR48 = ("48Cr", "fp", "kb3g", None, None)
-F72 = "0f5,1p3,1p1:pn:0:2"  # at most two nucleons outside 0f7/2
 
 
-def test_warm_start_from_truncation_and_vectors(comm, tmp_path_factory):
+def test_solve_and_vectors(comm, tmp_path_factory):
     from cosmo_gpu.distributed_cuda import solve_distributed
     from cosmo_gpu.onthefly_cuda import hamiltonian_cuda
 
     basis, inter = _system(CR48)
     out = _shared_dir(comm, tmp_path_factory, "vectors")
-    cold = solve_distributed(basis, inter, 6, SolverOptions(tol=1e-9), comm=comm)
-    warm = solve_distributed(
-        basis,
-        inter,
-        6,
-        SolverOptions(tol=1e-9, start_rejections=(F72,)),
-        RunOptions(vectors=out),
-        comm,
-    )
-    assert warm.converged
-    np.testing.assert_allclose(warm.energies, cold.energies, atol=1e-9)
+    res = solve_distributed(basis, inter, 6, SolverOptions(tol=1e-9), RunOptions(vectors=out), comm)
+    assert res.converged
     # reassemble the shards and check them as eigenvectors of the single-GPU H
     from cosmo_gpu.distributed import read_vectors
 
@@ -249,45 +239,19 @@ def test_more_ranks_than_blocks_with_work_is_refused_on_every_rank(comm, monkeyp
 
 
 def test_failure_on_one_rank_raises_on_every_rank(comm, monkeypatch):
-    """The warm start failing on rank 1 only: every rank raises the same error (no hang)."""
+    """The table build failing on rank 1 only: every rank raises the same error (no hang)."""
     from cosmo_gpu import distributed_cuda as dc
-    from cosmo_gpu.start_vectors import window_start as real
+    from cosmo_gpu.operator_tables import hamiltonian_tables as real
 
     def flaky(*args, **kw):
         if comm.rank == 1:
             raise MemoryError("injected on rank 1")
         return real(*args, **kw)
 
-    monkeypatch.setattr(dc, "window_start", flaky)
+    monkeypatch.setattr(dc, "hamiltonian_tables", flaky)
     basis, inter = _system(CR48)
-    with pytest.raises(RuntimeError, match=r"the warm start failed on rank\(s\) \[1\]"):
-        dc.solve_distributed(basis, inter, 6, SolverOptions(start_rejections=(F72,)), comm=comm)
-
-
-def test_resume_with_nothing_to_resume_keeps_the_warm_start(comm, tmp_path_factory, monkeypatch):
-    """--resume on a directory without a usable generation starts from the warm-start window."""
-    from cosmo_gpu import distributed_cuda as dc
-
-    calls: list[int] = []
-    from cosmo_gpu.start_vectors import window_start as real
-
-    def counted(*args, **kw):
-        calls.append(1)
-        return real(*args, **kw)
-
-    monkeypatch.setattr(dc, "window_start", counted)
-    shared = _shared_dir(comm, tmp_path_factory, "resume-warm")
-    basis, inter = _system(CR48)
-    res = dc.solve_distributed(
-        basis,
-        inter,
-        6,
-        SolverOptions(tol=1e-9, start_rejections=(F72,)),
-        RunOptions(shared, True, 3600.0),
-        comm,
-    )
-    assert res.converged
-    assert calls == [1]
+    with pytest.raises(RuntimeError, match=r"building the H tables failed on rank\(s\) \[1\]"):
+        dc.solve_distributed(basis, inter, 6, SolverOptions(), comm=comm)
 
 
 def test_distributed_transfer_matches_single_gpu(comm):

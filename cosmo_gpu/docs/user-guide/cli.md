@@ -64,9 +64,6 @@ eigenvectors (Ritz vectors).
 `--ncv N`
 : Lanczos basis size before a restart (default about 6 per state).
 
-`--start-hw MIN:MAX`, `--start-rejection ...`
-: Warm start: begin from the lowest states of a smaller truncation (see {doc}`gpu-runs`).
-
 Too small a basis makes restarts stall; the code warns before it starts.
 
 ### Advanced options

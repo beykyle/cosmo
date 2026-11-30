@@ -3,10 +3,9 @@
 # continue after a time limit (it resumes from CKPT_DIR when a state is there). Submit from
 # cosmo_gpu/ (.venv-gpu must exist: run slurm/gpu_tests.sb once), e.g.
 #   sbatch --gpus-per-node=8 --ntasks-per-node=8 slurm/levels.sb CKPT_DIR \
-#     56Ni fp gx1a -n 10 --start-rejection 0f5,1p3,1p1:pn:0:5 --max-restarts 20000
+#     56Ni fp gx1a -n 10 --max-restarts 20000
 # The arguments after CKPT_DIR go to cosmo-gpu levels. Useful options: --ncv, --n-keep,
-# --criterion {residual,eigenvalue}, --start-hw MIN:MAX, --start-rejection ..., --vectors DIR,
-# --checkpoint-every SECONDS.
+# --criterion {residual,eigenvalue}, --vectors DIR, --checkpoint-every SECONDS.
 #SBATCH --job-name=levels-mgpu
 #SBATCH --nodes=1
 #SBATCH --ntasks-per-node=4

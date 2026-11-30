@@ -54,9 +54,6 @@ class SolverOptions:
         values move by less than ``tol`` (absolute) between successive block steps. It does not
         check residuals, so a pair whose Ritz value stalls stops unconverged and copies of a
         level more degenerate than ``block`` can be missing.
-    start_hw, start_rejections
-        Warm start from the lowest states of a smaller truncation: its Nħω window and/or
-        occupation windows. The caller builds the block and passes it as ``start``.
     max_restarts
         Give up (``converged=False``) after this many restarts.
     """
@@ -66,19 +63,12 @@ class SolverOptions:
     ncv: int | None = None
     n_keep: int | None = None
     criterion: str = "residual"
-    start_hw: tuple[int, int] | None = None
-    start_rejections: tuple[str, ...] = ()
     max_restarts: int = 1000
 
     def __post_init__(self) -> None:
         if self.criterion not in ("residual", "eigenvalue"):
             msg = f"criterion must be 'residual' or 'eigenvalue', not {self.criterion!r}"
             raise ValueError(msg)
-
-    @property
-    def warm_start(self) -> bool:
-        """Whether the start block comes from a smaller truncation."""
-        return self.start_hw is not None or bool(self.start_rejections)
 
 
 @dataclass
@@ -284,32 +274,6 @@ def _thick_restart(
     T[:p, p : p + b] = coupling.T
 
 
-# random share of each warm-start row, relative to its norm: at 1e-6 other J entered so slowly
-# that runs stopped on the start's J alone; 1e-1 needed the fewest matvecs of 1e-6 ... 1e-1
-START_NOISE = 1e-1
-
-
-def _seeded(start: Array, b: int, dim: int, backend: VectorBackend, seed: int) -> Array:
-    """Return ``start`` plus a seeded random block of ``START_NOISE`` times each row's norm.
-
-    Start vectors from a smaller truncation have good J (and T), and H conserves both, so a
-    Krylov space built from them reaches other J only through the random share, which must
-    be large enough for those J to grow before the start's own levels converge. Rows that
-    are zero become fully random. ``block_lanczos`` also refuses the eigenvalue criterion's
-    "settled" before the first thick restart of a warm start.
-    """
-    if start.shape[0] != b:
-        msg = f"the start block has {start.shape[0]} rows; the Lanczos block is {b}"
-        raise ValueError(msg)
-    noise = backend.random(b, dim, seed)
-    s2 = np.diag(backend.inner(start, start))
-    n2 = np.diag(backend.inner(noise, noise))
-    scale = np.where(s2 > 0, START_NOISE * np.sqrt(s2 / n2), 1.0 / np.sqrt(n2))
-    x0 = backend.combine(np.eye(b), start)  # a copy: the caller's block stays unchanged
-    backend.subtract_combine(x0, -np.diag(scale), noise)
-    return x0
-
-
 def _initial_basis(
     V: Array,
     T: NDArray[np.float64],
@@ -327,9 +291,11 @@ def _initial_basis(
     Returns the basis size, the matvec count and the first restart index.
     """
     if resume is None:
-        x0 = (
-            backend.random(b, dim, seed) if start is None else _seeded(start, b, dim, backend, seed)
-        )
+        if start is not None and start.shape[0] != b:
+            msg = f"the start block has {start.shape[0]} rows; the Lanczos block is {b}"
+            raise ValueError(msg)
+        # a copy of ``start``: the caller's block stays unchanged
+        x0 = backend.random(b, dim, seed) if start is None else backend.combine(np.eye(b), start)
         V[:b], _, _ = _orthonormalize(x0, V, 0, backend, seed + 1, dim, scratch)
         return b, 0, 0
     k = resume.k
@@ -452,12 +418,12 @@ def block_lanczos(
     backend
         Vector backend holding all ``dim``-sized arrays.
     opts
-        ``SolverOptions`` (default ``SolverOptions()``). Its warm-start fields are the
-        caller's: pass the block as ``start``.
+        ``SolverOptions`` (default ``SolverOptions()``).
     seed
         Seed of the random start block and of replacement directions.
     start
-        Optional ``(b, dim)`` start block, mixed with a random share (``START_NOISE``).
+        Optional ``(b, dim)`` start block, used as given (rows it loses to rank deficiency are
+        replaced by random directions); default a seeded random block.
     history
         Optional callback ``history(n_matvec, ritz_values, residuals)`` for the wanted pairs,
         called before each restart and at the end.
@@ -477,7 +443,6 @@ def block_lanczos(
     b, tol, n_keep, max_restarts = o.block, o.tol, o.n_keep, o.max_restarts
     by_eigenvalue = o.criterion == "eigenvalue"
     ncv = _basis_size(nev, b, dim, o.ncv)
-    warm = start is not None and resume is None
 
     V = backend.zeros(ncv, dim)  # no host-memory variant: a basis too large needs more GPUs
     scratch = backend.zeros(b, dim)
@@ -501,13 +466,7 @@ def block_lanczos(
             fresh_in_cycle |= n_fresh > 0
             if by_eigenvalue and k >= nev:
                 now = sla.eigvalsh(T[:k, :k])[:nev]
-                # a warm start reaches other J only through its random share: Ritz values of
-                # the start's sector can settle before the others have entered
-                settled = (
-                    last is not None
-                    and float(np.max(np.abs(now - last))) < tol
-                    and not (warm and restart == 0)
-                )
+                settled = last is not None and float(np.max(np.abs(now - last))) < tol
                 last = now
             if k + b > ncv or settled:
                 break
