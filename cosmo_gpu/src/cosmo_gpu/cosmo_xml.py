@@ -13,8 +13,8 @@ embedded ``<valencespace>`` and ``<hamiltonian>`` plus one or more ``<system>`` 
 Rejection orbitals are matched by their CoSMo ``index``, and ``type`` selects protons (``p``),
 neutrons (``n``, also when ``type`` is absent) or both (``pn``), as in ``XsysmbsOMP``. Missing
 attributes follow CoSMo: ``Zv``/``Nv`` fall back to ``Av`` and ``Tz``, ``Jz`` to A mod 2, and a
-missing ``NMAX`` or ``HWMAX`` is an error. CoSMo's ``<matrix JJ=...>`` J^2 shift and the
-``<system hwmax>`` form are not supported.
+missing ``NMAX`` or ``HWMAX`` is an error. CoSMo's ``<matrix JJ=...>`` J^2 and
+``<matrix TT=...>`` T^2 shifts and the ``<system hwmax>`` form are not supported.
 """
 
 from __future__ import annotations
@@ -152,7 +152,7 @@ def read_cosmo_xml(
     ValueError
         If the file lacks a valence space, Hamiltonian or the requested system.
     NotImplementedError
-        For CoSMo's ``<matrix JJ=...>`` J^2 shift.
+        For CoSMo's ``<matrix JJ=...>`` J^2 or ``<matrix TT=...>`` T^2 shift.
     """
     root = _parse(path)
     vs = root.find("valencespace")
@@ -168,12 +168,18 @@ def read_cosmo_xml(
         msg = f"{path.name}: choose one system (found {names})"
         raise ValueError(msg)
     sysnode = systems[0]
-    matrix_lawson = 0.0
-    for m in sysnode.findall("matrix"):
-        if float(m.get("JJ", "0")) != 0.0:
-            msg = f"{path.name}: the <matrix JJ=...> J^2 shift is not supported"
-            raise NotImplementedError(msg)
-        matrix_lawson = matrix_lawson or float(m.get("Lawson", "0") or 0.0)
+    matrices = sysnode.findall("matrix")
+    for m in matrices:
+        for attr, what in (("JJ", "J^2"), ("TT", "T^2")):
+            if float(m.get(attr, "0") or 0.0) != 0.0:
+                msg = f"{path.name}: the <matrix {attr}=...> {what} shift is not supported"
+                raise NotImplementedError(msg)
+    hamiltonian = parse_hamiltonian(ham, interactions_dir)
+    # CoSMo (xReadSPInt) takes Lawson from the first <matrix> whenever it has the attribute,
+    # even "0", and from <hamiltonian> otherwise
+    matrix_lawson = matrices[0].get("Lawson") if matrices else None
+    if matrix_lawson is not None:
+        hamiltonian = dataclasses.replace(hamiltonian, lawson=float(matrix_lawson or 0.0))
     if sysnode.get("hwmax") is not None or sysnode.find("hwmax") is not None:
         msg = f"{path.name}: the <system hwmax> form is not supported; use <hwrejection>"
         raise NotImplementedError(msg)
@@ -198,7 +204,7 @@ def read_cosmo_xml(
     return CosmoSystem(
         name=sysnode.get("name", ""),
         space=space,
-        hamiltonian=_with_matrix_lawson(parse_hamiltonian(ham, interactions_dir), matrix_lawson),
+        hamiltonian=hamiltonian,
         z_val=z_val,
         n_val=n_val,
         m2=spin2(jz) if jz is not None else (z_val + n_val) % 2,  # CoSMo: Jz = spin(A % 2)
@@ -208,8 +214,3 @@ def read_cosmo_xml(
         cosmo_dimension=_dimension(sysnode),
         cosmo_states=states,
     )
-
-
-def _with_matrix_lawson(spec: HamiltonianSpec, beta: float) -> HamiltonianSpec:
-    """CoSMo takes ``Lawson`` from ``<matrix>`` if set there, else from ``<hamiltonian>``."""
-    return dataclasses.replace(spec, lawson=beta) if beta else spec
