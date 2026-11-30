@@ -226,3 +226,32 @@ def test_transfer_rejects_nev(capsys: pytest.CaptureFixture[str]):
             main(["transfer", "20Ne", "21Ne", "sd", "usdb", flag, "3"])
         assert e.value.code == 2
         assert "unrecognized arguments" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["levels", "20Ne", "sd", "usdb", "-n", "0"],
+        ["levels", "20Ne", "sd", "usdb", "-n", "-2"],
+        ["levels", "20Ne", "sd", "usdb", "--block", "0"],
+        ["levels", "20Ne", "sd", "usdb", "--ncv", "0"],
+        ["levels", "20Ne", "sd", "usdb", "--n-keep", "0"],
+        ["levels", "20Ne", "sd", "usdb", "--max-restarts", "-1"],
+        ["levels", "20Ne", "sd", "usdb", "-n", "two"],
+        ["transfer", "20Ne", "21Ne", "sd", "usdb", "--resolved", "-1"],
+        ["transfer", "20Ne", "21Ne", "sd", "usdb", "--initial", "0"],
+        ["transfer", "20Ne", "21Ne", "sd", "usdb", "--steps", "-1"],
+        ["strength", "20Ne", "sd", "usdb", "--steps", "-1"],
+        ["plan", "20Ne", "sd", "usdb", "--block", "0"],
+        ["plan", "20Ne", "sd", "usdb", "--gpus", "0,2"],
+        ["plan", "20Ne", "sd", "usdb", "--gpus", "2,x"],
+    ],
+)
+def test_counts_out_of_range_are_usage_errors(argv: list[str], capsys: pytest.CaptureFixture[str]):
+    """Counts are checked when parsed, with argparse's message and exit 2."""
+    with pytest.raises(SystemExit) as e:
+        main(argv)
+    assert e.value.code == 2
+    err = capsys.readouterr().err
+    assert "error: argument" in err
+    assert "integer" in err
