@@ -18,7 +18,7 @@ import hashlib
 import os
 import signal
 import time
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import cupy as cp
@@ -39,7 +39,6 @@ from cosmo_gpu.distributed import (
     DistributedOperator,
     Layout,
     RunOptions,
-    all_ok,
     check_rank_count,
     cost_layout,
     dealt_order,
@@ -172,7 +171,7 @@ class DistributedResult:
     converged: bool
     n_matvec: int
     timings: dict[str, float]
-    info: dict[str, float] = field(default_factory=dict)
+    info: dict[str, float]
 
 
 def distributed_cuda_operator(
@@ -180,8 +179,11 @@ def distributed_cuda_operator(
     comm: NcclComm,
     src: Layout,
     dst: Layout,
-) -> tuple[DistributedOperator, CudaOperator]:
-    """Upload this rank's share of ``tables_full`` and wrap it in the ring operator."""
+) -> tuple[DistributedOperator, int]:
+    """Upload this rank's share of ``tables_full`` and wrap it in the ring operator.
+
+    Also returns the bytes of the uploaded tables.
+    """
     d0, d1 = dst.blocks(comm.rank)
     op = guarded(  # out of device memory on one rank: every rank raises
         comm,
@@ -190,7 +192,7 @@ def distributed_cuda_operator(
             restrict_tables(tables_full, d0, d1), dst_blocks=(d0, d1), src_bounds=src.bounds
         ),
     )
-    return DistributedOperator(op, comm, src, dst, xp=cp), op
+    return DistributedOperator(op, comm, src, dst, xp=cp), op.device_bytes
 
 
 def _spins(
@@ -202,7 +204,7 @@ def _spins(
     device memory beyond the solve.
     """
     tj, _ = guarded(comm, "building the J+ tables", lambda: jplus_tables(basis))
-    J, jop = distributed_cuda_operator(tj, comm, layout, cost_layout(tj, comm.size))
+    J, jplus_bytes = distributed_cuda_operator(tj, comm, layout, cost_layout(tj, comm.size))
     del tj
     sq = np.zeros((2, vecs.shape[0]))
     for a in range(0, vecs.shape[0], block):
@@ -211,7 +213,7 @@ def _spins(
         sq[0, a : a + block] = cp.asnumpy(cp.einsum("ij,ij->i", jp, jp))
         sq[1, a : a + block] = cp.asnumpy(cp.einsum("ij,ij->i", v, v))
     sums = comm.allreduce(sq)
-    return j_from_squares(sums[0], sums[1], basis.m2), jop.device_bytes
+    return j_from_squares(sums[0], sums[1], basis.m2), jplus_bytes
 
 
 def _check_memory(ncv: int, block: int, layout: Layout, comm: NcclComm) -> None:
@@ -248,40 +250,30 @@ def _start_shard(
     return cp.asarray(shard)
 
 
-def _plan_basis(nev: int, dim: int, opts: SolverOptions, layout: Layout, comm: NcclComm) -> int:
-    """Return the basis size after checking that it fits; rank 0 reports and warns."""
-    ncv, kept = planned_basis(nev, opts.block, dim, opts.ncv, opts.n_keep)
-    _check_memory(ncv, opts.block, layout, comm)
-    warn = cliff_warning(nev, opts.block, dim, ncv, opts.n_keep)
-    if comm.rank == 0:
-        print(f"# Lanczos basis {ncv} vectors, {kept} kept at restart")
-        if warn:
-            print(f"# WARNING: {warn}", flush=True)
-    return ncv
-
-
 def _dealt_tables(
-    basis: MBasis, inter: MSchemeInteraction, n_ranks: int
-) -> tuple[OperatorTables, NDArray[np.int64], NDArray[np.int64]]:
-    """H's tables with the blocks dealt to ``n_ranks`` and renumbered; the order and bounds."""
-    th = hamiltonian_tables(basis, inter)
-    order, bounds = dealt_order(th, n_ranks)  # every ring step balanced (see dealt_order)
-    return permute_tables(th, order), order, bounds
+    basis: MBasis, inter: MSchemeInteraction, comm: NcclComm
+) -> tuple[OperatorTables, Layout, NDArray[np.int64]]:
+    """H's tables with the blocks dealt to the ranks and renumbered; the layout and block order.
 
+    A build that fails on one rank (host memory) and more ranks than blocks with work raise
+    on every rank.
+    """
 
-def _rank_count_error(cost: NDArray[np.float64], n_ranks: int) -> ValueError | None:
-    """``check_rank_count``'s error, or None if every rank has work."""
-    try:
-        check_rank_count(cost, n_ranks)
-    except ValueError as e:
-        return e
-    return None
+    def build() -> tuple[OperatorTables, NDArray[np.int64], NDArray[np.int64]]:
+        th = hamiltonian_tables(basis, inter)
+        order, bounds = dealt_order(th, comm.size)  # every ring step balanced (see dealt_order)
+        return permute_tables(th, order), order, bounds
+
+    th, order, bounds = guarded(comm, "building the H tables", build)
+    guarded(comm, "checking the GPU count", lambda: check_rank_count(block_costs(th), comm.size))
+    return th, Layout(bounds, th.dst.block_offset), order
 
 
 def _resume_point(
     basis: MBasis,
     inter: MSchemeInteraction,
     nev: int,
+    ncv: int,
     opts: SolverOptions,
     run: RunOptions,
     comm: NcclComm,
@@ -291,7 +283,6 @@ def _resume_point(
     Empty when not resuming, or when no generation of this run is complete on every rank
     (rank 0 then says so: a ``--resume`` that finds nothing starts cold).
     """
-    ncv = planned_basis(nev, opts.block, basis.dim, opts.ncv, opts.n_keep)[0]
     fp = run_fingerprint(basis, inter, comm.size, opts.block, nev, ncv, opts)
     if not (run.resume and run.checkpoint):
         return fp, []
@@ -321,17 +312,16 @@ def solve_distributed(
     comm = comm or init_nccl()
     faulthandler.register(signal.SIGUSR1, all_threads=True)  # `scancel --signal=USR1` dumps stacks
     nev = min(nev, basis.dim)
+    ncv, kept = planned_basis(nev, opts.block, basis.dim, opts.ncv, opts.n_keep)
     t: dict[str, float] = {}
     t0 = time.perf_counter()
-    fp, gens = _resume_point(basis, inter, nev, opts, run, comm)
+    fp, gens = _resume_point(basis, inter, nev, ncv, opts, run, comm)
     built_offset = basis.block_offset
-    th, order, bounds = guarded(  # a host build out of memory on one rank: every rank raises
-        comm, "building the H tables", lambda: _dealt_tables(basis, inter, comm.size)
-    )
-    all_ok(comm, _rank_count_error(block_costs(th), comm.size), "checking the GPU count")
+    th, layout, order = _dealt_tables(basis, inter, comm)
     basis = th.dst  # the blocks renumbered rank by rank: vectors live in this order
-    layout = Layout(bounds, basis.block_offset)
-    ncv = planned_basis(nev, opts.block, basis.dim, opts.ncv, opts.n_keep)[0]
+    t["build_tables"] = time.perf_counter() - t0
+
+    t0 = time.perf_counter()
     meta: dict[str, object] = {
         "dim": basis.dim,
         "ranks": comm.size,
@@ -348,16 +338,22 @@ def solve_distributed(
         else None
     )
     saver, state, window = start_point(run, comm, fp, meta, gens, layout.width(comm.rank), warm)
-    H, hop = distributed_cuda_operator(th, comm, layout, layout)
+    t["start"] = time.perf_counter() - t0
+
+    t0 = time.perf_counter()
+    H, h_table_bytes = distributed_cuda_operator(th, comm, layout, layout)
     del th
-    h_table_bytes = hop.device_bytes
     cp.cuda.Device().synchronize()
     comm.barrier()
-    t["build_tables"] = time.perf_counter() - t0
+    t["upload_tables"] = time.perf_counter() - t0
 
     backend = DistributedBackend(CupyBackend(), comm, layout, built_offset, order)
-    _plan_basis(nev, basis.dim, opts, layout, comm)  # the same ncv, checked against the memory
-    del hop
+    _check_memory(ncv, opts.block, layout, comm)
+    if comm.rank == 0:
+        print(f"# Lanczos basis {ncv} vectors, {kept} kept at restart")
+        warn = cliff_warning(nev, opts.block, basis.dim, ncv, opts.n_keep)
+        if warn:
+            print(f"# WARNING: {warn}", flush=True)
     t0 = time.perf_counter()
     res = block_lanczos(
         H.matvec,
@@ -390,13 +386,12 @@ def solve_distributed(
             res.converged,
             order,
         )
-    pool = cp.get_default_memory_pool()
     info = {
         "ranks": float(comm.size),
         "local_dim": float(layout.width(comm.rank)),
         "device_table_mb": h_table_bytes / 1e6,
         "jplus_table_mb": jplus_bytes / 1e6,
-        "peak_device_gb": max(peak_solve, pool.total_bytes()) / 1e9,
+        "peak_device_gb": max(peak_solve, cp.get_default_memory_pool().total_bytes()) / 1e9,
         "matvec_calls": float(res.n_matvec // opts.block),
         "ncv": float(ncv),
     }
