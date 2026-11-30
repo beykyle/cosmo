@@ -73,16 +73,19 @@ several GPU tasks.
   `test_cosmo_xml.py`, `test_published.py`: the agreements above.
 - `test_reference_csr.py`: the brute-force stored $H$ (symmetric, commutes with $J_+$, exact
   $J$).
-- `test_operator_tables.py`, `test_transfer_tables.py`, `test_matvec_refs.py`,
-  `test_onthefly.py`: tables and the CPU kernel against the stored $H$ and frozen references.
-- `test_gpu.py`, `test_multigpu.py`, `test_distributed.py`, `test_checkpoint.py`: the GPU kernel,
-  distributed solves (also with threads standing in for GPUs) and checkpoints.
+- `test_operator_tables.py`, `test_transfer_tables.py`, `test_one_body_species.py`,
+  `test_matvec_refs.py`, `test_onthefly.py`: tables and the CPU kernel against the stored $H$
+  and frozen references.
+- `test_gpu.py`, `test_multigpu.py`, `test_distributed.py`, `test_checkpoint.py`,
+  `test_backend_memory.py`: the GPU kernel, distributed solves (also with threads standing in
+  for GPUs), checkpoints and the host-memory limit.
 - `test_lanczos.py`, `test_solver_options.py`, `test_progress.py`: the solver and its options.
 - `test_operators.py`, `test_strength.py`, `test_one_nucleon.py`, `test_spectroscopy.py`,
   `test_center_of_mass.py`: sum rules, strength functions, the dense all-states reference, the
   Lawson term.
 - `test_basis.py`, `test_truncation.py`, `test_interaction.py`, `test_snt.py`,
-  `test_modelspace.py`, `test_edge_cases.py`: inputs, basis and truncations.
+  `test_modelspace.py`, `test_input_errors.py`, `test_edge_cases.py`: inputs (including the
+  refused ones), basis and truncations.
 - `test_cli_ops.py`, `test_docs_examples.py`, `test_plan.py`: the commands, including every CPU
   example on this site.
 :::

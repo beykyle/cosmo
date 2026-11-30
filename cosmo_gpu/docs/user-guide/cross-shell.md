@@ -69,7 +69,10 @@ whose eigenvalues are $A\,N_\mathrm{cm}$, where $N_\mathrm{cm}$ counts the oscil
 the center-of-mass motion and is zero when the center of mass is in its ground state.
 `BETA_CM` is in MeV and has the same meaning as KSHELL's `beta_cm` {cite:p}`kshell`; a common
 choice is 10 MeV. The printed energies have the term subtracted, and an `N_cm` column shows
-each level's $N_\mathrm{cm}$.
+each level's $N_\mathrm{cm}$. If memory runs out while computing $N_\mathrm{cm}$ after the
+solve, the levels are printed without the column, as eigenvalues of $H + \beta_\mathrm{cm}O$.
+The peaks of `strength` and `transfer` are eigenvalues of $H + \beta_\mathrm{cm}O$ too, so their
+$E_x$ count from the lowest eigenvalue of that operator.
 
 ### Hamiltonians that already include it
 

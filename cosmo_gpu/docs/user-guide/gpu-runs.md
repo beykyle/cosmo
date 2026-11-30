@@ -41,7 +41,8 @@ whole step instead.
 
 Only `levels` runs on several GPUs. If the Lanczos basis does not fit in GPU memory, the run
 stops before the solve and says how many GPUs it needs; you can check this in advance with
-`cosmo-gpu plan` (below).
+`cosmo-gpu plan` (below). A step with more tasks on a node than visible GPUs, or with more GPUs
+than the basis has blocks with work, is refused as well.
 
 With `--vectors DIR` each rank writes its share of every eigenvector to `DIR`
 (`vectors_rank<r>.npy` with a small `.json` beside it), and rank 0 then writes `layout.npz`,
@@ -120,7 +121,6 @@ H200 hold the default settings, and 4 H200 need a smaller basis at block size 2 
 {doc}`../tutorials/05-multi-gpu`). The printed peak is an upper bound, typically 1–17% above
 the measured one.
 
-`plan` takes the system options of `levels`, the solver settings `--block`, `--ncv` and
-`--n-keep`, the GPU counts `--gpus` (default `1,2,4,8`), and either a GPU model with `--device`
-(`a100-40`, `a100-80`, `h100`, `h200`) or the memory per GPU with
-`--gpu-mem GB`. `nvidia-smi` reports memory in MiB; multiply by 1.048576×10⁻³ for GB.
+`plan` takes the system options of `levels`, the solver settings `--m2`, `--block`, `--ncv`
+and `--n-keep`, the GPU counts `--gpus` (default `1,2,4,8`), and either a GPU model with
+`--device` (`a100-40`, `a100-80`, `h100`, `h200`) or the memory per GPU with `--gpu-mem GB`. `nvidia-smi` reports memory in MiB; multiply by 1.048576×10⁻³ for GB.
