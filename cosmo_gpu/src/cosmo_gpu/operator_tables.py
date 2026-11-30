@@ -201,13 +201,45 @@ def _group_by_pair(
     return order, t_dst, t_src, row_start[:-1].copy(), row_ptr
 
 
+def _jump_entries(
+    dst: SpeciesBasis,
+    src: SpeciesBasis,
+    nm: int,
+    mode: int,
+    moves: MoveSet,
+    sel: NDArray[np.bool_],
+) -> tuple[NDArray[Any], ...]:
+    """``jump_entries`` for the moves ``sel`` of ``moves`` (all of kind ``mode``)."""
+    a, c, cls, label = moves.a[sel], moves.c[sel], moves.cls[sel], moves.label[sel]
+    order_a = np.argsort(a, kind="stable")
+    move_ptr = np.zeros(nm + 1, dtype=np.int64)
+    np.add.at(move_ptr, np.maximum(a, 0).astype(np.int64) + 1, 1)
+    move_ptr = np.cumsum(move_ptr)
+    return tuple(
+        jump_entries(
+            src.dets,
+            nm,
+            mode,
+            move_ptr,
+            c[order_a],
+            cls[order_a],
+            label[order_a],
+            dst.sorted_dets,
+            dst.det_sub,
+            dst.det_local,
+        )
+    )
+
+
 def jump_tables(
     dst: SpeciesBasis, src: SpeciesBasis, space: ModelSpace, moves: MoveSet
 ) -> JumpTables:
     """All single-move connections from ``src`` to ``dst`` determinants of one species.
 
     The moves are all pair moves ``a+_c a_a``, all ``a_a``, all ``a+_c`` or the identity; the
-    last three connect species bases of different particle number or truncation.
+    last three connect species bases of different particle number or truncation. Pair moves
+    may come with the identity (a one-body operator on both species between bases whose
+    species bases differ: the other species' terms need the identity on this one).
     """
     nm = space.n_morbits
     no_c, no_a = moves.c == NONE, moves.a == NONE
@@ -218,25 +250,16 @@ def jump_tables(
         MODE_IDENTITY: no_c & no_a,
     }
     modes = [m for m, sel in kinds.items() if sel.any()] or [MODE_PAIR]  # no moves: empty tables
-    if len(modes) != 1:
-        msg = "a move set must hold moves of one kind (pair, a, a+ or identity)"
+    if len(modes) != 1 and modes != [MODE_PAIR, MODE_IDENTITY]:
+        msg = "a move set must hold moves of one kind (pair, a, a+ or identity) or pair + identity"
         raise ValueError(msg)
-    order_a = np.argsort(moves.a, kind="stable")
-    move_ptr = np.zeros(nm + 1, dtype=np.int64)
-    np.add.at(move_ptr, np.maximum(moves.a, 0).astype(np.int64) + 1, 1)
-    move_ptr = np.cumsum(move_ptr)
-    e_src, e_dsub, e_dloc, e_cls, e_lab, e_sgn = jump_entries(
-        src.dets,
-        nm,
-        modes[0],
-        move_ptr,
-        moves.c[order_a],
-        moves.cls[order_a],
-        moves.label[order_a],
-        dst.sorted_dets,
-        dst.det_sub,
-        dst.det_local,
-    )
+    parts = [_jump_entries(dst, src, nm, m, moves, kinds[m]) for m in modes]
+    if len(parts) == 1:
+        e_src, e_dsub, e_dloc, e_cls, e_lab, e_sgn = parts[0]
+    else:  # back to source-determinant order (``_pair_order``), as one generation would give
+        cat = [np.concatenate(x) for x in zip(*parts, strict=True)]
+        by_src = np.argsort(cat[0], kind="stable")
+        e_src, e_dsub, e_dloc, e_cls, e_lab, e_sgn = (x[by_src] for x in cat)
     s_sub = (np.searchsorted(src.sub_start, e_src, side="right") - 1).astype(np.int32)
     s_loc = (e_src - src.sub_start[s_sub]).astype(np.int32)
     order, t_dst, t_src, row_start, row_ptr = _group_by_pair(
@@ -420,6 +443,9 @@ def _flatten(
     ssn: SpeciesTables | None = None,
 ) -> _Flat:
     """Concatenate both species' tables and prepare the task kernels' arguments."""
+    if (-1, -1) in couplings:  # build_tasks makes no task for it: it would vanish silently
+        msg = "a coupling cannot be the identity on both species; use same-species tables"
+        raise ValueError(msg)
     empty_j = JumpTables(
         *(np.zeros(0, np.int32),) * 3,
         np.zeros(0, np.int64),
@@ -699,9 +725,15 @@ def one_body_tables(
 ) -> OperatorTables:
     """Tables of a particle-number-conserving one-body operator ``sum v a+_c a_a``.
 
-    ``dst`` and ``src`` share their species bases (different total M is allowed, as for J+).
+    ``dst`` and ``src`` may differ in total M (as for J+), parity and truncation; where their
+    species bases differ the untouched species gets an explicit identity table.
     """
     return assemble(*_one_body_parts(dst, src, p_terms, n_terms))
+
+
+def _same_species(a: SpeciesBasis, b: SpeciesBasis) -> bool:
+    """Whether two species bases hold the same determinants in the same sub-blocks."""
+    return a is b or (np.array_equal(a.dets, b.dets) and np.array_equal(a.sub_start, b.sub_start))
 
 
 def _one_body_parts(
@@ -710,25 +742,46 @@ def _one_body_parts(
     p_terms: list[tuple[int, int, float]],
     n_terms: list[tuple[int, int, float]],
 ) -> _Parts:
-    """Species tables and couplings of a one-body operator, the arguments of ``assemble``."""
+    """Species tables and couplings of a one-body operator, the arguments of ``assemble``.
+
+    A species the terms of the other one do not touch is the identity: implicit (class -1)
+    when its destination and source species bases are the same, else an explicit identity
+    move ``(NONE, NONE)`` in its move set, whose jump tables map each determinant to itself
+    across the two bases (truncations of different parity prune species bases differently).
+    """
     space = src.space
+    ident = (NONE, NONE)
+    p_pairs = [(c, a) for c, a, _ in p_terms]
+    n_pairs = [(c, a) for c, a, _ in n_terms]
+    if n_terms and not _same_species(dst.protons, src.protons):
+        p_pairs.append(ident)
+    if p_terms and not _same_species(dst.neutrons, src.neutrons):
+        n_pairs.append(ident)
+    mp = make_moves(space, np.array(p_pairs)) if p_pairs else None
+    mn = make_moves(space, np.array(n_pairs)) if n_pairs else None
+    jp = jump_tables(dst.protons, src.protons, space, mp) if mp else None
+    jn = jump_tables(dst.neutrons, src.neutrons, space, mn) if mn else None
+
+    def find(m: MoveSet | None, c: int, a: int) -> tuple[int, int, int]:
+        """Return (class, label, class size) of move ``(c, a)``, or the implicit identity's."""
+        if m is None:
+            return -1, 0, 1
+        hit = np.flatnonzero((m.c == c) & (m.a == a))
+        if len(hit) == 0:
+            return -1, 0, 1
+        k = int(m.cls[hit[0]])
+        return k, int(m.label[hit[0]]), m.class_size(k)
+
     couplings: dict[tuple[int, int], NDArray[np.float64]] = {}
-    jp = jn = None
-    mp = mn = None
-    if p_terms:
-        mp = make_moves(space, np.array([(c, a) for c, a, _ in p_terms]))
-        jp = jump_tables(dst.protons, src.protons, space, mp)
-        for c, a, v in p_terms:
-            k = int(np.flatnonzero((mp.c == c) & (mp.a == a))[0])
-            key = (int(mp.cls[k]), -1)
-            couplings.setdefault(key, np.zeros((mp.class_size(key[0]), 1)))[mp.label[k], 0] += v
-    if n_terms:
-        mn = make_moves(space, np.array([(c, a) for c, a, _ in n_terms]))
-        jn = jump_tables(dst.neutrons, src.neutrons, space, mn)
-        for c, a, v in n_terms:
-            k = int(np.flatnonzero((mn.c == c) & (mn.a == a))[0])
-            key = (-1, int(mn.cls[k]))
-            couplings.setdefault(key, np.zeros((1, mn.class_size(key[1]))))[0, mn.label[k]] += v
+    pid, nid = find(mp, *ident), find(mn, *ident)
+    for c, a, v in p_terms:
+        pk, q, size = find(mp, c, a)
+        key = (pk, nid[0])
+        couplings.setdefault(key, np.zeros((size, nid[2])))[q, nid[1]] += v
+    for c, a, v in n_terms:
+        nk, r, size = find(mn, c, a)
+        key = (pid[0], nk)
+        couplings.setdefault(key, np.zeros((pid[2], size)))[pid[1], r] += v
     return (
         dst,
         src,

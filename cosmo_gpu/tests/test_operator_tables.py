@@ -89,3 +89,14 @@ def test_tables_scale_with_species_dimensions():
     t = hamiltonian_tables(s.basis, s.inter)
     stored = s.H.nnz * 12  # 8-byte value + 4-byte column
     assert sum(t.nbytes().values()) < stored / 5
+
+
+def test_identity_on_both_species_coupling_raises():
+    """A coupling keyed (-1, -1) (identity on both species) has no task and was dropped
+    silently (review of Nov 29, 2026); a multiple of the identity needs species tables."""
+    from cosmo_gpu.operator_tables import assemble, count_assembled
+
+    s = build_system("24Mg")
+    for build in (assemble, count_assembled):
+        with pytest.raises(ValueError, match="identity on both species"):
+            build(s.basis, s.basis, None, None, 0, 0, {(-1, -1): np.ones((1, 1))})
