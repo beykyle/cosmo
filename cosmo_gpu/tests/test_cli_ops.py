@@ -255,3 +255,43 @@ def test_counts_out_of_range_are_usage_errors(argv: list[str], capsys: pytest.Ca
     err = capsys.readouterr().err
     assert "error: argument" in err
     assert "integer" in err
+
+
+LAWSON_7LI = [
+    "--snt",
+    str(Path(__file__).parent / "data/kshell/snt/psdpf_A17.snt"),
+    "--parity",
+    "-1",
+    "--hw",
+    "1:1",
+    "--lawson",
+    "10",
+    "--steps",
+    "60",
+]
+
+
+def _peaks(out: str) -> list[float]:
+    """Ex of ``transfer``'s strength-function lines."""
+    return [float(x.split()[1]) for x in out.splitlines() if x.startswith("             Ex ")]
+
+
+def test_lawson_strength_ex_counts_from_the_ground_state(capsys: pytest.CaptureFixture[str]):
+    """With --lawson the peaks are eigenvalues of H + beta_cm O: Ex counts from that
+    operator's ground state, so the ground-state peak sits at Ex = 0 (not beta_cm <O>_0)."""
+    assert main(["strength", "6Li", *LAWSON_7LI, "-n", "1"]) == 0
+    rows = [x.split() for x in capsys.readouterr().out.splitlines() if not x.startswith("#")]
+    assert float(rows[0][1]) == pytest.approx(0.0, abs=1e-6)
+
+
+def test_lawson_transfer_peak_of_the_final_ground_state_is_at_ex_0(
+    capsys: pytest.CaptureFixture[str],
+):
+    """6Li -> 7Li (1hw, 1/2+ ground state reached in 0p3): the lowest 1/2+ peak, the final
+    ground state, is at the resolved state's Ex = 0."""
+    argv = ["transfer", "6Li", "7Li", *LAWSON_7LI, "--resolved", "2", "--final-parity", "1"]
+    assert main(argv) == 0
+    out = capsys.readouterr().out
+    block = out.split(" 0p3 ")[1].split("J_f = 1/2")[1].split("J_f =")[0]
+    assert "1/2+(1)  Ex    0.0000" in block
+    assert _peaks(block)[0] == pytest.approx(0.0, abs=1e-6)
