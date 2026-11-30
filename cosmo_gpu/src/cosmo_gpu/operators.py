@@ -331,10 +331,16 @@ def _raise(state: State, steps: int, cache: MatrixCache | None = None) -> State:
 
 
 def _choose_components(k2: int, i: State, f: State) -> tuple[int, int, int, float]:
-    """Pick ladder steps (i, f) and q2 with the largest 3j symbol; return (di, df, q2, 3j)."""
+    """Pick ladder steps (i, f) and q2 with the largest 3j symbol; return (di, df, q2, 3j).
+
+    Only J+ ladders exist, so each state can be raised by up to (J - M) steps. The fewest
+    total steps that reach a non-vanishing component win; among those, the largest 3j.
+    """
+    ni = (i.j2 - i.basis.m2) // 2  # J+ steps available to each state
+    nf = (f.j2 - f.basis.m2) // 2
     best: tuple[int, int, int, float] | None = None
-    for total in range(5):
-        for di in range(total + 1):
+    for total in range(max(ni, 0) + max(nf, 0) + 1):
+        for di in range(max(0, total - nf), min(total, ni) + 1):
             df = total - di
             mi, mf = i.basis.m2 + 2 * di, f.basis.m2 + 2 * df
             q2 = mf - mi
