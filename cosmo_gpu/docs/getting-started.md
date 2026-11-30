@@ -8,10 +8,11 @@ $ cd cosmo/cosmo_gpu
 $ uv sync                 # add --extra gpu for NVIDIA GPUs
 ```
 
-Requirements, cluster setup, environment variables and how to verify the install are on
-{doc}`installation`.
+See {doc}`installation` for requirements, cluster setup and how to check the install.
 
 ## The `cosmo-gpu` command
+
+Installing the package provides one command, `cosmo-gpu`, with six subcommands:
 
 | Command | Computes |
 | --- | --- |
@@ -22,11 +23,12 @@ Requirements, cluster setup, environment variables and how to verify the install
 | `transfer` | one-nucleon addition or removal strength |
 | `plan` | whether a large run fits on a given number of GPUs |
 
-All options are on {doc}`user-guide/cli`.
+Every option is described in {doc}`user-guide/cli`.
 
 ## A first run
 
-The five lowest states of 24Mg in the sd shell with the USDB interaction {cite:p}`usdb`:
+As a first example, compute the lowest states of 24Mg in the sd shell with the USDB
+interaction {cite:p}`usdb`:
 
 ```console
 $ uv run cosmo-gpu levels 24Mg sd usdb -n 5
@@ -34,24 +36,22 @@ $ uv run cosmo-gpu levels 24Mg sd usdb -n 5
 
 ```text
 # 24Mg sd usdb  2M=0 parity=+
-# truncation none
 # dimension 28503  blocks 1020  matvecs 256
-# timings interaction=0.01s  basis=0.00s  build_tables=0.53s  solve=0.89s
 #   k        E (MeV)         Ex      J   residual
     1     -87.104449     0.0000     0+   1.85e-12
     2     -85.602148     1.5023     2+   1.06e-10
     3     -82.988299     4.1161     2+   6.29e-08
     4     -82.732013     4.3724     4+   3.14e-07
-    5     -82.034079     5.0704     3+   3.46e-07
 ```
 
-The header gives the basis dimension $D$ (28,503 states) and the number of matvecs (one
-matvec is one multiplication of $H$ by a vector, the unit of solver cost). Energies and $J$ are
-machine-independent; `residual` shows how well each state is converged. The run uses $M = 0$,
-so every $J$ appears in one solve.
+The header gives the basis dimension (28,503 states) and the number of matvecs, that is,
+multiplications of the Hamiltonian by a vector, which is what the solver spends its time on.
+Each line then lists a state's energy, its excitation energy, its spin and parity, and its
+residual, a measure of how well the state is converged. Because the run uses $M = 0$, states of
+every $J$ appear in the same solve.
 
 ## Next steps
 
-- {doc}`tutorials/01-sd-usdb`: levels, B(E2) values and a strength function.
-- {doc}`tutorials/02-cross-shell-fsu`: spaces spanning several shells.
-- {doc}`user-guide/gpu-runs`: large runs on one or many GPUs.
+The tutorials build on this: {doc}`tutorials/01-sd-usdb` adds transitions and a strength
+function, and {doc}`tutorials/02-cross-shell-fsu` moves to spaces that span several shells. For
+large problems, see {doc}`user-guide/gpu-runs`.

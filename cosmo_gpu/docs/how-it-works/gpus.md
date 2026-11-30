@@ -1,5 +1,8 @@
 # GPUs and memory
 
+This page describes how the Hamiltonian is applied on one or several GPUs, and what limits the
+size of a run.
+
 ## The GPU kernel
 
 On a GPU, $H\times v$ for a block of vectors is one CUDA kernel. Each group of 32 GPU threads
@@ -53,18 +56,8 @@ the device memory free. Multi-GPU runs check this after uploading the tables and
 does not fit; `cosmo-gpu plan` evaluates the same formula beforehand (see
 {doc}`../user-guide/gpu-runs`).
 
-Predicted (excluding the CUDA context) against measured peak per GPU, GB:
-
-| Case | GPUs | Predicted | Measured |
-| --- | --- | --- | --- |
-| 24Mg spsdpf 1ħω⁻ | 1 A100 | 0.79 | 0.75 |
-| 28Si spsdpf 1ħω⁻ | 1 A100 | 2.88 | 2.86 |
-| 24Mg spsdpf 1ħω⁻ | 4 A100 | 0.26 | 0.25 |
-| 28Si spsdpf 1ħω⁻ | 4 A100 | 0.91 | 0.83 |
-| 52Fe KB3G | 4 A100 | 21.5 | 18.4 |
-| 56Ni GXPF1A, block 2, ncv 36 | 4 H200 | 119.0 | 104.7 |
-
-The prediction is an upper bound.
+The prediction is an upper bound: in our tests it lies 1–17% above the measured peak, for
+example 119.0 GB predicted (without the context) against 104.7 GB measured for 56Ni on 4 H200.
 
 ## Capacity
 

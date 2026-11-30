@@ -2,7 +2,7 @@
 
 cosmo_gpu is checked against CoSMo {cite:p}`cosmo`, KSHELL {cite:p}`kshell`, the published
 PSDPF results {cite:p}`psdpf` and a brute-force reference that stores $H$ element by element.
-All of these checks are automated tests.
+Most of these checks run as automated tests.
 
 ## Summary
 
@@ -44,33 +44,14 @@ reads them. States CoSMo did not converge are not compared.
 | Operators | sd USDB | as in the summary |
 | Neutron transfer around 24Mg | PSDPF, 76 states matched by label | $\Delta A^2 \le 2.9\times10^{-4}$, $\Delta E_x \le 5.8$ keV |
 
-In the 24Mg transfer runs of {doc}`tutorials/04-mg-transfer` (checked by
-`tools/mg_transfer.py`), every sum rule closes to $6\times10^{-15}$ for the ground state and the
-2⁺₁ and 4⁺₁, and proton transfer (25Al, 23Na) equals neutron transfer to $3.4\times10^{-12}$, as
-isospin symmetry requires without Coulomb. CoSMo's sums over its fp states are incomplete
-because its higher states are not converged.
+In our transfer runs around 24Mg (see {doc}`tutorials/04-mg-transfer`), every sum rule closes
+to $6\times10^{-15}$, and proton transfer equals neutron transfer to $3.4\times10^{-12}$, as
+isospin symmetry requires without Coulomb.
 
-### Comparing with CoSMo yourself
+## Published results
 
-- CoSMo reads interaction files in single precision, which moves levels by about $10^{-6}$ MeV:
-  use `--cosmo-float32`.
-- CoSMo's Davidson solver can leave some requested states unconverged; check its eigenvector
-  errors.
-- CoSMo's M1 strengths are $2.5\times10^{-5}$ (relative) lower than this code's and KSHELL's.
-- CoSMo's Nħω reference configuration is its first m-orbits in file order; this matters only
-  for spaces whose orbits are not listed in ascending oscillator quanta.
-
-## Published PSDPF results
-
-From {doc}`tutorials/03-psdpf-published`:
-
-| Quantity | This code | Published |
-| --- | --- | --- |
-| Binding energies of 15O, 16O, 17O | 104.297, 118.703, 121.840 MeV | 104.3, 118.7, 121.84 MeV |
-| Binding energies of 39Ca, 40Ca, 41Ca | 338.849, 352.139, 358.194 MeV | 338.85, 352.14, 358.19 MeV |
-| 0p1/2–0d5/2 gap at 16O | 11.270 MeV (11.26 from rounded BEs) | 11.26 MeV |
-| 0d3/2–0f7/2 gap at 40Ca | 7.236 MeV (7.24 from rounded BEs) | 7.24 MeV |
-| First $0^-$ of 40Ca | 5.373 MeV | 5.37 MeV |
+The binding energies, shell gaps and the 40Ca 0⁻ state of the PSDPF paper are reproduced to all
+printed digits; see {doc}`tutorials/03-psdpf-published`.
 
 ## Running the tests
 
@@ -84,8 +65,7 @@ From `cosmo_gpu/`:
 | Several GPUs | `sbatch --gpus-per-node=4 --ntasks-per-node=4 slurm/dist_tests.sb` | the multi-GPU tests; `-m slow -k kshell` for the $10^8$-state KSHELL check |
 
 GPU tests skip unless a GPU is visible; multi-GPU tests skip unless run under `srun` with
-several GPU tasks. The committed references and how to regenerate them are on
-{doc}`development/references`.
+several GPU tasks.
 
 :::{dropdown} What each test module checks
 

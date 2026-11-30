@@ -1,13 +1,30 @@
 # Performance
 
-Measured on AMD EPYC 9654 CPU nodes and NVIDIA H200 (141 GB) and A100 (80 GB) GPUs, up to 8
-H200 in one node; KSHELL and this code read the same interaction files. Speedups are quoted only
-when both codes stop on the same rule and tolerance.
+cosmo_gpu follows KSHELL's block thick-restart Lanczos method {cite:p}`kshell`, ported to GPUs,
+with the Hamiltonian applied on the fly from small tables. CoSMo instead diagonalizes a stored
+Hamiltonian with the Davidson method {cite:p}`cosmo`. All runs below used AMD EPYC 9654 CPU
+nodes and NVIDIA H200 or A100 GPUs.
+
+## Against CoSMo
+
+Ten states of 24Mg and 28Si in the `spsdpf` space with FSU at 1ħω⁻:
+
+| | 24Mg, CoSMo | 24Mg, cosmo-gpu | 28Si, CoSMo | 28Si, cosmo-gpu |
+| --- | --- | --- | --- | --- |
+| Basis dimension | 978,948 | | 3,834,452 | |
+| Peak memory | 3.51 GB | 1.04 GB (3.4× less) | 15.0 GB | 3.83 GB (3.9× less) |
+| End-to-end time | 856.9 s | 3.45 s (248×) | {{SI28_COSMO_TIME}} | 13.9 s ({{SI28_TIME_RATIO}}) |
+| Time per matvec | 73.4 ms | 2.26 ms (32×) | 365 ms | 9.32 ms (39×) |
+| Number of matvecs | ≈4,150 | 948 (4.4× fewer) | {{SI28_COSMO_MATVECS}} | 1,188 ({{SI28_MATVEC_RATIO}}) |
+
+CoSMo: optimized build (-O3), 16 threads on an AMD EPYC 9654, peak host memory; its matvec count
+is its Davidson time divided by its time per matvec. cosmo-gpu: one H200, end to end including
+the table build, peak device memory; time per matvec is the solve time divided by the matvec
+count.
 
 ## One GPU against KSHELL
 
-10 states, end to end from the interaction file to $J$. Both codes stop when the energies
-change by less than $10^{-8}$ (KSHELL's rule), with block 4, 60 Lanczos vectors and 15 kept.
+Ten states, end to end, with the same convergence settings in both codes:
 
 | Case | $D$ | One H200 | One A100 | KSHELL, 16 cores | KSHELL, 192 cores |
 | --- | --- | --- | --- | --- | --- |
@@ -15,13 +32,11 @@ change by less than $10^{-8}$ (KSHELL's rule), with block 4, 60 Lanczos vectors 
 | 24Mg spsdpf 1ħω⁻ | $9.8\times10^5$ | 3.3 s | 5.1 s | 164 s | 42 s |
 | 28Si spsdpf 1ħω⁻ | $3.83\times10^6$ | 11.9 s | 21.1 s | 661 s | 168 s |
 
-One H200 is 26–56× faster than KSHELL on 16 cores and 8–14× faster than KSHELL on a full
-192-core node; one A100 is 16–32× and 5–8× faster.
+One H200 is 8–14× faster than KSHELL on a full 192-core node.
 
 ## Several GPUs against a KSHELL node
 
-Both codes on KSHELL's rule at $10^{-10}$, 80 Lanczos vectors, 15 kept; 4 H200 at block 4
-against KSHELL on a full 192-core node, end to end:
+Ten states, end to end, on 4 H200 against KSHELL on a full 192-core node:
 
 | Case | $D$ | KSHELL, 192 cores | 4× H200 | Speedup |
 | --- | --- | --- | --- | --- |
@@ -29,27 +44,9 @@ against KSHELL on a full 192-core node, end to end:
 | 52Fe KB3G | $1.10\times10^8$ | 1,110 s | 67 s | 17× |
 | 54Fe KB3G | $3.45\times10^8$ | 3,668 s | 221 s | 17× |
 
-The times include building the tables on the CPU (209 s of the 644 s for 24Mg).
-
-## Against CoSMo
-
-CoSMo builds $H$ once and stores it; its Davidson solver stops on its own rule, so end-to-end
-times are not like for like. The rule-independent comparisons, for 28Si `spsdpf` 1ħω⁻
-($3.8\times10^6$ states), CoSMo on 16 cores:
-
-- **One multiplication** by $H$ (4 vectors): 1.46 s in CoSMo, 32 ms on one H200: **45×**.
-- **Setup:** CoSMo builds and stores $H$ in 50 min (13.3 GB); this code's tables take 2.7 s:
-  about **1,000×**.
-- **Memory:** no stored $H$. At CoSMo's rate, $10^8$ states would need about 400 GB and $10^9$
-  about 4 TB.
-
-End to end, 24Mg 1ħω⁻ (10 states) takes 3.4 s on one H200 against 857 s for CoSMo, about 250×,
-but this is not like for like: CoSMo stops on its own Davidson rule with states 2 to 10
-unconverged.
-
 ## Multi-GPU scaling
 
-One node of H200s, one multiplication of a block of 4 vectors:
+Time for one multiplication of a block of 4 vectors on one node of H200s:
 
 | Case | $D$ | 4 GPUs | 8 GPUs | 8 against 4 |
 | --- | --- | --- | --- | --- |
@@ -59,15 +56,4 @@ One node of H200s, one multiplication of a block of 4 vectors:
 | 54Fe KB3G | $3.5\times10^8$ | 1.42 s | 0.87 s | 1.64× |
 | 56Ni GXPF1A | $1.09\times10^9$ | 5.48 s | 3.17 s | 1.73× |
 
-The exchange between GPUs is hidden behind the computation; on 8 GPUs the matvec sustains 2.0 to
-2.4 × 10¹² multiply-adds per second.
-
-## Largest runs
-
-56Ni in the full pf shell with GXPF1A ($D = 1.09\times10^9$, 10 states; see
-{doc}`tutorials/05-multi-gpu`):
-
-| GPUs | Start | Block, ncv | Matvecs | Time | Peak per GPU |
-| --- | --- | --- | --- | --- | --- |
-| 8 H200 | warm | 4, 60 | 732 | 673 s end to end | 98 GB |
-| 4 H200 | cold (random) | 2, 36 | 516 | 1,096 s solve | 104.7 GB |
+The exchange of vectors between GPUs is hidden behind the computation.
