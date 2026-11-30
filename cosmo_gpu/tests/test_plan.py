@@ -14,7 +14,7 @@ from cosmo_gpu.operator_tables import (
     jplus_counts,
     jplus_tables,
 )
-from cosmo_gpu.plan import layout, min_gpus, option, recommend, usable_bytes
+from cosmo_gpu.plan import DEVICES_MIB, layout, min_gpus, option, recommend, usable_bytes
 
 CASES = [
     ("20Ne", "sd", "usdb", None, None),
@@ -90,3 +90,10 @@ def test_plan_command(capsys: pytest.CaptureFixture[str]):
     assert out.count("as requested") == 2
     assert main([*argv, "--gpu-mem", "4.7"]) == 0  # under 0.1 GB usable: nothing fits
     assert "more GPUs" in capsys.readouterr().out
+
+
+def test_plan_knows_the_four_devices():
+    assert sorted(DEVICES_MIB) == ["a100-40", "a100-80", "h100", "h200"]
+    with pytest.raises(SystemExit) as e:
+        main(["plan", "20Ne", "sd", "usdb", "--device", "v100"])
+    assert e.value.code == 2

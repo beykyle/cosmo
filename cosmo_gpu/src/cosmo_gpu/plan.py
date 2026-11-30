@@ -34,9 +34,7 @@ HOST_BUILD_FACTOR = 2.7  # peak host memory of a table build / table bytes (28Si
 #: Memory each device reports (``nvidia-smi --query-gpu=memory.total``, MiB); approximate
 #: across board versions, so pass ``--gpu-mem`` for an exact value.
 DEVICES_MIB = {
-    "v100": 32510,
     "a100-40": 40960,
-    "l40s": 46068,
     "a100-80": 81920,
     "h100": 81559,
     "h200": 143771,
