@@ -26,7 +26,7 @@ the levels, while the other subcommands stop with `error: not all requested stat
 : A KSHELL interaction file instead.
 
 `-n, --nev N`
-: Number of lowest states (default 10).
+: Number of lowest states (default 10; `transfer` takes `--initial` and `--resolved` instead).
 
 `--parity {-1,1}`
 : Total parity. Required in spaces with orbits of both parities (`spsdpf`, `psdpf`).
