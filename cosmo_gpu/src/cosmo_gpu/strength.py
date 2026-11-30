@@ -3,8 +3,8 @@
 For a pivot ``p = O psi_0``, N plain Lanczos steps give a tridiagonal ``T`` with eigenvalues
 ``theta_k`` and eigenvectors ``y_k``. The weights ``|p|^2 y_(1k)^2`` reproduce the first 2N
 moments ``<p|H^m|p>`` of the strength distribution exactly in exact arithmetic. Only three
-vectors are needed
-without reorthogonalization; with it, all Lanczos vectors are kept and Ritz values do not repeat.
+vectors are needed without reorthogonalization; with it, all Lanczos vectors are kept and Ritz
+values do not repeat.
 
 The pivot has good J only if ``psi_0`` has J = 0 or the pivot is projected; otherwise ``S(E)``
 sums over final J and must be labelled as such.
@@ -45,12 +45,18 @@ class Strength:
         return int(self.alpha.shape[0])
 
 
+def _ritz(alpha: list[float], beta: list[float]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Eigenvalues and eigenvectors (columns) of the tridiagonal of one non-empty recurrence."""
+    theta, y = sla.eigh_tridiagonal(np.array(alpha), np.array(beta))
+    return theta, y
+
+
 def _strength(alpha: list[float], beta: list[float], norm2: float, last: float = 0.0) -> Strength:
     """Ritz energies and weights of one recurrence; ``last`` is its final beta (residual)."""
     al, be = np.array(alpha), np.array(beta)
     if len(al) == 0:
         return Strength(al, be, norm2, np.zeros(0), np.zeros(0))
-    theta, y = sla.eigh_tridiagonal(al, be) if len(al) > 1 else (al.copy(), np.ones((1, 1)))
+    theta, y = _ritz(alpha, beta)
     return Strength(al, be, norm2, theta, norm2 * y[0, :] ** 2, abs(last) * np.abs(y[-1, :]))
 
 
@@ -247,10 +253,9 @@ def split_by_j(
     The Krylov parts are accurate to about 1e-10 (22Ne: rounding in each J^2 application is
     amplified across its spectrum, up to J(J+1) = 156), so each is then filtered with
     ``project_j`` over every J' the basis holds (``basis_j2`` = (2J_min, 2J_max), with
-    2J_min = |2M|), lowest J' first: starting from a
-    nearly pure part this removes the rest to 1e-13 (lowest first is 10 to 100 times more
-    accurate than highest first; filtering over the pivot's own J values only, not all of
-    the basis's, makes it worse: 1e-5).
+    2J_min = |2M|), lowest J' first: starting from a nearly pure part this removes the rest to
+    1e-13 (lowest first is 10 to 100 times more accurate than highest first; filtering over the
+    pivot's own J values only, not all of the basis's, makes it worse: 1e-5).
 
     Raises
     ------
@@ -270,8 +275,7 @@ def split_by_j(
     for r in range(k):
         if not alpha[r]:
             continue
-        al, be = np.array(alpha[r]), np.array(beta[r])
-        theta, y = sla.eigh_tridiagonal(al, be) if len(al) > 1 else (al.copy(), np.ones((1, 1)))
+        theta, y = _ritz(alpha[r], beta[r])
         n = len(alpha[r])
         for c in range(n):
             if y[0, c] ** 2 < J_SPLIT_DROP:
