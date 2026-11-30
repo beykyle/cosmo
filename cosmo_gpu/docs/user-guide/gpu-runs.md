@@ -106,5 +106,5 @@ the measured one.
 
 `plan` takes the system options of `levels`, the solver settings `--block`, `--ncv` and
 `--n-keep`, the GPU counts `--gpus` (default `1,2,4,8`), and either a GPU model with `--device`
-(`v100`, `a100-40`, `l40s`, `a100-80`, `h100`, `h200`) or the memory per GPU with
+(`a100-40`, `a100-80`, `h100`, `h200`) or the memory per GPU with
 `--gpu-mem GB`. `nvidia-smi` reports memory in MiB; multiply by 1.048576×10⁻³ for GB.
