@@ -59,9 +59,9 @@ from cosmo_gpu.plan import (
     DEVICES_MIB,
     HOST_BUILD_FACTOR,
     device_total_bytes,
-    layout,
     min_gpus,
     option,
+    rank_shares,
     recommend,
     usable_bytes,
 )
@@ -1059,7 +1059,7 @@ def _cmd_plan(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     print(f"# requested: {nev} states, block {args.block}, ncv {ncv0}, {kept0} kept at restart")
     print("#  GPUs  tables/GPU  vector/GPU  peak/GPU  fits  recommendation")
     for n in gpus:
-        lay = layout(h, j, n)
+        lay = rank_shares(h, j, n)
         req = option(lay, total, nev, dim, args.block, args.ncv, args.n_keep)
         rec = recommend(lay, total, nev, dim, args.block)
         if lay.idle:

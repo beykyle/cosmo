@@ -20,11 +20,10 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-from cosmo_gpu.distributed import deal_blocks, idle_ranks
+from cosmo_gpu.distributed import RING_BUFFERS, deal_blocks, idle_ranks
 from cosmo_gpu.lanczos import cliff_warning, planned_basis
 from cosmo_gpu.operator_tables import TableCounts
 
-RING_BUFFERS = 3  # a rank can run one ring step ahead of a slower neighbour (~7% on 4 H200)
 WORK_BLOCKS = 6  # matvec output, scratch, the warm-start block, orthonormalization temporaries
 MARGIN_BYTES = 4e9  # kept free on every device, plus MARGIN_SHARE of it (cuBLAS, CuPy pool)
 MARGIN_SHARE = 0.04
@@ -98,7 +97,7 @@ def usable_bytes(total: float) -> float:
 
 
 @dataclass(frozen=True)
-class Layout:
+class RankShares:
     """How a problem splits over ``n_gpus``: per rank, table bytes and basis width."""
 
     n_gpus: int
@@ -112,7 +111,7 @@ class Layout:
         return int(self.width.max())
 
 
-def layout(h: TableCounts, j: TableCounts, n_gpus: int) -> Layout:
+def rank_shares(h: TableCounts, j: TableCounts, n_gpus: int) -> RankShares:
     """Per-rank device table bytes and basis share on ``n_gpus``, as the solver deals them.
 
     One GPU holds H and J+ together during the solve (``cli._solve_levels``). Several GPUs deal
@@ -125,7 +124,7 @@ def layout(h: TableCounts, j: TableCounts, n_gpus: int) -> Layout:
     sizes = (b.protons.sub_dim[b.block_psub] * b.neutrons.sub_dim[b.block_nsub]).astype(np.int64)
     if n_gpus == 1:
         tables = np.array([float(h.device_bytes() + j.device_bytes())])
-        return Layout(1, tables, np.array([int(sizes.sum())]))
+        return RankShares(1, tables, np.array([int(sizes.sum())]))
     owner = deal_blocks(h.block_cost, n_gpus)
     tables = np.zeros(n_gpus)
     width = np.zeros(n_gpus, np.int64)
@@ -133,12 +132,12 @@ def layout(h: TableCounts, j: TableCounts, n_gpus: int) -> Layout:
         mine = np.flatnonzero(owner == r)
         tables[r] = h.device_bytes(mine, n_source_chunks=n_gpus)
         width[r] = int(sizes[mine].sum())
-    return Layout(n_gpus, tables, width, idle_ranks(h.block_cost, n_gpus))
+    return RankShares(n_gpus, tables, width, idle_ranks(h.block_cost, n_gpus))
 
 
 @dataclass(frozen=True)
 class Option:
-    """One solver setting on one layout: its peak device memory and whether it fits."""
+    """One solver setting on one split over GPUs: its peak device memory and whether it fits."""
 
     block: int
     ncv: int
@@ -149,7 +148,7 @@ class Option:
 
 
 def option(
-    lay: Layout,
+    lay: RankShares,
     total: float,
     nev: int,
     dim: int,
@@ -159,7 +158,7 @@ def option(
 ) -> Option:
     """Peak memory and fit of one setting (``ncv``/``n_keep`` None: the solver's defaults).
 
-    A layout with idle GPUs (``Layout.idle``) never fits: the solver refuses it.
+    A split with idle GPUs (``RankShares.idle``) never fits: the solver refuses it.
 
     Raises
     ------
@@ -180,7 +179,7 @@ def option(
     return Option(block, ncv_eff, kept, float(need[worst]) + CONTEXT_BYTES, fits, stall)
 
 
-def recommend(lay: Layout, total: float, nev: int, dim: int, block: int = 4) -> Option | None:
+def recommend(lay: RankShares, total: float, nev: int, dim: int, block: int = 4) -> Option | None:
     """Return the best setting that fits without stalling, or None.
 
     The solver's defaults at ``block`` if they fit; otherwise the largest basis that fits at
@@ -216,7 +215,7 @@ def min_gpus(
     """Fewest GPUs on which this exact setting fits (None if more than ``limit``)."""
     for n in range(1, limit + 1):
         try:
-            if option(layout(h, j, n), total, nev, h.dst.dim, block, ncv, n_keep).fits:
+            if option(rank_shares(h, j, n), total, nev, h.dst.dim, block, ncv, n_keep).fits:
                 return n
         except ValueError:
             return None

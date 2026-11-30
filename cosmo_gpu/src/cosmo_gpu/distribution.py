@@ -1,8 +1,7 @@
 """Task and block costs, and block ownership across ranks.
 
 The vector is split by destination block, of about equal cost per rank (``distributed`` deals
-blocks to ranks by these costs; the stage-2 remote-fraction analysis built on them is
-a maintainers' analysis script).
+blocks to ranks by these costs).
 
 Task cost is the exact number of multiply-adds of its gather: a pn task costs
 ``nnz(proton jumps) * nnz(neutron jumps)`` (rows factorize), with a spectator dimension in place
@@ -17,10 +16,9 @@ from numpy.typing import NDArray
 from cosmo_gpu.operator_tables import OperatorTables
 
 
-def _table_nnz(
-    start: NDArray[np.int64], row_ptr: NDArray[np.int64], n_rows: NDArray[np.int64]
-) -> NDArray[np.int64]:
-    return np.asarray(row_ptr[start + n_rows] - row_ptr[start], dtype=np.int64)
+def _table_nnz(start: NDArray[np.int64], row_ptr: NDArray[np.int64]) -> NDArray[np.float64]:
+    """Nonzeros of each table packed in ``row_ptr`` (table ``i`` starts at row ``start[i]``)."""
+    return np.asarray(np.diff(row_ptr[np.append(start, len(row_ptr) - 1)]), dtype=np.float64)
 
 
 def task_costs(t: OperatorTables) -> NDArray[np.float64]:
@@ -30,13 +28,10 @@ def task_costs(t: OperatorTables) -> NDArray[np.float64]:
     task_block = np.repeat(np.arange(nb), np.diff(t.task_ptr))
     dp = dst.protons.sub_dim[dst.block_psub[task_block]].astype(np.float64)
     dn = dst.neutrons.sub_dim[dst.block_nsub[task_block]].astype(np.float64)
-    # rows of each jump table: destination sub-block dimension of its species
     n_jump = len(t.jump_table_start)
-    jrows = np.diff(np.append(t.jump_table_start, len(t.jump_row_ptr) - 1))
-    jnnz = _table_nnz(t.jump_table_start, t.jump_row_ptr, jrows).astype(np.float64)
+    jnnz = _table_nnz(t.jump_table_start, t.jump_row_ptr)
     n_ss = len(t.ss_start)
-    srows = np.diff(np.append(t.ss_start, len(t.ss_row_ptr) - 1))
-    snnz = _table_nnz(t.ss_start, t.ss_row_ptr, srows).astype(np.float64)
+    snnz = _table_nnz(t.ss_start, t.ss_row_ptr)
     cost = np.zeros(t.n_tasks)
     kind = t.task_kind
     pn = kind == 0
