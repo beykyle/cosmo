@@ -578,3 +578,40 @@ def test_checkpoint_steps_failing_on_one_rank_raise_everywhere(tmp_path, monkeyp
     out = _run_ranks_no_abort(2, prune_fails)
     assert all("removing old checkpoints" in str(e) for e in out), out
     assert all("rank(s) [1]" in str(e) for e in out)
+
+
+def test_tasks_per_node_from_slurm_environment():
+    """``SLURM_NTASKS_PER_NODE`` first; else this node's entry of the compressed per-node list."""
+    from cosmo_gpu.distributed import tasks_per_node
+
+    assert tasks_per_node({}) == 1
+    assert tasks_per_node({"SLURM_NTASKS_PER_NODE": "4", "SLURM_TASKS_PER_NODE": "8"}) == 4
+    assert tasks_per_node({"SLURM_TASKS_PER_NODE": "8"}) == 8
+    assert tasks_per_node({"SLURM_TASKS_PER_NODE": "2(x3)", "SLURM_NODEID": "2"}) == 2
+    mixed = {"SLURM_TASKS_PER_NODE": "4(x2),3"}
+    assert [tasks_per_node({**mixed, "SLURM_NODEID": str(i)}) for i in range(3)] == [4, 4, 3]
+    step = {"SLURM_STEP_TASKS_PER_NODE": "2", "SLURM_TASKS_PER_NODE": "8"}
+    assert tasks_per_node(step) == 2
+
+
+def test_device_selection_refuses_more_tasks_than_gpus(monkeypatch):
+    """``srun -N1 -n8`` on a 4-GPU node sets no SLURM_NTASKS_PER_NODE: every task (also local
+    tasks 0-3, which would otherwise wait in NCCL's setup for 4-7) raises a clear error."""
+    from cosmo_gpu.distributed import select_device
+
+    for var in ("SLURM_NTASKS_PER_NODE", "SLURM_STEP_TASKS_PER_NODE", "CUDA_VISIBLE_DEVICES"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("SLURM_TASKS_PER_NODE", "8")
+    for local in range(8):
+        monkeypatch.setenv("SLURM_LOCALID", str(local))
+        monkeypatch.setenv("SLURM_PROCID", str(local))
+        with pytest.raises(RuntimeError, match="8 tasks on this node .* but 4 visible GPUs"):
+            select_device(4)
+    monkeypatch.setenv("SLURM_TASKS_PER_NODE", "4")
+    for local in range(4):
+        monkeypatch.setenv("SLURM_LOCALID", str(local))
+        assert select_device(4) == local
+        assert select_device(1) == 0  # one GPU bound to each task
+    monkeypatch.setenv("SLURM_LOCALID", "5")  # a local id beyond the GPUs, whatever the count
+    with pytest.raises(RuntimeError, match="local task 5"):
+        select_device(4)
