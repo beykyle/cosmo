@@ -38,7 +38,7 @@ from cosmo_gpu.operator_tables import (
     jplus_tables,
 )
 from cosmo_gpu.operators import State
-from cosmo_gpu.snt import read_snt, read_snt_space
+from cosmo_gpu.snt import read_snt
 from cosmo_gpu.truncation import OccupationRule, make_truncation, parse_rejection
 
 DENSE_LIMIT = 2000
@@ -122,9 +122,8 @@ def load_interaction(
         if space_name is not None or hamiltonian is not None:
             msg = "give either a CoSMo space and Hamiltonian or a .snt file, not both"
             raise ValueError(msg)
-        space = read_snt_space(snt)
+        space, from_core = read_snt(snt, Z + N)
         zv, nv = Z - space.core_z, N - space.core_n
-        space, from_core = read_snt(snt, zv + nv)
         return space, zv, nv, to_mscheme(from_core)
     if space_name is None or hamiltonian is None:
         msg = "give a CoSMo space and Hamiltonian, or a .snt file"

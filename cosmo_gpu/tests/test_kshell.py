@@ -22,7 +22,7 @@ from cosmo_gpu.interaction import PNCoupledInteraction
 from cosmo_gpu.lanczos import SolverOptions, block_lanczos
 from cosmo_gpu.modelspace import parse_nucleus
 from cosmo_gpu.operators import MatrixCache, State, e2, expectation, m1, number, transition_strength
-from cosmo_gpu.snt import read_snt, read_snt_space
+from cosmo_gpu.snt import read_snt
 from cosmo_gpu.solve import compute_levels, load_interaction
 from cosmo_gpu.truncation import make_truncation
 
@@ -56,7 +56,7 @@ def _valence(rec: dict[str, Any]) -> tuple[int, int]:
 @pytest.mark.parametrize("rec", _cases(slow_ok=False))
 def test_dimension_matches_kshell(rec):
     zv, nv = _valence(rec)
-    space, _ = read_snt(SNT / rec["snt"], zv + nv)
+    space, _ = read_snt(SNT / rec["snt"], sum(parse_nucleus(rec["nucleus"])))
     hw = tuple(rec["hw"]) if rec["hw"] is not None else None
     trunc = make_truncation(space, zv, nv, hw) if hw is not None else None
     basis = build_basis(space, zv, nv, m2=rec["m2"], parity=rec["parity"], truncation=trunc)
@@ -68,7 +68,7 @@ def test_levels_match_kshell(rec):
     assert rec["converged"]
     Z, N = parse_nucleus(rec["nucleus"])
     zv, nv = _valence(rec)
-    space = read_snt_space(SNT / rec["snt"])
+    space, _ = read_snt(SNT / rec["snt"], Z + N)
     assert (Z - space.core_z, N - space.core_n) == (zv, nv)
     hw = tuple(rec["hw"]) if rec["hw"] is not None else None
     lev = compute_levels(
@@ -143,8 +143,7 @@ def test_isospin_to_pn_matches_kshell_conversion(nucleus, space, ham, snt):
         parity=1 if space != "spsdpf" else -1,
         hw=(1, 1) if space == "spsdpf" else None,
     ).coupled.to_pn()
-    zv_nv = sum(parse_nucleus(nucleus)) - ours.space.core_z - ours.space.core_n
-    _, theirs = read_snt(path, zv_nv)
+    _, theirs = read_snt(path, sum(parse_nucleus(nucleus)))
     _assert_equivalent(ours, theirs)
 
 
