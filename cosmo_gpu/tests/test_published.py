@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import pytest
 
-from cosmo_gpu.cli import compute_levels
+from cosmo_gpu.solve import compute_levels
 
 # nucleus, parity of its 0hw ground state, published BE (MeV), printed decimals
 BINDING = [

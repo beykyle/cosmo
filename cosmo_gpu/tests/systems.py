@@ -16,7 +16,6 @@ import numpy as np
 import scipy.sparse as sp
 
 from cosmo_gpu.basis import MBasis, build_basis
-from cosmo_gpu.cli import load_interaction
 from cosmo_gpu.distributed import DistributedOperator, Layout, cost_layout, restrict_tables
 from cosmo_gpu.interaction import (
     CoupledInteraction,
@@ -27,6 +26,7 @@ from cosmo_gpu.interaction import (
 from cosmo_gpu.modelspace import ModelSpace, load_hamiltonian_spec, load_model_space, parse_nucleus
 from cosmo_gpu.onthefly import OnTheFlyOperator
 from cosmo_gpu.operator_tables import OperatorTables
+from cosmo_gpu.solve import load_interaction
 from cosmo_gpu.truncation import make_truncation
 
 from .reference import hamiltonian_csr

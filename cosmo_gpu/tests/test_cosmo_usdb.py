@@ -12,8 +12,8 @@ import numpy as np
 import pytest
 import scipy.linalg as sla
 
-from cosmo_gpu.cli import compute_levels
 from cosmo_gpu.lanczos import SolverOptions
+from cosmo_gpu.solve import compute_levels
 from tests.systems import build_system
 
 from .reference import j_expectation, jplus_csr

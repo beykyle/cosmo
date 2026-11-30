@@ -11,8 +11,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from cosmo_gpu.cli import compute_levels
 from cosmo_gpu.lanczos import SolverOptions
+from cosmo_gpu.solve import compute_levels
 
 REF = json.loads((Path(__file__).parent / "data" / "cosmo_fsu9_reference.json").read_text())
 E_TOL = 6e-7

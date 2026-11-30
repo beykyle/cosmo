@@ -158,8 +158,8 @@ def test_large_case_matches_kshell(comm, name: str):
     import json
 
     from cosmo_gpu.basis import build_basis
-    from cosmo_gpu.cli import load_interaction
     from cosmo_gpu.distributed_cuda import solve_distributed
+    from cosmo_gpu.solve import load_interaction
     from cosmo_gpu.truncation import make_truncation
 
     rec = json.loads(KSHELL_REF.read_text()).get(name)

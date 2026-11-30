@@ -8,10 +8,10 @@ import scipy.linalg as sla
 
 from cosmo_gpu.basis import build_basis
 from cosmo_gpu.center_of_mass import cm_interaction, position_matrices, with_lawson
-from cosmo_gpu.cli import compute_levels
 from cosmo_gpu.interaction import read_interaction, to_mscheme
 from cosmo_gpu.modelspace import load_hamiltonian_spec, load_model_space
 from cosmo_gpu.operator_tables import expand_to_csr, hamiltonian_tables
+from cosmo_gpu.solve import compute_levels
 from cosmo_gpu.truncation import make_truncation
 
 

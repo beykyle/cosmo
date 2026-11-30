@@ -189,7 +189,7 @@ def test_one_nucleon_on_the_gpu_equals_cpu():
     [("24Mg", "sd", "usdb", 1, None), ("20Ne", "spsdpf", "fsu9", -1, (1, 1))],
 )
 def test_compute_levels_gpu_equals_cpu(nucleus, space, ham, parity, hw):
-    from cosmo_gpu.cli import compute_levels
+    from cosmo_gpu.solve import compute_levels
 
     kw = {"nev": 6, "parity": parity, "hw": hw, "solver": SolverOptions(tol=1e-10)}
     a = compute_levels(nucleus, space, ham, matvec="auto", **kw)
@@ -205,7 +205,7 @@ def test_compute_levels_gpu_equals_cpu(nucleus, space, ham, parity, hw):
 def test_48cr_on_gpu_matches_kshell():
     import json
 
-    from cosmo_gpu.cli import compute_levels
+    from cosmo_gpu.solve import compute_levels
 
     rec = json.loads(KSHELL_REF.read_text())["48Cr"]
     snt = SNT / rec["snt"]

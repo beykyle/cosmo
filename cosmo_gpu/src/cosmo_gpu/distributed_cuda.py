@@ -18,7 +18,7 @@ import hashlib
 import os
 import signal
 import time
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
 
 import cupy as cp
@@ -71,6 +71,7 @@ from cosmo_gpu.plan import (
     memory_shortfall,
     solve_vector_bytes,
 )
+from cosmo_gpu.solve import Levels
 
 
 class NcclComm:
@@ -162,19 +163,6 @@ def init_nccl(id_dir: Path | None = None) -> NcclComm:
     if rank == 0:
         path.unlink(missing_ok=True)
     return comm
-
-
-@dataclass
-class DistributedResult:
-    """Energies, J and diagnostics of a multi-GPU solve (identical on every rank)."""
-
-    energies: NDArray[np.float64]
-    spins: NDArray[np.float64]
-    residuals: NDArray[np.float64]
-    converged: bool
-    n_matvec: int
-    timings: dict[str, float]
-    info: dict[str, float]
 
 
 def distributed_cuda_operator(
@@ -287,8 +275,11 @@ def solve_distributed(
     opts: SolverOptions | None = None,
     run: RunOptions | None = None,
     comm: NcclComm | None = None,
-) -> DistributedResult:
+) -> Levels:
     """Lowest ``nev`` levels on all ranks of the job, one GPU each.
+
+    The levels are identical on every rank; the eigenvectors stay sharded (``vectors`` is
+    None), and ``info`` holds this rank's diagnostics.
 
     ``opts`` sets the solver (``SolverOptions``), ``run`` the checkpoints and eigenvector
     output (``RunOptions``). With a checkpoint the solver state is
@@ -304,7 +295,7 @@ def solve_distributed(
     t: dict[str, float] = {}
     t0 = time.perf_counter()
     fp, gens = _resume_point(basis, inter, nev, ncv, opts, run, comm)
-    built_offset = basis.block_offset
+    built, built_offset = basis, basis.block_offset
     th, layout, order = _dealt_tables(basis, inter, comm)
     basis = th.dst  # the blocks renumbered rank by rank: vectors live in this order
     t["build_tables"] = time.perf_counter() - t0
@@ -377,6 +368,6 @@ def solve_distributed(
         "matvec_calls": float(res.n_matvec // opts.block),
         "ncv": float(ncv),
     }
-    return DistributedResult(
-        res.eigenvalues, spins, res.residuals, res.converged, res.n_matvec, t, info
+    return Levels(
+        built, res.eigenvalues, spins, res.residuals, res.converged, res.n_matvec, t, info=info
     )
