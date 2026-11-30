@@ -17,26 +17,27 @@ from numpy.typing import NDArray
 #: A device array (``cupy.ndarray``).
 DeviceArray = Any
 
-#: Columns per cuBLAS call, and the largest element offset (row index x row stride) a single
-#: call may span. cuBLAS DGEMM on 2.7e8-double rows (4 H200 at D = 1.09e9) fails with an
-#: illegal address once it spans 20 rows (19 x 2.7e8 > 2^32 elements; 16 rows pass), so every
-#: product runs over row groups whose span stays below 2^31, with the group's base address
-#: computed here in 64 bits, and over column chunks of 2^26.
+#: Columns per cuBLAS call.
 COL_CHUNK = 1 << 26
-# a strided fallback would allocate block-sized temporaries (out of memory at D = 10^9)
-_LAYOUT = "blocks must be float64 with unit column stride (rows may be strided)"
+#: Largest row offset ``(rows - 1) x row stride``, in elements, inside one cuBLAS call. DGEMM
+#: hit an illegal address once that offset passed 2^32 (20 rows of 2.7e8 doubles, 4 H200 at
+#: D = 1.09e9; 16 rows passed), so products run over row groups whose offset stays within
+#: 2^31 - 1, each group's base address computed here in 64 bits.
 MAX_SPAN = (1 << 31) - 1
+# no strided fallback: it would allocate block-sized temporaries (out of memory at D = 10^9)
+_LAYOUT = "blocks must be float64 with unit column stride (rows may be strided)"
 
 
-def _row_layout(a: DeviceArray) -> int:
-    """Row stride (in elements) of a 2-D float64 block with unit column stride, else -1."""
-    if a.ndim != 2 or a.dtype != cp.float64 or (a.shape[1] > 1 and a.strides[1] != 8):
-        return -1
-    rows, cols = int(a.shape[0]), int(a.shape[1])
-    if rows == 1:
-        return max(cols, 1)
-    stride = int(a.strides[0])
-    return stride // 8 if stride % 8 == 0 and stride // 8 >= cols else -1
+def _ld(a: DeviceArray) -> int:
+    """Row stride (in elements) of a 2-D float64 block with unit column stride; else raise."""
+    if a.ndim == 2 and a.dtype == cp.float64 and (a.shape[1] <= 1 or a.strides[1] == 8):
+        rows, cols = int(a.shape[0]), int(a.shape[1])
+        if rows == 1:
+            return max(cols, 1)
+        stride = int(a.strides[0])
+        if stride % 8 == 0 and stride // 8 >= cols:
+            return stride // 8
+    raise ValueError(_LAYOUT)
 
 
 def _groups(n: int, ld: int) -> list[tuple[int, int]]:
@@ -53,17 +54,15 @@ def _handle() -> int:
     return int(handle)
 
 
-def _gemm(out: DeviceArray, c: DeviceArray, a: DeviceArray, alpha: float, beta: float) -> bool:
-    """``out = alpha * c @ a + beta * out`` in pieces; False if a layout is unsupported.
+def _gemm(out: DeviceArray, c: DeviceArray, a: DeviceArray, alpha: float, beta: float) -> None:
+    """``out = alpha * c @ a + beta * out`` in pieces.
 
     ``c`` is a small C-contiguous ``(b, k)`` device matrix, ``a`` is ``(k, n)`` and ``out``
     ``(b, n)``, both with unit column stride (rows may be strided, as in a column slice).
     In cuBLAS's column-major view this is ``out^T = a^T c^T``; each call covers a group of
     rows of ``out``, a group of rows of ``a`` and a chunk of columns.
     """
-    lda, ldo = _row_layout(a), _row_layout(out)
-    if lda < 0 or ldo < 0 or not c.flags.c_contiguous:
-        return False
+    lda, ldo = _ld(a), _ld(out)
     k = c.shape[1]
     n = a.shape[1]
     handle = _handle()
@@ -89,14 +88,11 @@ def _gemm(out: DeviceArray, c: DeviceArray, a: DeviceArray, alpha: float, beta: 
                     out.data.ptr + 8 * (o0 * ldo + j),
                     ldo,
                 )
-    return True
 
 
-def _inner(a: DeviceArray, b: DeviceArray) -> DeviceArray | None:
-    """Return ``a @ b.T`` (``(ka, kb)``, on the device) summed over pieces, or None."""
-    lda, ldb = _row_layout(a), _row_layout(b)
-    if lda < 0 or ldb < 0:
-        return None
+def _inner(a: DeviceArray, b: DeviceArray) -> DeviceArray:
+    """Return ``a @ b.T`` (``(ka, kb)``, on the device) summed over pieces."""
+    lda, ldb = _ld(a), _ld(b)
     ka, kb = a.shape[0], b.shape[0]
     n = a.shape[1]
     out = cp.zeros((ka, kb))  # row-major (ka, kb) = column-major (kb, ka): out^T = b a^T
@@ -140,10 +136,7 @@ class CupyBackend:
         """Return ``a @ b.T`` on the host."""
         if a.shape[0] == 0 or b.shape[0] == 0 or a.shape[1] == 0:
             return np.zeros((a.shape[0], b.shape[0]))
-        out = _inner(a, b)
-        if out is None:
-            raise ValueError(_LAYOUT)
-        return np.asarray(cp.asnumpy(out), dtype=np.float64)
+        return np.asarray(cp.asnumpy(_inner(a, b)), dtype=np.float64)
 
     def combine(self, coeffs: NDArray[np.float64], a: DeviceArray) -> DeviceArray:
         """Return the new block ``coeffs @ a``."""
@@ -156,8 +149,7 @@ class CupyBackend:
         if a.shape[0] == 0 or w.size == 0:  # nothing to subtract (cuBLAS rejects k = 0)
             return
         c = cp.asarray(np.ascontiguousarray(coeffs, dtype=np.float64))
-        if not _gemm(w, c, a, -1.0, 1.0):
-            raise ValueError(_LAYOUT)
+        _gemm(w, c, a, -1.0, 1.0)
 
     def combine_into(self, out: DeviceArray, coeffs: NDArray[np.float64], a: DeviceArray) -> None:
         """``out[...] = coeffs @ a`` (one GEMM into ``out``)."""
@@ -165,8 +157,7 @@ class CupyBackend:
             out.fill(0.0)
             return
         c = cp.asarray(np.ascontiguousarray(coeffs, dtype=np.float64))
-        if not _gemm(out, c, a, 1.0, 0.0):
-            raise ValueError(_LAYOUT)
+        _gemm(out, c, a, 1.0, 0.0)
 
     def to_host(self, a: DeviceArray) -> NDArray[np.float64]:
         """Copy to a host NumPy array."""
