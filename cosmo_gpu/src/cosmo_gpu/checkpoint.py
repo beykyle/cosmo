@@ -180,12 +180,6 @@ def common_generations(directory: Path, comm: Comm, fp: str) -> list[int]:
     return sorted(common, reverse=True)
 
 
-def run_id(comm: Comm) -> str:
-    """Return a random id chosen on rank 0, the same on every rank (one collective)."""
-    mine = float(secrets.randbits(52)) if comm.rank == 0 else 0.0  # exact in a float64 sum
-    return f"{int(comm.allreduce(np.array([mine]))[0]):013x}"
-
-
 def write_vectors(
     directory: Path,
     vectors: Array,
@@ -209,7 +203,8 @@ def write_vectors(
     rank may read the vectors at once. Returns False (on every rank) if a rank failed or
     ``layout.npz`` failed.
     """
-    rid = run_id(comm)
+    mine = float(secrets.randbits(52)) if comm.rank == 0 else 0.0  # exact in a float64 sum
+    rid = f"{int(comm.allreduce(np.array([mine]))[0]):013x}"  # rank 0's, on every rank
     error: BaseException | None = None
     try:
         directory.mkdir(parents=True, exist_ok=True)
@@ -293,8 +288,8 @@ class _Checkpointer:
             return
         t0 = time.perf_counter()
         small, raw = _gen_paths(self.directory, self.comm.rank, self.fp, st.restart)
-        error: BaseException | None = None
-        try:
+
+        def save() -> None:
             small.unlink(missing_ok=True)  # never pair an old small file with a new basis
             tmp_raw = _tmp(raw)
             write_rows(tmp_raw, st.basis)
@@ -304,9 +299,9 @@ class _Checkpointer:
             with tmp.open("xb") as fh:  # a file object: np.savez appends no suffix
                 np.savez(fh, T=st.T, counters=counters, meta=json.dumps(self.meta))
             tmp.rename(small)
-        except Exception as e:  # any failure (disk, memory) must reach every rank
-            error = e
-        all_ok(self.comm, error, f"checkpoint at restart {st.restart}")  # also the barrier
+
+        # any failure (disk, memory) raises on every rank; also the barrier
+        guarded(self.comm, f"checkpoint at restart {st.restart}", save)
         self.confirmed.append(st.restart)
         if len(self.confirmed) >= 2:
             below = self.confirmed[-2]
@@ -336,13 +331,9 @@ def _load_state(
     together.
     """
     small, raw = _gen_paths(directory, comm.rank, fp, gen)
-    error: BaseException | None = None
-    saved: object = None
-    counters = np.zeros(4)
-    T = np.zeros((0, 0))
-    host: NDArray[np.float64] = np.zeros((0, 0))
-    try:
-        with np.load(small) as f:
+
+    def read() -> tuple[object, NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+        with np.load(small) as f:  # raises EOFError, BadZipFile, ... on a damaged file
             saved = json.loads(str(f["meta"]))
             counters = np.asarray(f["counters"], dtype=np.float64)
             T = np.asarray(f["T"])
@@ -351,9 +342,9 @@ def _load_state(
         if host.shape != want:
             msg = f"basis shard {raw.name} has shape {host.shape}, expected {want}"
             raise ValueError(msg)
-    except Exception as e:  # np.load raises EOFError, BadZipFile, ... on damaged files
-        error = e
-    all_ok(comm, error, f"reading checkpoint generation {gen}")
+        return saved, counters, T, host
+
+    saved, counters, T, host = guarded(comm, f"reading checkpoint generation {gen}", read)
     all_ok(
         comm,
         None if saved == meta else ValueError(f"{saved} != {meta}"),
