@@ -461,7 +461,7 @@ def order_ties(
     order: NDArray[np.int64],
     key: NDArray[np.int64],
     src_local: NDArray[np.int32],
-    extra: NDArray[np.int64],
+    extra: NDArray[np.int32],
 ) -> None:
     """Sort, in place, each run of ``order`` with equal ``key`` and ``src_local`` by ``extra``.
 
