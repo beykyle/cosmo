@@ -164,3 +164,17 @@ def test_rme_independent_of_m():
     b0 = transition_strength(op, i0, f0)
     b2 = transition_strength(op, i0, f2)
     assert b2 == pytest.approx(b0, rel=1e-10)
+
+
+def test_rme_needs_more_than_four_ladder_steps():
+    """20Ne E2 8+ (2M = 16) -> 6+ (2M = 0): f needs six J+ steps to reach a component."""
+    space = _space()
+    op = e2(space, 1.5, 0.5)
+    i = _dense(2, 2, m2=16)[0]
+    assert i.j2 == 16
+    f0 = next(s for s in _dense(2, 2, m2=0) if s.j2 == 12)
+    f12 = next(s for s in _dense(2, 2, m2=12) if s.j2 == 12)
+    b12 = transition_strength(op, i, f12)
+    assert b12 > 1.0
+    assert transition_strength(op, i, f0) == pytest.approx(b12, rel=1e-10)
+    assert transition_strength(op, i, f0, MatrixCache()) == pytest.approx(b12, rel=1e-10)
