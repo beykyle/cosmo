@@ -14,6 +14,7 @@ from cosmo_gpu.modelspace import (
     InteractionFile,
     ModelSpace,
     load_hamiltonian_spec,
+    load_model_space,
     parse_hamiltonian,
 )
 from cosmo_gpu.snt import read_snt
@@ -163,4 +164,68 @@ def test_snt_repeated_one_body_line(tmp_path):
 def test_snt_rows_after_the_declared_two_body_count(tmp_path):
     f = write_snt(tmp_path / "short.snt", ["2 2 2 2 0 -1.0", "2 2 2 2 2 -0.5"], count=1)
     with pytest.raises(ValueError, match=r"short\.snt, line 17: .*1 two-body .*2 2 2 2 2 -0\.5"):
+        read_snt(f, 2)
+
+
+# ------------------------------------------------------------------ orbit labels
+
+
+def test_int_bad_orbit_label(tmp_path, sd_space):
+    f = tmp_path / "bad.int"
+    f.write_text(f"{SD_HEADER}\n2 2 2 2 0 1 -1.0\n2 4 2 4 1 0 -1.0\n")
+    with pytest.raises(ValueError, match=r"bad\.int, line 3: orbit label 4 is not in"):
+        read_int(f, sd_space)
+
+
+def test_int_trailing_zero_spes_are_ignored(tmp_path, sd_space):
+    f = tmp_path / "extra.int"
+    f.write_text("1  1.0 2.0 3.0 0. 0.0 0\n2 2 2 2 0 1 -1.0\n")
+    read_int(f, sd_space)
+
+
+def test_int_trailing_nonzero_spe_is_an_error(tmp_path, sd_space):
+    f = tmp_path / "extra.int"
+    f.write_text("1  1.0 2.0 3.0 0. 17.\n2 2 2 2 0 1 -1.0\n")
+    with pytest.raises(
+        ValueError, match=r"extra\.int, line 1: nonzero s\.p\. energy 17\.0 for orbit label 5"
+    ):
+        read_int(f, sd_space)
+
+
+def test_fpd6n_loads_without_its_trailing_zero_spes():
+    fp = load_model_space("fp")
+    inter = read_interaction(load_hamiltonian_spec("fpd6n", "fp"), fp, 2)
+    assert list(inter.spe) == [-9.073, -8.198, -2.348, -7.649]
+
+
+def test_int_inconsistent_duplicate_names_file_labels(tmp_path, sd_space):
+    f = tmp_path / "dup.int"
+    f.write_text(f"{SD_HEADER}\n1 3 1 3 1 0 -1.0\n3 1 3 1 1 0 -2.0\n")
+    with pytest.raises(ValueError, match=r"dup\.int, line 3: <3 1\|V\|3 1> J=1 T=0: incons"):
+        read_int(f, sd_space)
+
+
+@pytest.mark.parametrize(
+    ("tbme", "match"),
+    [
+        ("2 7 2 7 1 -1.0", "line 17: orbit label 7 is not"),
+        ("0 2 2 2 2 -1.0", "line 17: orbit label 0 is not"),
+    ],
+)
+def test_snt_bad_orbit_label(tmp_path, tbme, match):
+    f = write_snt(tmp_path / "bad.snt", ["2 2 2 2 0 -1.0", tbme])
+    with pytest.raises(ValueError, match=rf"bad\.snt, {match}"):
+        read_snt(f, 2)
+
+
+def test_snt_bad_one_body_label(tmp_path):
+    f = tmp_path / "bad.snt"
+    f.write_text(SND_ORBITS.replace("6 6 3.0", "9 9 3.0") + "1 0\n2 2 2 2 0 -1.0\n")
+    with pytest.raises(ValueError, match=r"bad\.snt, line 14: orbit label 9 is not"):
+        read_snt(f, 2)
+
+
+def test_snt_inconsistent_duplicate_names_file_labels(tmp_path):
+    f = write_snt(tmp_path / "dup.snt", ["2 5 2 5 1 -1.0", "2 5 2 5 1 -2.0"])
+    with pytest.raises(ValueError, match=r"dup\.snt, line 17: <2 5\|V\|2 5> J=1: incons"):
         read_snt(f, 2)

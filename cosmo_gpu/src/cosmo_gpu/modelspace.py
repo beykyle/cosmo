@@ -101,12 +101,16 @@ class ModelSpace:
         return np.array([o.parity for o in self.orbits], dtype=np.int8)
 
     def orbit_position(self, cosmo_index: int) -> int:
-        """Map a CoSMo / OXBASH 1-based orbit label to its position in ``orbits``."""
+        """Map a CoSMo / OXBASH 1-based orbit label to its position in ``orbits``.
+
+        Raises ``ValueError`` for a label the space does not have.
+        """
         for i, o in enumerate(self.orbits):
             if o.index == cosmo_index:
                 return i
-        msg = f"orbit index {cosmo_index} not in model space {self.name}"
-        raise KeyError(msg)
+        labels = sorted(o.index for o in self.orbits)
+        msg = f"orbit label {cosmo_index} is not in model space {self.name} (labels {labels})"
+        raise ValueError(msg)
 
 
 @dataclass(frozen=True)

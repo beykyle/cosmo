@@ -136,6 +136,14 @@ def _read_orbits(rows: _Rows) -> tuple[ModelSpace, Where]:
     return space, where
 
 
+def _label(rows: _Rows, where: Where, k: int) -> tuple[bool, int]:
+    """``where[k]`` for file orbit label ``k``, with the file and line in the error."""
+    if k not in where:
+        msg = f"{rows.where()}: orbit label {k} is not one of the file's orbits 1..{len(where)}"
+        raise ValueError(msg)
+    return where[k]
+
+
 def _read_one_body(
     rows: _Rows, space: ModelSpace, where: Where
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
@@ -159,7 +167,7 @@ def _read_one_body(
                 msg = f"{rows.path.name}: off-diagonal one-body term ({i}, {j})"
                 raise NotImplementedError(msg)
             continue
-        proton, a = where[i]
+        proton, a = _label(rows, where, i)
         (spe_p if proton else spe_n)[a] += v
     return spe_p, spe_n
 
@@ -182,23 +190,21 @@ def _read_two_body(
     pn: dict[TBMEKey, float] = {}
     for _ in range(n_2b):
         tok = rows.take()
-        idx = [where[int(x)] for x in tok[:4]]
+        idx = [_label(rows, where, int(x)) for x in tok[:4]]
         J, v = int(tok[4]), float(tok[5]) * factor
+        element = f"{rows.where()}: <{tok[0]} {tok[1]}|V|{tok[2]} {tok[3]}> J={J}"
         species = tuple(p for p, _a in idx)
         a, b, c, d = (o for _p, o in idx)
         like = species in ((True,) * 4, (False,) * 4)
         reason = forbidden_reason(space.orbits, a, b, c, d, J, 1 if like else None)
         if reason is not None:
-            msg = (
-                f"{rows.where()}: impossible matrix element "
-                f"<{tok[0]} {tok[1]}|V|{tok[2]} {tok[3]}> J={J}: {reason}"
-            )
+            msg = f"{element}: impossible matrix element: {reason}"
             raise ValueError(msg)
         if like:
             key, phase = canonical(space.orbits, a, b, c, d, J, 1)
-            store_once(pp if species[0] else nn, (*key, J), phase * v, rows.path)
+            store_once(pp if species[0] else nn, (*key, J), phase * v, element)
         elif species[0] != species[1] and species[2] != species[3]:
-            store_once(pn, *_canonical_pn(space, species, a, b, c, d, J, v), rows.path)
+            store_once(pn, *_canonical_pn(space, species, a, b, c, d, J, v), element)
         else:
             msg = f"{rows.path.name}: TBME {tok[:5]} does not conserve charge"
             raise ValueError(msg)
