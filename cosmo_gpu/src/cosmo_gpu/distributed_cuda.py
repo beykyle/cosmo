@@ -61,7 +61,13 @@ from cosmo_gpu.lanczos import (
 from cosmo_gpu.onthefly import j_from_squares
 from cosmo_gpu.onthefly_cuda import CudaOperator
 from cosmo_gpu.operator_tables import OperatorTables, hamiltonian_tables, jplus_tables
-from cosmo_gpu.plan import MARGIN_BYTES, MARGIN_SHARE, RING_BUFFERS, solve_vector_bytes
+from cosmo_gpu.plan import (
+    MARGIN_BYTES,
+    MARGIN_SHARE,
+    RING_BUFFERS,
+    memory_shortfall,
+    solve_vector_bytes,
+)
 from cosmo_gpu.progress import ProgressLog
 from cosmo_gpu.start_vectors import embed_rows, window_start
 
@@ -215,7 +221,8 @@ def _check_memory(ncv: int, block: int, layout: Layout, comm: NcclComm) -> None:
 
     Counts, after the tables are uploaded, the basis shard (``ncv`` rows), the working blocks
     and the ring's receive buffers, plus a margin of 4 GB and 4% of the device; there is no
-    host-memory fallback. The message gives the GPU count that would fit.
+    host-memory fallback. The message gives the GPU count that would fit
+    (``plan.memory_shortfall``).
     """
     pool = cp.get_default_memory_pool()
     free, total = cp.cuda.runtime.memGetInfo()
@@ -224,16 +231,8 @@ def _check_memory(ncv: int, block: int, layout: Layout, comm: NcclComm) -> None:
     vectors = solve_vector_bytes(layout.width(comm.rank), max_width, ncv, block, True)
     room = avail - MARGIN_BYTES - MARGIN_SHARE * total  # cosmo_gpu.plan fits with the same
     table = gather_rows(comm, np.array([vectors, room]))
-    short = table[:, 0] > table[:, 1]
-    if np.any(short):
-        worst = int(np.argmax(table[:, 0] / np.maximum(table[:, 1], 1.0)))
-        need = int(np.ceil(comm.size * table[worst, 0] / max(table[worst, 1], 1.0)))
-        msg = (
-            f"the Lanczos basis ({ncv} vectors) and working blocks need "
-            f"{table[worst, 0] / 1e9:.0f} GB on rank {worst}, which has "
-            f"{table[worst, 1] / 1e9:.0f} GB to spare: use at least {need} GPUs, or a "
-            "smaller --ncv"
-        )
+    msg = memory_shortfall(table, ncv)  # the same table, so every rank raises
+    if msg is not None:
         raise RuntimeError(msg)
 
 

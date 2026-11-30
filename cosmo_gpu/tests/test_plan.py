@@ -112,3 +112,20 @@ def test_more_gpus_than_blocks_with_work_do_not_fit(capsys):
     assert option(layout(h, j, n_work), 1e12, 4, su.basis.dim, 2).fits
     main(["plan", "44Ti", "fp", "kb3g", "-n", "4", "--block", "2", "--gpus", f"{n_work + 2}"])
     assert f"2 GPU(s) would own no work: use at most {n_work}" in capsys.readouterr().out
+
+
+def test_memory_shortfall_message():
+    """The multi-GPU solver's message: nothing when the vectors fit, the GPU count when they
+    are short of room, and no count (it would be absurd) when the tables leave no room."""
+    from cosmo_gpu.plan import memory_shortfall
+
+    assert memory_shortfall(np.array([[10e9, 20e9], [10e9, 30e9]]), 60) is None
+    msg = memory_shortfall(np.array([[30e9, 20e9], [10e9, 30e9]]), 60)
+    assert msg is not None
+    assert "need 30 GB on rank 0, which has 20 GB to spare: use at least 3 GPUs" in msg
+    msg = memory_shortfall(np.array([[10e9, 30e9], [30e9, -5e9]]), 60)
+    assert msg is not None
+    assert "the operator tables leave no room for the Lanczos vectors" in msg
+    assert "on rank 1" in msg
+    assert "cosmo-gpu plan" in msg
+    assert "at least" not in msg

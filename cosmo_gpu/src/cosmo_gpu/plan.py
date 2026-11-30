@@ -66,6 +66,32 @@ def solve_vector_bytes(
     return v
 
 
+def memory_shortfall(table: NDArray[np.float64], ncv: int) -> str | None:
+    """Return the multi-GPU solver's message when the vectors do not fit (None if they fit).
+
+    ``table`` has one row per rank: the bytes of its Lanczos vectors and the bytes it has
+    to spare after the upload and the margin (``distributed_cuda._check_memory``). When the
+    tables alone leave no room, no GPU count follows from the ratio, and the message says so.
+    """
+    need, room = table[:, 0], table[:, 1]
+    if not np.any(need > room):
+        return None
+    if np.any(room <= 0):
+        r = int(np.argmax(room <= 0))
+        return (
+            f"the operator tables leave no room for the Lanczos vectors ({ncv} in the basis) "
+            f"on rank {r}: use more GPUs; `cosmo-gpu plan` gives the count"
+        )
+    worst = int(np.argmax(need / room))
+    gpus = int(np.ceil(len(table) * need[worst] / room[worst]))
+    return (
+        f"the Lanczos basis ({ncv} vectors) and working blocks need "
+        f"{need[worst] / 1e9:.0f} GB on rank {worst}, which has "
+        f"{room[worst] / 1e9:.0f} GB to spare: use at least {gpus} GPUs, or a "
+        "smaller --ncv"
+    )
+
+
 def usable_bytes(total: float) -> float:
     """Device bytes a solve may take: the total less the context and the solver's margin."""
     return total - CONTEXT_BYTES - MARGIN_BYTES - MARGIN_SHARE * total
