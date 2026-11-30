@@ -12,10 +12,10 @@ Ten states of 24Mg and 28Si in the `spsdpf` space with FSU at 1ħω⁻:
 | | 24Mg, CoSMo | 24Mg, cosmo-gpu | 28Si, CoSMo | 28Si, cosmo-gpu |
 | --- | --- | --- | --- | --- |
 | Basis dimension | 978,948 | | 3,834,452 | |
-| Peak memory | 3.51 GB | 1.04 GB (3.4× less) | 15.0 GB | 3.83 GB (3.9× less) |
-| End-to-end time | 856.9 s | 3.45 s (248×) | {{SI28_COSMO_TIME}} | 13.9 s ({{SI28_TIME_RATIO}}) |
+| Peak memory | 3.51 GB | 1.04 GB (3.4× less) | 16.8 GB | 3.83 GB (4.4× less) |
+| End-to-end time | 856.9 s | 3.45 s (248×) | 4,210 s | 13.9 s (303×) |
 | Time per matvec | 73.4 ms | 2.26 ms (32×) | 365 ms | 9.32 ms (39×) |
-| Number of matvecs | ≈4,150 | 948 (4.4× fewer) | {{SI28_COSMO_MATVECS}} | 1,188 ({{SI28_MATVEC_RATIO}}) |
+| Number of matvecs | ≈4,150 | 948 (4.4× fewer) | ≈3,860 | 1,188 (3.2× fewer) |
 
 CoSMo: optimized build (-O3), 16 threads on an AMD EPYC 9654, peak host memory; its matvec count
 is its Davidson time divided by its time per matvec. cosmo-gpu: one H200, end to end including
