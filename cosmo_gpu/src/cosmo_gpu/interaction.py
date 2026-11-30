@@ -186,23 +186,11 @@ class PNCoupledInteraction:
 def _read_oxbash(
     f: InteractionFile, space: ModelSpace, n_valence: int, num: Callable[[str], float]
 ) -> tuple[NDArray[np.float64], dict[JTKey, float]]:
-    """S.p. energies and canonical TBMEs of one file, scaled; ``num`` parses each number."""
+    """Return the scaled s.p. energies and canonical TBMEs of one file; ``num`` parses numbers."""
     path = f.path
     numbered = [(n + 1, ln.strip()) for n, ln in enumerate(path.read_text().splitlines())]
     numbered = [(n, ln) for n, ln in numbered if ln and ln[0] not in "!#$%"]
-    # the header may continue on further lines, each ending with "-" (OXBASH)
-    header = numbered[0][1].split()
-    first_tbme = 1
-    while header and header[-1] == "-":
-        header = header[:-1] + numbered[first_tbme][1].split()
-        first_tbme += 1
-    count = int(float(header[0]))
-    values = [num(x) for x in header[1:]]
-    mass_factor = 1.0
-    if count < 0:
-        a_core, a_ref, power = values[-3:]
-        values = values[:-3]
-        mass_factor = (a_ref / (n_valence + a_core)) ** power
+    values, mass_factor, first_tbme = _oxbash_header(numbered, n_valence, num)
     spe = np.zeros(space.n_orbits)
     labels = {o.index for o in space.orbits}
     for i, e in enumerate(values):
@@ -232,6 +220,25 @@ def _read_oxbash(
         key, phase = canonical(space.orbits, a, b, c, d, J, T)
         store_once(tbme, (*key, J, T), phase * num(tok[6]) * scale, where)
     return spe, tbme
+
+
+def _oxbash_header(
+    numbered: list[tuple[int, str]], n_valence: int, num: Callable[[str], float]
+) -> tuple[list[float], float, int]:
+    """Return the s.p. energies, mass factor and index in ``numbered`` of the first TBME line.
+
+    The header may continue on further lines, each ending with "-" (OXBASH).
+    """
+    header = numbered[0][1].split()
+    first_tbme = 1
+    while header and header[-1] == "-":
+        header = header[:-1] + numbered[first_tbme][1].split()
+        first_tbme += 1
+    values = [num(x) for x in header[1:]]
+    if int(float(header[0])) >= 0:
+        return values, 1.0, first_tbme
+    a_core, a_ref, power = values[-3:]
+    return values[:-3], (a_ref / (n_valence + a_core)) ** power, first_tbme
 
 
 def _position(space: ModelSpace, label: int, where: str) -> int:
