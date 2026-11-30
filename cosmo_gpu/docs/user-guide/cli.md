@@ -41,10 +41,6 @@ the levels, while the other subcommands stop with `error: not all requested stat
 : Add a Lawson term of strength `BETA_CM` MeV (KSHELL's `beta_cm`) to push spurious
   center-of-mass states up. See {doc}`cross-shell`.
 
-`--cosmo-float32`
-: Read interaction files in single precision, as CoSMo does, to compare with CoSMo digit for
-  digit.
-
 ## Solver options (all subcommands)
 
 The lowest states are found by block Lanczos, an iterative eigensolver that advances a block of
@@ -54,33 +50,42 @@ eigenvectors (Ritz vectors).
 `--m2 2M`
 : Twice the total $M$. Default 0 (even $A$) or 1 (odd $A$), which contains every $J$.
 
-`--matvec {auto,otf,gpu}`
-: Where $H$ is applied: on the CPU (`auto`, or `otf` for "on the fly") or on the GPU (`gpu`,
-  needs the `gpu` extra). Spaces of at most 2,000 states are diagonalized directly.
+`--matvec {auto,gpu}`
+: Where $H$ is applied: on the CPU (`auto`) or on the GPU (`gpu`, needs the `gpu` extra).
+  Spaces of at most 2,000 states are diagonalized directly.
 
 `--block B`
 : Vectors advanced together (default 4).
 
 `--tol TOL`
-: Convergence tolerance (default $10^{-8}$).
+: Convergence tolerance (default $10^{-8}$): every state stops when
+  $\lVert Hy - Ey\rVert \le \mathrm{tol}\cdot\max(1,|E|)$.
 
 `--ncv N`
 : Lanczos basis size before a restart (default about 6 per state).
 
-`--n-keep K`
-: Ritz vectors kept at a restart.
-
-`--criterion {residual,eigenvalue}`
-: `residual` (default): stop when $\lVert Hy - Ey\rVert \le \mathrm{tol}\cdot\max(1,|E|)$ for
-  every state. `eigenvalue`: stop when the energies change by less than `tol` (KSHELL's rule).
-
 `--start-hw MIN:MAX`, `--start-rejection ...`
 : Warm start: begin from the lowest states of a smaller truncation (see {doc}`gpu-runs`).
 
-`--max-restarts N`
-: Give up after this many restarts (default 1000).
-
 Too small a basis makes restarts stall; the code warns before it starts.
+
+### Advanced options
+
+Rarely needed: the first three are for like-for-like comparisons with KSHELL or CoSMo, the
+last caps very long runs.
+
+`--criterion eigenvalue`
+: Stop when the eigenvalues settle (change by less than `tol`), as KSHELL does.
+
+`--cosmo-float32`
+: Read interaction files in single precision, as CoSMo does, to match CoSMo digit for digit.
+
+`--n-keep K`
+: Ritz vectors kept at a restart, to match another code's restart.
+
+`--max-restarts N`
+: Give up, unconverged, after this many restarts (default 1000; long multi-GPU runs raise it,
+  see {doc}`gpu-runs`).
 
 ## `levels`
 
