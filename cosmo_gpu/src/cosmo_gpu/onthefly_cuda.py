@@ -1,4 +1,4 @@
-"""GPU on-the-fly operator: the stage-3 kernel ABI as one CUDA C kernel under CuPy.
+"""GPU on-the-fly operator: the kernel ABI of ``onthefly_kernels`` as one CUDA C kernel.
 
 Mapping: a work item is 32 consecutive output amplitudes of one destination block, one per
 lane of a warp (amplitude ``k = ip * dn + jn`` of the block). Every lane walks the same task
@@ -6,19 +6,15 @@ list, so branches on the task kind are uniform across the warp; each lane sums i
 in registers over all tasks (pn, pp, nn) and writes it once. This is gather only: no atomics,
 a fixed summation order (task, proton entry, neutron entry), so reruns are bitwise equal.
 
-The pn path computes per-vector base pointers once per task, uses 32-bit offsets inside a
-block, hoists the identity cases out of the inner loops and applies signs by flipping the sign
-bit; jump entries are packed into one 64-bit load on the device; and the launch caps registers
-(``default_launch``) to raise occupancy. Nsight Compute showed the first version of the kernel
-issue-bound (about 110 warp instructions per pn entry step, 6% of DRAM bandwidth, 41%
-occupancy); these changes made it 1.4 to 1.6x faster on H200 and A100.
+The pn path uses 32-bit offsets inside a block, hoists the identity cases out of the inner
+loops and applies signs by flipping the sign bit; jump entries are packed into one 64-bit load,
+and the launch caps registers (``default_launch``) to raise occupancy.
 
 Vectors are rows: ``x`` and ``y`` are ``(nvec, D)``, as in the ABI.
 """
 
 from __future__ import annotations
 
-import time
 from functools import cache
 
 import cupy as cp
@@ -28,20 +24,14 @@ from numpy.typing import NDArray
 from cosmo_gpu.backend_cupy import DeviceArray
 from cosmo_gpu.basis import MBasis
 from cosmo_gpu.interaction import MSchemeInteraction
+from cosmo_gpu.onthefly import TablesOperator
 from cosmo_gpu.operator_tables import OperatorTables, hamiltonian_tables, jplus_tables
 
 WARP = 32
-THREADS = 128
+UNCAPPED_THREADS = 128  # launch without a register cap (more than CAP_MAX_NVEC vectors)
 CAP_MAX_NVEC = 4  # the register cap of default_launch applies up to this many vectors
 
 KERNEL = r"""
-#ifndef MINBLOCKS
-#define MINBLOCKS 1
-#endif
-#ifndef TPB
-#define TPB 128
-#endif
-
 // flip the sign of v when bit 15 of the label is set, without a branch
 __device__ __forceinline__ double signed_by(double v, int o) {
     return __longlong_as_double(__double_as_longlong(v) ^ ((long long)(o & 0x8000) << 48));
@@ -199,9 +189,6 @@ def _kernel(nvec: int, threads: int, min_blocks: int) -> cp.RawKernel:
     return mod.get_function("apply_tables")
 
 
-_TASK_ARGS = 8  # position of task_ptr in CudaOperator._args (the six task arrays follow)
-
-
 def default_launch() -> tuple[int, int]:
     """Threads per block and minimum resident blocks (register cap) for this GPU.
 
@@ -233,7 +220,7 @@ def _work_items(
     return (local + b0).astype(np.int32), k0.astype(np.int32), first
 
 
-class CudaOperator:
+class CudaOperator(TablesOperator):
     """A linear operator applied on the GPU from its tables (uploaded once)."""
 
     def __init__(
@@ -269,7 +256,6 @@ class CudaOperator:
             if sizes.size and int(sizes.max()) >= 2**31:  # the kernel's in-block offsets
                 msg = f"a {name} block has {int(sizes.max())} amplitudes, over 2**31 - 1"
                 raise ValueError(msg)
-        t0 = time.perf_counter()
         self.tables = tables
         d_threads, d_min_blocks = default_launch()
         self.threads = d_threads if threads is None else threads
@@ -284,12 +270,24 @@ class CudaOperator:
         def i64(a: DeviceArray) -> DeviceArray:
             return dev(np.ascontiguousarray(a, dtype=np.int64))
 
+        def upload_tasks(
+            ptr: NDArray[np.int64], sel: slice | NDArray[np.int64]
+        ) -> tuple[DeviceArray, ...]:
+            return (
+                i64(ptr),
+                i32(t.task_src_block[sel]),
+                i32(t.task_pjump[sel]),
+                i32(t.task_njump[sel]),
+                i32(t.task_coupling[sel]),
+                dev(np.ascontiguousarray(t.task_kind[sel], dtype=np.int8)),
+            )
+
         self._item_block = i32(block)
         self._item_k0 = i32(k0)
         pk = (np.asarray(t.jump_src, dtype=np.uint64) << np.uint64(16)) | np.asarray(
             t.jump_op, dtype=np.int16
         ).view(np.uint16).astype(np.uint64)
-        self._args = (
+        self._block_args = (
             i64(dst.block_offset),
             i32(dst.block_psub),
             i32(dst.block_nsub),
@@ -298,12 +296,8 @@ class CudaOperator:
             i64(dst.protons.sub_dim),
             i64(dst.neutrons.sub_dim),
             i64(src.neutrons.sub_dim),
-            i64(t.task_ptr),
-            i32(t.task_src_block),
-            i32(t.task_pjump),
-            i32(t.task_njump),
-            i32(t.task_coupling),
-            dev(np.ascontiguousarray(t.task_kind, dtype=np.int8)),
+        )
+        self._table_args = (
             i64(t.jump_table_start),
             i64(t.jump_row_ptr),
             dev(pk),
@@ -315,53 +309,25 @@ class CudaOperator:
             i32(t.ss_col),
             dev(np.ascontiguousarray(t.ss_val, dtype=np.float64)),
         )
-        self._chunk_tasks: dict[tuple[int, int], tuple[DeviceArray, ...]] = {}
-        if src_bounds is not None:
-            self._split_tasks_by_source(np.asarray(src_bounds, dtype=np.int64))
-        cp.cuda.Device().synchronize()
-        self.upload_seconds = time.perf_counter() - t0
-        self.setup_seconds = self.upload_seconds
-        self.device_bytes = (
-            sum(int(a.nbytes) for a in self._args)
-            + int(self._item_block.nbytes + self._item_k0.nbytes)
-            + sum(int(a.nbytes) for v in self._chunk_tasks.values() for a in v)
+        # the task list: whole (key None), or one task CSR over all destination blocks per
+        # source range (key (s0, s1)), task order within a block kept
+        self._tasks: dict[tuple[int, int] | None, tuple[DeviceArray, ...]] = {}
+        if src_bounds is None:
+            self._tasks[None] = upload_tasks(t.task_ptr, slice(None))
+        else:
+            bounds = np.asarray(src_bounds, dtype=np.int64)
+            nb = dst.n_blocks
+            block_of = np.repeat(np.arange(nb, dtype=np.int64), np.diff(t.task_ptr))
+            owner_of = np.searchsorted(bounds, t.task_src_block, side="right") - 1
+            for o in range(len(bounds) - 1):
+                sel = np.flatnonzero(owner_of == o)
+                ptr = np.zeros(nb + 1, dtype=np.int64)
+                np.cumsum(np.bincount(block_of[sel], minlength=nb), out=ptr[1:])
+                self._tasks[(int(bounds[o]), int(bounds[o + 1]))] = upload_tasks(ptr, sel)
+        uploaded = (self._item_block, self._item_k0, *self._block_args, *self._table_args)
+        self.device_bytes = sum(int(a.nbytes) for a in uploaded) + sum(
+            int(a.nbytes) for v in self._tasks.values() for a in v
         )
-
-    def _split_tasks_by_source(self, bounds: NDArray[np.int64]) -> None:
-        """Per source range, a task CSR over all destination blocks (replaces the full list)."""
-        t = self.tables
-        nb = t.dst.n_blocks
-        block_of = np.repeat(np.arange(nb, dtype=np.int64), np.diff(t.task_ptr))
-        owner_of = np.searchsorted(bounds, t.task_src_block, side="right") - 1
-        for o in range(len(bounds) - 1):
-            sel = np.flatnonzero(owner_of == o)  # task order within a block is kept
-            ptr = np.zeros(nb + 1, dtype=np.int64)
-            np.cumsum(np.bincount(block_of[sel], minlength=nb), out=ptr[1:])
-            self._chunk_tasks[(int(bounds[o]), int(bounds[o + 1]))] = (
-                cp.asarray(ptr),
-                cp.asarray(np.ascontiguousarray(t.task_src_block[sel], dtype=np.int32)),
-                cp.asarray(np.ascontiguousarray(t.task_pjump[sel], dtype=np.int32)),
-                cp.asarray(np.ascontiguousarray(t.task_njump[sel], dtype=np.int32)),
-                cp.asarray(np.ascontiguousarray(t.task_coupling[sel], dtype=np.int32)),
-                cp.asarray(np.ascontiguousarray(t.task_kind[sel], dtype=np.int8)),
-            )
-        # the full list is not needed on the device any more
-        dummies = (
-            cp.zeros(nb + 1, dtype=cp.int64),
-            *(cp.zeros(1, dtype=cp.int32) for _ in range(4)),
-            cp.zeros(1, dtype=cp.int8),
-        )
-        self._args = self._args[:_TASK_ARGS] + dummies + self._args[_TASK_ARGS + 6 :]
-
-    @property
-    def shape(self) -> tuple[int, int]:
-        """``(D_dst, D_src)``."""
-        return self.tables.dst.dim, self.tables.src.dim
-
-    @property
-    def dim(self) -> int:
-        """Destination dimension."""
-        return self.tables.dst.dim
 
     def apply(
         self,
@@ -385,23 +351,9 @@ class CudaOperator:
         if y.dtype != cp.float64 or not y.flags.c_contiguous:
             msg = f"y must be a C-contiguous float64 array; got {y.dtype}"
             raise ValueError(msg)
-        t = self.tables
-        dst, src = t.dst, t.src
-        d0, d1 = dst_range if dst_range is not None else self.dst_blocks
-        s0, s1 = src_range if src_range is not None else (0, src.n_blocks)
-        width = int(src.block_offset[s1] - src.block_offset[s0])
+        dst_range = dst_range if dst_range is not None else self.dst_blocks
+        d0, d1, s0, s1, width, y0 = self._ranges(x.shape, y.shape, dst_range, src_range)
         nvec = x.shape[0]
-        want_x = (nvec, width)
-        y_len = int(y.shape[1])
-        shard = int(dst.block_offset[d1] - dst.block_offset[d0])
-        y0 = int(dst.block_offset[d0]) if y_len == shard and y_len != dst.dim else 0
-        want_y = (nvec, y_len)
-        if x.shape != want_x or y.shape != want_y or y_len not in (dst.dim, shard):
-            msg = (
-                f"x must be {want_x} and y must hold {dst.dim} (full) or {shard} (dst_range) "
-                f"states; got {x.shape}, {y.shape}"
-            )
-            raise ValueError(msg)
         b0, b1 = self.dst_blocks
         if d0 < b0 or d1 > b1:
             msg = f"dst_range {(d0, d1)} outside this operator's blocks {self.dst_blocks}"
@@ -413,15 +365,12 @@ class CudaOperator:
         item_block, item_k0 = self._item_block[i0:i1], self._item_k0[i0:i1]
         threads, min_blocks = self.threads, self.min_blocks
         if nvec > CAP_MAX_NVEC:  # more accumulators: a register cap would spill (3-6x slower)
-            threads, min_blocks = THREADS, 1
+            threads, min_blocks = UNCAPPED_THREADS, 1
         blocks = min((n_items * WARP + threads - 1) // threads, 65535 * 8)
-        args = self._args
-        if self._chunk_tasks:
-            tasks = self._chunk_tasks.get((s0, s1))
-            if tasks is None:
-                msg = f"src_range {(s0, s1)} is not one of {sorted(self._chunk_tasks)}"
-                raise ValueError(msg)
-            args = args[:_TASK_ARGS] + tasks + args[_TASK_ARGS + 6 :]
+        tasks = self._tasks.get(None if None in self._tasks else (s0, s1))
+        if tasks is None:
+            msg = f"src_range {(s0, s1)} is not one of {list(self._tasks)}"
+            raise ValueError(msg)
         _kernel(nvec, threads, min_blocks)(
             (blocks,),
             (threads,),
@@ -429,12 +378,14 @@ class CudaOperator:
                 item_block,
                 item_k0,
                 np.int64(n_items),
-                *args,
+                *self._block_args,
+                *tasks,
+                *self._table_args,
                 cp.ascontiguousarray(x, dtype=cp.float64),
                 y,
                 np.int64(width),
-                np.int64(y_len),
-                np.int64(src.block_offset[s0]),
+                np.int64(y.shape[1]),
+                np.int64(self.tables.src.block_offset[s0]),
                 np.int64(y0),
                 np.int32(s0),
                 np.int32(s1),
@@ -453,11 +404,8 @@ class CudaOperator:
 
 
 def hamiltonian_cuda(basis: MBasis, inter: MSchemeInteraction) -> CudaOperator:
-    """H on ``basis`` on the GPU; ``setup_seconds`` covers the tables and the upload."""
-    t0 = time.perf_counter()
-    op = CudaOperator(hamiltonian_tables(basis, inter))
-    op.setup_seconds = time.perf_counter() - t0
-    return op
+    """H on ``basis`` on the GPU."""
+    return CudaOperator(hamiltonian_tables(basis, inter))
 
 
 def jplus_cuda(basis: MBasis) -> CudaOperator:
