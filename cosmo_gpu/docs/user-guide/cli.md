@@ -108,8 +108,10 @@ $ cosmo-gpu levels tests/data/cosmo_fsu9/33Al_1hw-.xml
   one shard per rank and `layout.npz`; read them back with
   `cosmo_gpu.distributed.read_vectors(DIR)` (see {doc}`gpu-runs`).
 
-`--checkpoint DIR`, `--resume`, `--checkpoint-every SECONDS`
-: Several GPUs only (see {doc}`gpu-runs`).
+`--checkpoint [DIR]`, `--resume`, `--checkpoint-every SECONDS`
+: Several GPUs only (see {doc}`gpu-runs`). Save the solver state in `DIR` (default: the current
+  directory; created if needed); without `--resume`, a `DIR` that already holds this run's
+  checkpoints is refused.
 
 Each output line gives the energy, the excitation energy, $J^\pi$ and the residual. A $J$ that is
 not a half-integer is printed with `?`. With a Lawson term an `N_cm` column is added.

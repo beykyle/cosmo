@@ -920,9 +920,12 @@ def main(argv: list[str] | None = None) -> int:
     lv.add_argument(
         "--checkpoint",
         type=Path,
+        nargs="?",
+        const=Path.cwd(),
         default=None,
         metavar="DIR",
-        help="multi-GPU: save the solver state at a restart every --checkpoint-every seconds",
+        help="multi-GPU: save the solver state at a restart every --checkpoint-every seconds, "
+        "in DIR (created if needed; default: the current directory)",
     )
     lv.add_argument("--resume", action="store_true", help="continue from --checkpoint")
     lv.add_argument(
@@ -1088,7 +1091,7 @@ def _cmd_plan(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
 def _levels_system(args: argparse.Namespace, parser: argparse.ArgumentParser) -> CosmoSystem | None:
     """Check the option combinations of ``levels``; return the CoSMo system file's contents."""
     if getattr(args, "resume", False) and args.checkpoint is None:
-        parser.error("--resume needs --checkpoint DIR")
+        parser.error("--resume needs --checkpoint [DIR]")
     if args.nucleus.endswith(".xml"):
         return read_cosmo_xml(Path(args.nucleus), args.system)
     if args.system is not None:

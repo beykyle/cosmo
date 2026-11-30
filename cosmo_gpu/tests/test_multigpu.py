@@ -288,7 +288,6 @@ def test_resume_with_nothing_to_resume_keeps_the_warm_start(comm, tmp_path_facto
     )
     assert res.converged
     assert calls == [1]
-    assert not list(shared.glob("*.lock"))  # released when the solve ended
 
 
 def test_distributed_transfer_matches_single_gpu(comm):

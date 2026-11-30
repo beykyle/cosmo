@@ -80,16 +80,15 @@ $ sbatch --gpus-per-node=8 --ntasks-per-node=8 slurm/levels.sb CKPT_DIR \
 ## Checkpoints
 
 Long multi-GPU runs can save their state and resume after a job's time limit. With
-`--checkpoint DIR`, the solver saves its state at the first restart after every
-`--checkpoint-every` seconds (default 3600), and `--resume` continues from the newest saved
-state. `levels.sb` uses both, so resubmitting the same command resumes the run. A resume never
-deletes files: if the directory holds checkpoints of this run that cannot be loaded (damaged, or
-written by another code version), it stops with the reason, and you remove them or choose
-another directory. Jobs whose runs differ only in the tolerance, convergence criterion, kept
-vectors or seed would share checkpoint files, so a run locks its checkpoints with a
-`<fingerprint>.lock` file in `DIR`, and a second such job running at the same time stops with an
-error. A lock left by a job that was killed is taken over once Slurm reports that job finished;
-when that cannot be checked, the error names the lock file to delete. Checkpoints are
+`--checkpoint DIR` (a bare `--checkpoint` means the current directory; `DIR` is created if
+needed), the solver saves its state at the first restart after every `--checkpoint-every`
+seconds (default 3600), and `--resume` continues from the newest saved state. `levels.sb` uses
+both, so resubmitting the same command resumes the run, and its first submission starts cold.
+Checkpoint files are named after the run (basis, interaction, GPU count and solver settings), so
+runs with other settings never share them. A run without `--resume` refuses to start if `DIR`
+already holds files of this run; a resume never deletes files, and if this run's checkpoints
+cannot be loaded (damaged, or written by another code version) it stops with the reason, and you
+remove them or choose another directory. Checkpoints are
 large, about one vector's share per kept Lanczos vector on each GPU, so keep the hourly default
 unless the job is short of time.
 

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from cosmo_gpu.cli import compute_levels, main
@@ -70,6 +72,30 @@ def test_usage_errors_exit_2(argv: list[str]):
     with pytest.raises(SystemExit) as e:
         main(argv)
     assert e.value.code == 2
+
+
+def test_bare_checkpoint_is_the_current_directory(monkeypatch, tmp_path):
+    """``--checkpoint`` without a value checkpoints into the current directory."""
+    from cosmo_gpu import cli
+
+    monkeypatch.chdir(tmp_path)
+    seen = []
+
+    def fake(*args, **kw):
+        seen.append(kw["run"])
+        raise SystemExit(0)
+
+    monkeypatch.setattr(cli, "compute_levels", fake)
+    with pytest.raises(SystemExit):
+        main(["levels", "24Mg", "sd", "usdb", "--checkpoint", "--resume"])
+    with pytest.raises(SystemExit):
+        main(["levels", "24Mg", "sd", "usdb", "--checkpoint", "ck"])
+    with pytest.raises(SystemExit):
+        main(["levels", "24Mg", "sd", "usdb"])
+    assert seen[0].checkpoint == tmp_path.resolve()
+    assert seen[0].resume
+    assert seen[1].checkpoint == Path("ck")
+    assert seen[2].checkpoint is None
 
 
 def test_several_tasks_need_the_gpu_path(monkeypatch):
