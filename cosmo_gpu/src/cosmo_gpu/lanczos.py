@@ -26,6 +26,10 @@ MatVec = Callable[[Array], Array]
 # by a random one: Gram eigenvalues carry rounding errors near 1e-16 of the largest, so a
 # smaller threshold would normalize noise (seen with a rank-deficient start block)
 _RANK_TOL = 1e-12
+# a direction of a new Lanczos block shorter than this times the block's norm before
+# projection is rounding left by the projection (a Krylov breakdown), whatever its size
+# relative to the other directions
+_BREAKDOWN_TOL = 1e3 * float(np.finfo(np.float64).eps)
 
 
 @dataclass(frozen=True)
@@ -119,25 +123,55 @@ def _orthonormalize(
     seed: int,
     dim: int,
     scratch: Array,
-) -> tuple[Array, NDArray[np.float64]]:
-    """Return ``(Q, R)`` with ``w = R @ Q``, ``Q`` orthonormal rows, orthogonal to ``basis[:k]``.
+    w_norm2: float = 0.0,
+) -> tuple[Array, NDArray[np.float64], int]:
+    """Return ``(Q, R, n_fresh)``: ``w = R @ Q``, ``Q`` orthonormal rows, orthogonal to the basis.
 
     Directions of ``w`` that are numerically zero are replaced by random vectors (with zero
-    coefficient in ``R``), so the block size never shrinks. The first sweep writes into
-    ``scratch`` (a block shaped like ``w``) and the second back into ``w``, which is
-    overwritten and returned as ``Q``: no new block is allocated.
+    coefficient in ``R``), so the block size never shrinks. "Zero" is relative to the largest
+    direction of ``w`` and, when ``w_norm2`` (the squared norm of ``w`` before it was projected
+    off the basis) is given, also absolute: a direction below ``1e3 eps`` of that norm is
+    rounding left by the projection. That catches a Krylov breakdown, where the whole block
+    is rounding (``H`` with few distinct levels): normalizing it would keep the space
+    invariant and the run would converge with copies of a degenerate level missing. The
+    first sweep writes into ``scratch`` (a block shaped like ``w``) and the second back into
+    ``w``, which is overwritten and returned as ``Q``: no new block is allocated. ``n_fresh``
+    counts the random directions.
     """
     R_total = np.eye(w.shape[0])
+    n_fresh = 0
+    floor = _BREAKDOWN_TOL**2 * w_norm2
     for src, out in ((w, scratch), (scratch, w)):
         lam, U = sla.eigh(backend.inner(src, src))
-        bad = lam <= _RANK_TOL * max(float(lam[-1]), 1e-300)
+        bad = lam <= max(_RANK_TOL * max(float(lam[-1]), 1e-300), floor)
         if src is w and np.any(bad):
-            R = _rebuild_block(src, U, lam, bad, basis, k, backend, seed, dim, out)
+            R, n_fresh = _rebuild_block(src, U, lam, bad, basis, k, backend, seed, dim, out, floor)
         else:
             backend.combine_into(out, np.ascontiguousarray((U / np.sqrt(lam)).T), src)
             R = U * np.sqrt(lam)
         R_total = R_total @ R
-    return w, R_total
+    return w, R_total, n_fresh
+
+
+def _next_block(
+    W: Array,
+    C: NDArray[np.float64],
+    V: _Basis,
+    k: int,
+    backend: VectorBackend,
+    seed: int,
+    dim: int,
+    scratch: Array,
+) -> tuple[Array, NDArray[np.float64], int]:
+    """Project ``W = H V_j`` (with ``C = V[:k] W^T``) off the basis, twice, and orthonormalize.
+
+    Returns ``_orthonormalize``'s ``(Q, R, n_fresh)``; ``W`` is overwritten.
+    """
+    V.subtract(W, np.ascontiguousarray(C.T), k)
+    V.subtract(W, np.ascontiguousarray(V.inner(k, W).T), k)
+    # |W|^2 before projection: its part on the basis plus what is left
+    w_norm2 = float(np.sum(C * C) + np.trace(backend.inner(W, W)))
+    return _orthonormalize(W, V, k, backend, seed, dim, scratch, w_norm2)
 
 
 def _project_out(
@@ -169,19 +203,21 @@ def _rebuild_block(
     seed: int,
     dim: int,
     out: Array,
-) -> NDArray[np.float64]:
-    """Orthonormalize a block whose Gram matrix has ``small`` (relative) eigenvalues.
+    floor: float = 0.0,
+) -> tuple[NDArray[np.float64], int]:
+    """Orthonormalize a block whose Gram matrix has ``small`` eigenvalues.
 
     ``y = U^T q``: the large rows give ``qg`` directly. The small rows are formed explicitly,
     projected off the basis and ``qg`` twice, and kept as long as what remains is above the
-    rounding level of the block (``(1e3 eps)^2 lam_max``); only directions at rounding level
+    rounding level of the block (``(1e3 eps)^2 lam_max``) and above the absolute ``floor``
+    (see ``_orthonormalize``); only directions at rounding level
     (true rank loss, such as repeated start vectors) are replaced by random vectors with zero
     coefficient. Eigenvalues of a Gram matrix are only resolved to about ``eps lam_max``, so a
     threshold on them alone would drop honest small directions (a start vector that is
     nearly an eigenvector) and make the residual estimate undercount.
 
     Writes ``Q`` into ``out`` (a block shaped like ``q``, not ``q`` itself) and returns ``R``
-    with ``q = R @ Q`` up to rounding.
+    with ``q = R @ Q`` up to rounding, and the number of random directions put in.
     """
     b = q.shape[0]
     good = ~small
@@ -191,7 +227,7 @@ def _rebuild_block(
     raw = backend.combine(np.ascontiguousarray(U[:, small].T), q)
     cg = _project_out(raw, basis, k, [qg] if ng else [], backend)
     lam_s, U_s = sla.eigh(backend.inner(raw, raw))
-    keep = lam_s > (1e3 * np.finfo(np.float64).eps) ** 2 * lam_max
+    keep = lam_s > max(_BREAKDOWN_TOL**2 * lam_max, floor)
     nk = int(keep.sum())
     parts = [qg] if ng else []
     if nk:
@@ -213,7 +249,7 @@ def _rebuild_block(
     for x in parts:
         out[row : row + x.shape[0]] = x
         row += x.shape[0]
-    return U @ M
+    return U @ M, n_fresh
 
 
 def _thick_restart(
@@ -278,7 +314,7 @@ def _initial_basis(
         x0 = (
             backend.random(b, dim, seed) if start is None else _seeded(start, b, dim, backend, seed)
         )
-        q, _ = _orthonormalize(x0, None, 0, backend, seed + 1, dim, scratch)
+        q, _, _ = _orthonormalize(x0, None, 0, backend, seed + 1, dim, scratch)
         V.V[:b] = q
         return b, 0, 0, 0
     k = resume.k
@@ -301,6 +337,33 @@ def _ritz_change(
     """Apply KSHELL's test: the lowest ``nev`` Ritz values moved by less than ``tol``."""
     now = sla.eigvalsh(T[:k, :k])[:nev]
     return last is not None and float(np.max(np.abs(now - last))) < tol, now
+
+
+def _converged(
+    settled: bool | None,
+    theta: NDArray[np.float64],
+    resid: NDArray[np.float64],
+    tol: float,
+    fresh: bool,
+    confirm: NDArray[np.float64] | None,
+) -> tuple[bool, NDArray[np.float64] | None]:
+    """Whether the wanted pairs are done, and the values to confirm at the next restart.
+
+    ``settled`` is the eigenvalue test's verdict (None: the residual test). After a cycle with
+    a breakdown (``fresh``) the space was invariant: further copies of a degenerate level enter
+    only through the random directions, so convergence is accepted once a cycle with them
+    leaves the wanted values unchanged.
+    """
+    if settled is None:
+        done = bool(np.all(resid <= tol * np.maximum(1.0, np.abs(theta))))
+    else:
+        done = settled
+    if not (done and fresh):
+        return done, confirm
+    same = confirm is not None and bool(
+        np.all(np.abs(theta - confirm) <= tol * np.maximum(1.0, np.abs(confirm)))
+    )
+    return same, theta.copy()
 
 
 def kept_at_restart(ncv: int, b: int, nev: int, n_keep: int | None) -> int:
@@ -452,16 +515,18 @@ def block_lanczos(
     theta = np.zeros(0)
     resid = np.zeros(0)
 
+    confirm: NDArray[np.float64] | None = None  # wanted values when a breakdown last stopped us
+
     for restart in range(first, max_restarts + 1):
+        fresh_in_cycle = False  # a Krylov breakdown brought in random directions
         while True:
             W = matvec(V.V[cur : cur + b])
             n_matvec += b
             C = V.inner(k, W)
             T[:k, cur : cur + b] = C
             T[cur : cur + b, :k] = C.T
-            V.subtract(W, np.ascontiguousarray(C.T), k)
-            V.subtract(W, np.ascontiguousarray(V.inner(k, W).T), k)
-            q, R = _orthonormalize(W, V, k, backend, seed + 2 + n_matvec, dim, scratch)
+            q, R, n_fresh = _next_block(W, C, V, k, backend, seed + 2 + n_matvec, dim, scratch)
+            fresh_in_cycle |= n_fresh > 0
             if criterion == "eigenvalue" and k >= nev:
                 settled, last = _ritz_change(T, k, nev, last, tol)
             if k + b > ncv or settled:
@@ -476,22 +541,27 @@ def block_lanczos(
         theta, S, coupling, resid = _ritz(T, k, R, cur, b)
         if history is not None:
             history(n_matvec, theta[:nev].copy(), resid[:nev].copy())
-        if criterion == "eigenvalue":
-            wanted = np.full(nev, settled)
-        else:
-            wanted = resid[:nev] <= tol * np.maximum(1.0, np.abs(theta[:nev]))
-        if bool(np.all(wanted)) or restart == max_restarts:
+        done, confirm = _converged(
+            settled if criterion == "eigenvalue" else None,
+            theta[:nev],
+            resid[:nev],
+            tol,
+            fresh_in_cycle,
+            confirm,
+        )
+        if done or restart == max_restarts:
             V.mix(np.ascontiguousarray(S[:, :nev].T), k, b)
             return LanczosResult(
                 eigenvalues=theta[:nev].copy(),
                 eigenvectors=V.V[:nev],
                 residuals=resid[:nev].copy(),
-                converged=bool(np.all(wanted)),
+                converged=done,
                 n_matvec=n_matvec,
                 n_restart=restart,
             )
 
-        p = kept_at_restart(ncv, b, nev, n_keep)
+        # all k when a breakdown stopped the cycle early (eigenvalue criterion)
+        p = min(kept_at_restart(ncv, b, nev, n_keep), k)
         _thick_restart(V, T, S[:, :p], theta[:p], coupling[:, :p], q, k)
         del q, W  # copied into V; free before the next matvec
         k, cur = p + b, p
