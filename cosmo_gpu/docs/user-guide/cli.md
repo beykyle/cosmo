@@ -9,9 +9,10 @@ does its own work with them. They all share the same options for describing the 
 running the solver, listed first below. Options must be typed in full.
 
 A command exits with status 0 on success and 2 on bad input, such as an unknown space or
-Hamiltonian, an impossible parity or truncation, or a missing file; it then prints a one-line
-error. If the requested states do not converge, it exits with status 1: `levels` still prints
-the levels, while the other subcommands stop with `error: not all requested states converged`.
+Hamiltonian, an impossible parity or truncation, a count out of range, or a missing or
+malformed file; it then prints the usage line and a one-line error. If the requested states do
+not converge, it exits with status 1: `levels` still prints the levels, while the other
+subcommands stop with `error: not all requested states converged`.
 
 ## System options (all subcommands)
 
@@ -48,7 +49,8 @@ vectors together and restarts when its basis is full, keeping the best approxima
 eigenvectors (Ritz vectors).
 
 `--m2 2M`
-: Twice the total $M$. Default 0 (even $A$) or 1 (odd $A$), which contains every $J$.
+: Twice the total $M$, even for even $A$ and odd for odd $A$. Default 0 or 1, which contains
+  every $J$; a basis at larger $|M|$ lacks every $J < |M|$.
 
 `--matvec {auto,gpu}`
 : Where $H$ is applied: on the CPU (`auto`) or on the GPU (`gpu`, needs the `gpu` extra).
@@ -178,7 +180,10 @@ $ cosmo-gpu transfer 24Mg 23Mg sd usdb --resolved 10 --steps 100
 
 Per initial state and orbit it prints the summed strength next to its sum rule, then per final
 $J$ the resolved states with their $S$ and the strength function (see
-{doc}`../how-it-works/observables`).
+{doc}`../how-it-works/observables`). The final nucleus is solved at whichever of `--m2` ± 1 has
+the smaller $|M|$. A final $J$ that cannot be measured at that $M$ is marked
+`not measurable at this M`, and its orbit's sum `incomplete at this M`; rerun with another
+`--m2` for it.
 
 ## `plan`
 

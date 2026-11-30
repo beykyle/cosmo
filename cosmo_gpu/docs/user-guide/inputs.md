@@ -25,6 +25,17 @@ Files are found in `$SMINTPATH`, then in `$COSMO/interactions`, then in the repo
 `interactions/` folder. Use `--cosmo-float32` to read numbers in single precision, as CoSMo
 does.
 
+Only spaces whose orbits hold both protons and neutrons are supported; the catalogue's spaces
+with separate proton and neutron orbits (`sdpn`, `fppn`, `jj44pn`, `n82` and others) are
+refused. Every number is checked as it is read: a two-body matrix element whose pair state
+cannot exist (two nucleons in one orbit with $J+T$ even, $J$ outside a pair's triangle, or $T$
+other than 0 and 1), an orbit label the space lacks, or a nonzero single-particle energy for
+such a label stops the run with the file and line; exactly zero energies for missing labels are
+skipped, as CoSMo skips them. These checks refuse five catalogue Hamiltonians whose files do not fit their space,
+`fsux`, `sdpf-m`, `psdsu3`, `psdvh` and `hbumsd`. The JISP and NLO Hamiltonians (`jispeff18`,
+`nloeff18` and their variants) are refused as well, because they are built from CoSMo's
+`<tagfile>` input.
+
 ## CoSMo system XML
 
 ```console
@@ -46,8 +57,12 @@ A CoSMo system file (as written by `cosmoxml`) holds the space, the Hamiltonian 
 - The file sets the space, Hamiltonian and truncations, so it cannot be combined with
   `SPACE HAMILTONIAN`, `--snt`, `--hw` or `--rejection`; `--parity` and `--m2` override the
   file's.
+- In a space with orbits of both parities the `<system>` must give `P`, unless `--parity` does.
+- A `Lawson` attribute on the system's first `<matrix>` replaces the Hamiltonian's, as in CoSMo
+  (`Lawson="0"` there switches the term off).
 - If the file records CoSMo's basis size or energies, they are printed alongside for comparison.
-- CoSMo's `<matrix JJ=...>` $J^2$ shift is not supported.
+- CoSMo's `<matrix JJ=...>` and `<matrix TT=...>` shifts ($J^2$, $T^2$) and Hamiltonians with
+  `<tagfile>` or `<jispfile>` inputs are not supported and are refused.
 
 ## KSHELL interaction files
 
@@ -57,4 +72,6 @@ $ cosmo-gpu levels 24Mg --snt tests/data/kshell/snt/usdb_from_int.snt
 
 `--snt` reads a KSHELL interaction file {cite:p}`kshell` in KSHELL's proton-neutron format,
 including its mass scaling. Proton orbits must come first, and off-diagonal one-body terms are
-not supported. The valence particle numbers are the nucleus minus the file's core.
+not supported. The valence particle numbers are the nucleus minus the file's core. The same
+checks as for CoSMo files apply, and a repeated one-body line or more two-body lines than the
+file declares are errors too.
