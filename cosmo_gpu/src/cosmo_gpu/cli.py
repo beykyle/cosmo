@@ -1059,7 +1059,9 @@ def _cmd_plan(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         lay = layout(h, j, n)
         req = option(lay, total, nev, dim, args.block, args.ncv, args.n_keep)
         rec = recommend(lay, total, nev, dim, args.block)
-        if req.fits and not req.stall:
+        if lay.idle:
+            advice = f"{lay.idle} GPU(s) would own no work: use at most {n - lay.idle}"
+        elif req.fits and not req.stall:
             advice = "as requested"
         elif rec is None:
             advice = "does not fit: more GPUs"

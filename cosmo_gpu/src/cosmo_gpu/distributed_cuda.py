@@ -39,12 +39,14 @@ from cosmo_gpu.distributed import (
     DistributedOperator,
     Layout,
     RunOptions,
+    check_rank_count,
     cost_layout,
     dealt_order,
     permute_tables,
     restrict_tables,
     slurm_world,
 )
+from cosmo_gpu.distribution import block_costs
 from cosmo_gpu.interaction import MSchemeInteraction
 from cosmo_gpu.lanczos import (
     SolverOptions,
@@ -313,6 +315,7 @@ def solve_distributed(
     t0 = time.perf_counter()
     fp, gens = _resume_point(basis, inter, nev, opts, run, comm)
     th = hamiltonian_tables(basis, inter)
+    check_rank_count(block_costs(th), comm.size)  # the same tables, so every rank refuses
     built_offset = basis.block_offset
     order, bounds = dealt_order(th, comm.size)  # every ring step balanced (see dealt_order)
     th = permute_tables(th, order)

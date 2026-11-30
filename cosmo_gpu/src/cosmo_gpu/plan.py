@@ -20,7 +20,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-from cosmo_gpu.distributed import deal_blocks
+from cosmo_gpu.distributed import deal_blocks, idle_ranks
 from cosmo_gpu.lanczos import cliff_warning, planned_basis
 from cosmo_gpu.operator_tables import TableCounts
 
@@ -78,6 +78,7 @@ class Layout:
     n_gpus: int
     table_bytes: NDArray[np.float64]
     width: NDArray[np.int64]
+    idle: int = 0  # GPUs beyond the blocks with work: the solver refuses such a run
 
     @property
     def max_width(self) -> int:
@@ -91,6 +92,8 @@ def layout(h: TableCounts, j: TableCounts, n_gpus: int) -> Layout:
     One GPU holds H and J+ together during the solve (``cli._solve_levels``). Several GPUs deal
     H's blocks by cost (``deal_blocks``), each rank uploading its blocks' tasks split by
     source owner; J+ comes after H is freed and is far smaller, so it does not set the peak.
+    ``idle`` counts the GPUs beyond the blocks with work (``distributed.idle_ranks``); the
+    solver refuses such a run, and ``option`` marks it as not fitting.
     """
     b = h.dst
     sizes = (b.protons.sub_dim[b.block_psub] * b.neutrons.sub_dim[b.block_nsub]).astype(np.int64)
@@ -104,7 +107,7 @@ def layout(h: TableCounts, j: TableCounts, n_gpus: int) -> Layout:
         mine = np.flatnonzero(owner == r)
         tables[r] = h.device_bytes(mine, n_source_chunks=n_gpus)
         width[r] = int(sizes[mine].sum())
-    return Layout(n_gpus, tables, width)
+    return Layout(n_gpus, tables, width, idle_ranks(h.block_cost, n_gpus))
 
 
 @dataclass(frozen=True)
@@ -130,6 +133,8 @@ def option(
 ) -> Option:
     """Peak memory and fit of one setting (``ncv``/``n_keep`` None: the solver's defaults).
 
+    A layout with idle GPUs (``Layout.idle``) never fits: the solver refuses it.
+
     Raises
     ------
     ValueError
@@ -144,7 +149,7 @@ def option(
     )
     need = lay.table_bytes + vec
     worst = int(np.argmax(need))
-    fits = bool(np.all(need <= usable_bytes(total)))
+    fits = bool(np.all(need <= usable_bytes(total))) and lay.idle == 0
     stall = cliff_warning(nev, block, dim, ncv_eff, n_keep) or ""
     return Option(block, ncv_eff, kept, float(need[worst]) + CONTEXT_BYTES, fits, stall)
 

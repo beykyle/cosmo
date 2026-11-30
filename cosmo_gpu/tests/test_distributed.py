@@ -316,6 +316,35 @@ def test_random_start_is_the_same_vector_for_any_rank_count(al33):
         np.testing.assert_array_equal(permuted, full[:, idx])
 
 
+def test_random_start_on_a_rank_without_blocks():
+    """A rank that owns no blocks draws an empty shard (no crash that would leave the others
+    waiting); the other ranks' shards are unchanged."""
+    from cosmo_gpu.distributed import Layout
+
+    offset = np.array([0, 5, 9], np.int64)
+    layout = Layout(np.array([0, 1, 2, 2], np.int64), offset)  # rank 2 owns nothing
+    order = np.array([0, 1], np.int64)
+
+    def draw(comm: ThreadComm):
+        return DistributedBackend(NumpyBackend(), comm, layout, offset, order).random(2, 9, 1)
+
+    shards = run_ranks(3, draw)
+    assert shards[2].shape == (2, 0)
+    np.testing.assert_array_equal(np.concatenate(shards, axis=1), global_random(2, 9, 0, 9, 1))
+
+
+def test_ranks_beyond_the_blocks_with_work_are_refused():
+    """More ranks than blocks with work leaves ranks idle: refused with a clear message."""
+    from cosmo_gpu.distributed import check_rank_count, idle_ranks
+
+    cost = np.array([3.0, 0.0, 2.0, 1.0])
+    assert idle_ranks(cost, 3) == 0
+    assert idle_ranks(cost, 5) == 2
+    check_rank_count(cost, 3)
+    with pytest.raises(ValueError, match="5 GPUs for 3 blocks with work"):
+        check_rank_count(cost, 5)
+
+
 @pytest.mark.parametrize("n", [2, 3])
 def test_distributed_transfer_on_dealt_layouts_matches_single(n):
     """a+_n from 20Ne to 21Ne (sd) on thread ranks, both bases dealt by cost and renumbered,
