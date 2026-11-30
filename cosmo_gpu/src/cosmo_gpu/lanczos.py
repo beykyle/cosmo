@@ -34,10 +34,31 @@ _BREAKDOWN_TOL = 1e3 * float(np.finfo(np.float64).eps)
 
 @dataclass(frozen=True)
 class SolverOptions:
-    """Block-Lanczos settings shared by every matvec path (see ``block_lanczos``).
+    """Block-Lanczos settings shared by every matvec path.
 
-    ``criterion="eigenvalue"`` (KSHELL's test) stops when the wanted Ritz values settle; it
-    does not check residuals and can miss copies of a level more degenerate than ``block``.
+    Parameters
+    ----------
+    block
+        Block size ``b``: vectors per matvec.
+    tol
+        Convergence tolerance, read according to ``criterion``.
+    ncv
+        Basis size at which a thick restart happens; default
+        ``max(nev + 2b, min(max(6 nev, nev + 6b), dim - b - 1))``.
+    n_keep
+        Ritz vectors kept at a thick restart (KSHELL's ``n_restart_vec``); default and bounds
+        in ``kept_at_restart``.
+    criterion
+        ``"residual"``: every wanted pair has ``|H y - θ y| <= tol max(1, |θ|)``, checked at each
+        restart. ``"eigenvalue"`` (KSHELL's test, for like-for-like comparisons): the wanted Ritz
+        values move by less than ``tol`` (absolute) between successive block steps. It does not
+        check residuals, so a pair whose Ritz value stalls stops unconverged and copies of a
+        level more degenerate than ``block`` can be missing.
+    start_hw, start_rejections
+        Warm start from the lowest states of a smaller truncation: its Nħω window and/or
+        occupation windows. The caller builds the block and passes it as ``start``.
+    max_restarts
+        Give up (``converged=False``) after this many restarts.
     """
 
     block: int = 4
@@ -45,9 +66,14 @@ class SolverOptions:
     ncv: int | None = None
     n_keep: int | None = None
     criterion: str = "residual"
-    start_hw: tuple[int, int] | None = None  # start from the states of a smaller truncation:
-    start_rejections: tuple[str, ...] = ()  # its Nħω window and/or occupation windows
+    start_hw: tuple[int, int] | None = None
+    start_rejections: tuple[str, ...] = ()
     max_restarts: int = 1000
+
+    def __post_init__(self) -> None:
+        if self.criterion not in ("residual", "eigenvalue"):
+            msg = f"criterion must be 'residual' or 'eigenvalue', not {self.criterion!r}"
+            raise ValueError(msg)
 
     @property
     def warm_start(self) -> bool:
@@ -82,30 +108,11 @@ def _slices(dim: int, k: int, block: int) -> list[tuple[int, int]]:
     return [(a, min(dim, a + width)) for a in range(0, dim, width)]
 
 
-class _Basis:
-    """The Lanczos basis: ``nrows`` rows of the (local) dimension in one backend array.
-
-    It must fit on the device with the working blocks: there is no host-memory variant (a run
-    that does not fit needs more GPUs).
-    """
-
-    def __init__(self, nrows: int, dim: int, backend: VectorBackend) -> None:
-        self.backend = backend
-        self.V = backend.zeros(nrows, dim)
-
-    def inner(self, k: int, w: Array) -> NDArray[np.float64]:
-        """Return ``rows[:k] @ w.T`` (summed over ranks by a distributed backend)."""
-        return self.backend.inner(self.V[:k], w)
-
-    def subtract(self, w: Array, coeffs: NDArray[np.float64], k: int) -> None:
-        """In place ``w -= coeffs @ rows[:k]``."""
-        self.backend.subtract_combine(w, coeffs, self.V[:k])
-
-    def mix(self, coeffs: NDArray[np.float64], k: int, block: int) -> None:
-        """``rows[:p] = coeffs @ rows[:k]`` in column slices (temporaries of a few vectors)."""
-        p = coeffs.shape[0]
-        for a, e in _slices(self.V.shape[1], k, block):
-            self.V[:p, a:e] = self.backend.combine(coeffs, self.V[:k, a:e])
+def _mix(V: Array, coeffs: NDArray[np.float64], k: int, block: int, backend: VectorBackend) -> None:
+    """``V[:p] = coeffs @ V[:k]`` in column slices (temporaries of a few vectors)."""
+    p = coeffs.shape[0]
+    for a, e in _slices(V.shape[1], k, block):
+        V[:p, a:e] = backend.combine(coeffs, V[:k, a:e])
 
 
 @dataclass
@@ -122,7 +129,7 @@ class LanczosResult:
 
 def _orthonormalize(
     w: Array,
-    basis: _Basis | None,
+    V: Array,
     k: int,
     backend: VectorBackend,
     seed: int,
@@ -130,7 +137,7 @@ def _orthonormalize(
     scratch: Array,
     w_norm2: float = 0.0,
 ) -> tuple[Array, NDArray[np.float64], int]:
-    """Return ``(Q, R, n_fresh)``: ``w = R @ Q``, ``Q`` orthonormal rows, orthogonal to the basis.
+    """Return ``(Q, R, n_fresh)``: ``w = R @ Q``, ``Q`` orthonormal rows, orthogonal to ``V[:k]``.
 
     Directions of ``w`` that are numerically zero are replaced by random vectors (with zero
     coefficient in ``R``), so the block size never shrinks. "Zero" is relative to the largest
@@ -150,7 +157,7 @@ def _orthonormalize(
         lam, U = sla.eigh(backend.inner(src, src))
         bad = lam <= max(_RANK_TOL * max(float(lam[-1]), 1e-300), floor)
         if src is w and np.any(bad):
-            R, n_fresh = _rebuild_block(src, U, lam, bad, basis, k, backend, seed, dim, out, floor)
+            R, n_fresh = _rebuild_block(src, U, lam, bad, V, k, backend, seed, dim, out, floor)
         else:
             backend.combine_into(out, np.ascontiguousarray((U / np.sqrt(lam)).T), src)
             R = U * np.sqrt(lam)
@@ -161,7 +168,7 @@ def _orthonormalize(
 def _next_block(
     W: Array,
     C: NDArray[np.float64],
-    V: _Basis,
+    V: Array,
     k: int,
     backend: VectorBackend,
     seed: int,
@@ -172,24 +179,24 @@ def _next_block(
 
     Returns ``_orthonormalize``'s ``(Q, R, n_fresh)``; ``W`` is overwritten.
     """
-    V.subtract(W, np.ascontiguousarray(C.T), k)
-    V.subtract(W, np.ascontiguousarray(V.inner(k, W).T), k)
+    backend.subtract_combine(W, np.ascontiguousarray(C.T), V[:k])
+    backend.subtract_combine(W, np.ascontiguousarray(backend.inner(V[:k], W).T), V[:k])
     # |W|^2 before projection: its part on the basis plus what is left
     w_norm2 = float(np.sum(C * C) + np.trace(backend.inner(W, W)))
     return _orthonormalize(W, V, k, backend, seed, dim, scratch, w_norm2)
 
 
 def _project_out(
-    x: Array, basis: _Basis | None, k: int, others: list[Array], backend: VectorBackend
+    x: Array, V: Array, k: int, others: list[Array], backend: VectorBackend
 ) -> NDArray[np.float64]:
-    """Remove from ``x`` (in place) its components on ``basis[:k]`` and the ``others`` blocks.
+    """Remove from ``x`` (in place) its components on ``V[:k]`` and the ``others`` blocks.
 
     Two passes; returns the coefficients on the ``others``, concatenated by column.
     """
     coeffs = [np.zeros((x.shape[0], o.shape[0])) for o in others]
     for _ in range(2):
-        if k > 0 and basis is not None:
-            basis.subtract(x, np.ascontiguousarray(basis.inner(k, x).T), k)
+        if k > 0:
+            backend.subtract_combine(x, np.ascontiguousarray(backend.inner(V[:k], x).T), V[:k])
         for i, o in enumerate(others):
             proj = backend.inner(x, o)
             backend.subtract_combine(x, proj, o)
@@ -202,7 +209,7 @@ def _rebuild_block(
     U: NDArray[np.float64],
     lam: NDArray[np.float64],
     small: NDArray[np.bool_],
-    basis: _Basis | None,
+    V: Array,
     k: int,
     backend: VectorBackend,
     seed: int,
@@ -230,7 +237,7 @@ def _rebuild_block(
     lam_max = max(float(lam[-1]), 0.0)
     qg = backend.combine(np.ascontiguousarray((U[:, good] / np.sqrt(lam[good])).T), q)
     raw = backend.combine(np.ascontiguousarray(U[:, small].T), q)
-    cg = _project_out(raw, basis, k, [qg] if ng else [], backend)
+    cg = _project_out(raw, V, k, [qg] if ng else [], backend)
     lam_s, U_s = sla.eigh(backend.inner(raw, raw))
     keep = lam_s > max(_BREAKDOWN_TOL**2 * lam_max, floor)
     nk = int(keep.sum())
@@ -242,7 +249,7 @@ def _rebuild_block(
     n_fresh = b - ng - nk
     if n_fresh:
         fresh = backend.random(n_fresh, dim, seed)
-        _project_out(fresh, basis, k, parts, backend)
+        _project_out(fresh, V, k, parts, backend)
         lf, Uf = sla.eigh(backend.inner(fresh, fresh))
         parts.append(backend.combine(np.ascontiguousarray((Uf / np.sqrt(lf)).T), fresh))
     M = np.zeros((b, b))
@@ -258,27 +265,27 @@ def _rebuild_block(
 
 
 def _thick_restart(
-    V: _Basis,
+    V: Array,
     T: NDArray[np.float64],
     S: NDArray[np.float64],
     theta: NDArray[np.float64],
     coupling: NDArray[np.float64],
     q: Array,
     k: int,
+    backend: VectorBackend,
 ) -> None:
     """Keep the Ritz vectors ``S.T @ V[:k]`` and append the residual block ``q``, in place."""
     p, b = theta.shape[0], q.shape[0]
-    V.mix(np.ascontiguousarray(S.T), k, b)
-    V.V[p : p + b] = q
+    _mix(V, np.ascontiguousarray(S.T), k, b, backend)
+    V[p : p + b] = q
     T[:] = 0.0
     T[:p, :p] = np.diag(theta)
     T[p : p + b, :p] = coupling
     T[:p, p : p + b] = coupling.T
 
 
-# random share of each warm-start row, relative to its norm. At 1e-6 other J entered so slowly
-# that runs stopped on the start's J alone; on 18O psdpf 0-2hw and 20Ne spsdpf 0-2hw from 0hw
-# (10 states) 1e-1 needed the fewest matvecs of 1e-6 ... 1e-1, with identical levels
+# random share of each warm-start row, relative to its norm: at 1e-6 other J entered so slowly
+# that runs stopped on the start's J alone; 1e-1 needed the fewest matvecs of 1e-6 ... 1e-1
 START_NOISE = 1e-1
 
 
@@ -304,7 +311,7 @@ def _seeded(start: Array, b: int, dim: int, backend: VectorBackend, seed: int) -
 
 
 def _initial_basis(
-    V: _Basis,
+    V: Array,
     T: NDArray[np.float64],
     b: int,
     dim: int,
@@ -314,18 +321,17 @@ def _initial_basis(
     resume: LanczosState | None,
     max_restarts: int,
     scratch: Array,
-) -> tuple[int, int, int, int]:
+) -> tuple[int, int, int]:
     """Fill ``V`` and ``T`` from a start block or a saved state.
 
-    Returns the basis size, the next block start, the matvec count and the first restart index.
+    Returns the basis size, the matvec count and the first restart index.
     """
     if resume is None:
         x0 = (
             backend.random(b, dim, seed) if start is None else _seeded(start, b, dim, backend, seed)
         )
-        q, _, _ = _orthonormalize(x0, None, 0, backend, seed + 1, dim, scratch)
-        V.V[:b] = q
-        return b, 0, 0, 0
+        V[:b], _, _ = _orthonormalize(x0, V, 0, backend, seed + 1, dim, scratch)
+        return b, 0, 0
     k = resume.k
     if k - resume.cur != b:  # a state right after a restart has its residual block last
         msg = f"this state was saved with block size {k - resume.cur}; the run uses block {b}"
@@ -337,18 +343,10 @@ def _initial_basis(
         msg = f"resume state (k={k}) does not fit ncv={T.shape[0]}"
         raise ValueError(msg)
     for i in range(0, k, b):  # a block at a time: the saved basis may be a host memmap
-        V.V[i : min(k, i + b)] = backend.from_host(resume.basis[i : min(k, i + b)])
+        V[i : min(k, i + b)] = backend.from_host(resume.basis[i : min(k, i + b)])
     T[:k, :k] = resume.T
     resume.basis = None  # drop the saved copy (tens of GB when read back from a checkpoint)
-    return k, resume.cur, resume.n_matvec, resume.restart + 1
-
-
-def _ritz_change(
-    T: NDArray[np.float64], k: int, nev: int, last: NDArray[np.float64] | None, tol: float
-) -> tuple[bool, NDArray[np.float64]]:
-    """Apply KSHELL's test: the lowest ``nev`` Ritz values moved by less than ``tol``."""
-    now = sla.eigvalsh(T[:k, :k])[:nev]
-    return last is not None and float(np.max(np.abs(now - last))) < tol, now
+    return k, resume.n_matvec, resume.restart + 1
 
 
 def _converged(
@@ -367,11 +365,9 @@ def _converged(
     leaves the wanted values unchanged.
     """
     if settled is None:
-        done = bool(np.all(resid <= tol * np.maximum(1.0, np.abs(theta))))
-    else:
-        done = settled
-    if not (done and fresh):
-        return done, confirm
+        settled = bool(np.all(resid <= tol * np.maximum(1.0, np.abs(theta))))
+    if not (settled and fresh):
+        return settled, confirm
     same = confirm is not None and bool(
         np.all(np.abs(theta - confirm) <= tol * np.maximum(1.0, np.abs(confirm)))
     )
@@ -379,27 +375,12 @@ def _converged(
 
 
 def kept_at_restart(ncv: int, b: int, nev: int, n_keep: int | None) -> int:
-    """Ritz vectors kept at every thick restart: ``n_keep``, by default ``(ncv + nev) // 2``.
+    """Ritz vectors kept at every thick restart.
 
-    Never fewer than ``nev`` (``nev + b`` by default) and always leaving room for two blocks.
+    ``min(ncv - 2b, max(nev, n_keep))``, by default ``min(ncv - 2b, max(nev + b, (ncv + nev)//2))``.
     """
     want = max(nev + b, (ncv + nev) // 2) if n_keep is None else max(nev, n_keep)
     return min(ncv - 2 * b, want)
-
-
-def _check_criterion(criterion: str) -> None:
-    if criterion not in ("residual", "eigenvalue"):
-        msg = f"criterion must be 'residual' or 'eigenvalue', not {criterion!r}"
-        raise ValueError(msg)
-
-
-def _ritz(
-    T: NDArray[np.float64], k: int, R: NDArray[np.float64], cur: int, b: int
-) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
-    """Ritz values and vectors of ``T[:k, :k]``, their coupling to the residual block, norms."""
-    theta, S = sla.eigh(T[:k, :k])
-    coupling = R.T @ S[cur : cur + b, :]
-    return theta, S, coupling, np.linalg.norm(coupling, axis=0)
 
 
 def new_blocks_per_cycle(ncv: int, b: int, nev: int, n_keep: int | None) -> int:
@@ -410,9 +391,8 @@ def new_blocks_per_cycle(ncv: int, b: int, nev: int, n_keep: int | None) -> int:
 def cliff_warning(nev: int, b: int, dim: int, ncv: int | None, n_keep: int | None) -> str | None:
     """Return a warning when each restart cycle adds fewer than two blocks, else None.
 
-    Below that a thick restart throws away most of the Krylov polynomial it just built and
-    convergence can stall: 28Si spsdpf 1-3ħω at ncv = 30 (one block per cycle) still had E0
-    22 MeV above the ncv = 60 run (five blocks per cycle) after 7,000 matvecs.
+    Below that a thick restart throws away most of the Krylov space it just built and
+    convergence can stall.
     """
     n = _basis_size(nev, b, dim, ncv)
     blocks = new_blocks_per_cycle(n, b, nev, n_keep)
@@ -472,44 +452,21 @@ def block_lanczos(
     backend
         Vector backend holding all ``dim``-sized arrays.
     opts
-        ``SolverOptions``: block size ``b``, basis size ``ncv``, ``tol`` read according to
-        ``criterion``, ``n_keep`` and ``max_restarts`` (fields documented below). Its warm-start
-        fields (``start_hw``, ``start_rejections``) are the caller's: pass the block as ``start``.
-    ncv
-        Maximum basis size before a restart; default ``max(6 nev, nev + 6 b)``, capped below
-        ``dim - b``. A larger subspace means fewer restarts: on 33Al FSU9 1ħω (10 states,
-        b = 4) it cut matvecs from 3356 at ``max(2 nev + 2 b, nev + 6 b)`` to 1260.
-    opts.tol
-        Convergence tolerance, read according to ``criterion``.
-    opts.criterion
-        "residual" (default): every wanted pair has ``|H y - theta y| <= tol * max(1, |theta|)``,
-        checked at each restart. "eigenvalue": the wanted Ritz values change by less than
-        ``tol`` (absolute) between successive block steps, KSHELL's test
-        (``max |teval - te_last| < tol``); use it, with KSHELL's block and basis sizes, for
-        like-for-like comparisons. Residuals are reported either way, but the eigenvalue
-        test does not check them: a pair can stop far from converged when its Ritz value
-        stalls, and copies of a level more degenerate than the block can be missing (the
-        values of a block step agree before the other copies have entered). KSHELL's test
-        behaves the same. Prefer "residual" when correctness matters more than matching
-        KSHELL's stopping point.
-    opts.max_restarts
-        Give up (``converged=False``) after this many restarts.
+        ``SolverOptions`` (default ``SolverOptions()``). Its warm-start fields are the
+        caller's: pass the block as ``start``.
     seed
         Seed of the random start block and of replacement directions.
     start
-        Optional ``(b, dim)`` start block.
-    opts.n_keep
-        Ritz vectors kept at a thick restart (KSHELL's ``n_restart_vec``); default
-        ``max(nev + b, (ncv + nev) // 2)``.
+        Optional ``(b, dim)`` start block, mixed with a random share (``START_NOISE``).
     history
         Optional callback ``history(n_matvec, ritz_values, residuals)`` for the wanted pairs,
         called before each restart and at the end.
     checkpoint
-        Optional callback given the ``LanczosState`` after each thick restart (to save it).
+        Optional callback given the ``LanczosState`` after each thick restart (to save it). It
+        holds a live view of the basis, valid during the callback.
     resume
         Continue from a saved ``LanczosState`` (same operator, ``block`` and ``ncv``) instead of
-        a start block. The state is consumed: its basis is dropped once copied in. The state
-        given to ``checkpoint`` holds a live view of the basis, valid during the callback.
+        a start block. The state is consumed: its basis is dropped once copied in.
 
     Returns
     -------
@@ -517,53 +474,56 @@ def block_lanczos(
         Ritz values ascending, Ritz vectors as rows, residual norms and counters.
     """
     o = opts or SolverOptions()
-    b, tol, criterion, n_keep, max_restarts = o.block, o.tol, o.criterion, o.n_keep, o.max_restarts
+    b, tol, n_keep, max_restarts = o.block, o.tol, o.n_keep, o.max_restarts
+    by_eigenvalue = o.criterion == "eigenvalue"
     ncv = _basis_size(nev, b, dim, o.ncv)
-    _check_criterion(criterion)
-    last: NDArray[np.float64] | None = None  # Ritz values at the previous step ("eigenvalue")
-    settled = False
     warm = start is not None and resume is None
 
-    V = _Basis(ncv, dim, backend)
+    V = backend.zeros(ncv, dim)  # no host-memory variant: a basis too large needs more GPUs
     scratch = backend.zeros(b, dim)
     T = np.zeros((ncv, ncv))
-    k, cur, n_matvec, first = _initial_basis(
+    k, n_matvec, first = _initial_basis(
         V, T, b, dim, backend, seed, start, resume, max_restarts, scratch
     )
-    theta = np.zeros(0)
-    resid = np.zeros(0)
-
+    last: NDArray[np.float64] | None = None  # Ritz values at the previous step ("eigenvalue")
+    settled = False
     confirm: NDArray[np.float64] | None = None  # wanted values when a breakdown last stopped us
 
     for restart in range(first, max_restarts + 1):
         fresh_in_cycle = False  # a Krylov breakdown brought in random directions
-        while True:
-            W = matvec(V.V[cur : cur + b])
+        while True:  # one block step: the current block is V[k - b : k]
+            W = matvec(V[k - b : k])
             n_matvec += b
-            C = V.inner(k, W)
-            T[:k, cur : cur + b] = C
-            T[cur : cur + b, :k] = C.T
+            C = backend.inner(V[:k], W)
+            T[:k, k - b : k] = C
+            T[k - b : k, :k] = C.T
             q, R, n_fresh = _next_block(W, C, V, k, backend, seed + 2 + n_matvec, dim, scratch)
             fresh_in_cycle |= n_fresh > 0
-            if criterion == "eigenvalue" and k >= nev:
-                settled, last = _ritz_change(T, k, nev, last, tol)
+            if by_eigenvalue and k >= nev:
+                now = sla.eigvalsh(T[:k, :k])[:nev]
                 # a warm start reaches other J only through its random share: Ritz values of
                 # the start's sector can settle before the others have entered
-                settled = settled and not (warm and restart == 0)
+                settled = (
+                    last is not None
+                    and float(np.max(np.abs(now - last))) < tol
+                    and not (warm and restart == 0)
+                )
+                last = now
             if k + b > ncv or settled:
                 break
-            V.V[k : k + b] = q
+            V[k : k + b] = q
             del q, W  # free the block before the next matvec allocates its output
-            T[k : k + b, cur : cur + b] = R.T
-            T[cur : cur + b, k : k + b] = R
-            cur = k
+            T[k : k + b, k - b : k] = R.T
+            T[k - b : k, k : k + b] = R
             k += b
 
-        theta, S, coupling, resid = _ritz(T, k, R, cur, b)
+        theta, S = sla.eigh(T[:k, :k])
+        coupling = R.T @ S[k - b : k]
+        resid = np.linalg.norm(coupling, axis=0)
         if history is not None:
             history(n_matvec, theta[:nev].copy(), resid[:nev].copy())
         done, confirm = _converged(
-            settled if criterion == "eigenvalue" else None,
+            settled if by_eigenvalue else None,
             theta[:nev],
             resid[:nev],
             tol,
@@ -571,10 +531,10 @@ def block_lanczos(
             confirm,
         )
         if done or restart == max_restarts:
-            V.mix(np.ascontiguousarray(S[:, :nev].T), k, b)
+            _mix(V, np.ascontiguousarray(S[:, :nev].T), k, b, backend)
             return LanczosResult(
                 eigenvalues=theta[:nev].copy(),
-                eigenvectors=V.V[:nev],
+                eigenvectors=V[:nev],
                 residuals=resid[:nev].copy(),
                 converged=done,
                 n_matvec=n_matvec,
@@ -583,11 +543,11 @@ def block_lanczos(
 
         # all k when a breakdown stopped the cycle early (eigenvalue criterion)
         p = min(kept_at_restart(ncv, b, nev, n_keep), k)
-        _thick_restart(V, T, S[:, :p], theta[:p], coupling[:, :p], q, k)
+        _thick_restart(V, T, S[:, :p], theta[:p], coupling[:, :p], q, k, backend)
         del q, W  # copied into V; free before the next matvec
-        k, cur = p + b, p
+        k = p + b
         if checkpoint is not None:
-            checkpoint(LanczosState(V.V[:k], T[:k, :k].copy(), k, cur, n_matvec, restart))
+            checkpoint(LanczosState(V[:k], T[:k, :k].copy(), k, k - b, n_matvec, restart))
 
     msg = "unreachable"
     raise AssertionError(msg)
