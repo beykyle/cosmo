@@ -1,8 +1,9 @@
 """Vector backends: the only place the solver touches an array library.
 
 A block of vectors is a C-contiguous 2D array of shape ``(nvec, D)``. Small dense matrices
-(projections, Ritz coefficients) always live on the host as NumPy arrays. A CuPy backend with
-the same methods comes with the GPU kernel in stage 4.
+(projections, Ritz coefficients) always live on the host as NumPy arrays. ``NumpyBackend`` is
+here; ``CupyBackend`` (one GPU) and ``DistributedBackend`` (row shards over ranks) implement the
+same protocol.
 """
 
 from __future__ import annotations
