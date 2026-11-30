@@ -11,6 +11,7 @@ from cosmo_gpu.operator_tables import (
     hamiltonian_tables,
     jplus_tables,
     make_moves,
+    one_body_tables,
 )
 
 from .reference import hamiltonian_csr, jplus_csr
@@ -100,3 +101,20 @@ def test_identity_on_both_species_coupling_raises():
     for build in (assemble, count_assembled):
         with pytest.raises(ValueError, match="identity on both species"):
             build(s.basis, s.basis, None, None, 0, 0, {(-1, -1): np.ones((1, 1))})
+
+
+@pytest.mark.parametrize(
+    ("p_terms", "n_terms"),
+    [
+        ([(12, 0, 1.0)], []),
+        ([(64, 0, 1.0)], []),
+        ([], [(0, 64, 1.0)]),
+        ([(-1, 0, 1.0)], []),
+        ([], [(0, -2, 1.0)]),
+    ],
+)
+def test_one_body_tables_reject_out_of_range_m_orbits(p_terms, n_terms):
+    """An index outside the space was dropped without notice (sd: 12 m-orbits)."""
+    basis = system("20Ne").basis
+    with pytest.raises(ValueError, match="m-orbit indices"):
+        one_body_tables(basis, basis, p_terms, n_terms)

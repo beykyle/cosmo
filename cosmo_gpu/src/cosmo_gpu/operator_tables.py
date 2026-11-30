@@ -735,8 +735,13 @@ def one_body_tables(
     """Tables of a particle-number-conserving one-body operator ``sum v a+_c a_a``.
 
     ``dst`` and ``src`` may differ in total M (as for J+), parity and truncation; where their
-    species bases differ the untouched species gets an explicit identity table.
+    species bases differ the untouched species gets an explicit identity table. Every
+    m-orbit index must lie in ``[0, n_morbits)``.
     """
+    nm = src.space.n_morbits
+    if any(not (0 <= x < nm) for c, a, _ in (*p_terms, *n_terms) for x in (c, a)):
+        msg = f"m-orbit indices must lie in [0, {nm})"
+        raise ValueError(msg)
     return assemble(*_one_body_parts(dst, src, p_terms, n_terms))
 
 
