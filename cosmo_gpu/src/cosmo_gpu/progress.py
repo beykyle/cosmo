@@ -14,7 +14,8 @@ class ProgressLog:
     """Solver progress, at most once a minute, with a warning when convergence stalls.
 
     Each line: time, matvecs, E0 and its change since the last line, how many wanted states
-    meet ``|Hy - θy| <= tol max(1, |θ|)``, and the smallest and largest residual. A ground
+    have ``|Hy - θy| <= tol max(1, |θ|)`` (whatever the stopping criterion), and the smallest
+    and largest residual. A ground
     state whose residual has not fallen 10x in ``STALL_MATVECS`` matvecs usually means the
     Lanczos basis is too small for this problem (raise ``--ncv``; on several GPUs, use more
     GPUs if the larger basis does not fit).
@@ -32,7 +33,7 @@ class ProgressLog:
     ) -> None:
         """Record one restart's Ritz values and residuals; print when due."""
         r0 = float(resid[0])
-        if r0 < self.best_r0 / 10 or self.best_r0 == float("inf"):
+        if r0 < self.best_r0 / 10:
             self.best_r0, self.best_at = r0, n_matvec
         stalled = n_matvec - self.best_at > STALL_MATVECS
         if self.active and stalled and not self.warned:
@@ -53,7 +54,7 @@ class ProgressLog:
         n_ok = int(np.sum(resid <= self.tol * np.maximum(1.0, np.abs(ritz))))
         print(
             f"# {time.strftime('%H:%M:%S')} {now - self.t0:8.0f} s  {n_matvec} matvecs  "
-            f"E0 {e0:.8f}{de}  converged {n_ok}/{len(ritz)}  "
+            f"E0 {e0:.8f}{de}  residual<=tol {n_ok}/{len(ritz)}  "
             f"residual {float(np.min(resid)):.1e}..{float(np.max(resid)):.1e}",
             flush=True,
         )
