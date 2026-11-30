@@ -22,11 +22,14 @@ process (``tests/threadcomm.py``).
 from __future__ import annotations
 
 import heapq
+import json
 import os
+import warnings
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import ModuleType
-from typing import Protocol
+from typing import Any, Protocol
 
 import numpy as np
 from numpy.typing import NDArray
@@ -214,19 +217,98 @@ def permute_tables(t: OperatorTables, order: NDArray[np.int64]) -> OperatorTable
     )
 
 
-def read_vectors(directory: Path, block_offset: NDArray[np.int64]) -> NDArray[np.float64]:
-    """Eigenvectors written by a multi-GPU run (``--vectors``), in the unpermuted basis order.
+def vector_paths(directory: Path, rank: int) -> tuple[Path, Path]:
+    """Return the eigenvector shard of ``rank`` in ``directory`` and its metadata file."""
+    return directory / f"vectors_rank{rank}.npy", directory / f"vectors_rank{rank}.json"
 
-    ``block_offset`` is that of the basis as built (``build_basis``); the run stored its
-    block order and the layout of its shards in ``layout.npz``.
+
+def built_block_offset(layout: Mapping[str, NDArray[Any]]) -> NDArray[np.int64]:
+    """Return the ``block_offset`` of the basis as built, from a run's ``layout.npz``."""
+    offset = np.asarray(layout["block_offset"], dtype=np.int64)
+    order = layout["block_order"] if "block_order" in layout else np.arange(len(offset) - 1)
+    sizes = np.empty(len(offset) - 1, np.int64)
+    sizes[order] = np.diff(offset)
+    return np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64)
+
+
+def read_vectors(
+    directory: Path, block_offset: NDArray[np.int64] | None = None
+) -> NDArray[np.float64]:
+    """Read the eigenvectors that a multi-GPU ``levels --vectors DIR`` run wrote.
+
+    Each rank of the run wrote its columns of every eigenvector to ``vectors_rank<r>.npy``,
+    with ``vectors_rank<r>.json`` holding the run id and the shard's shape; once every rank
+    had succeeded, rank 0 wrote ``layout.npz``: the shard layout and block order, the run id,
+    and the run's ``energies``, ``spins`` and ``converged``. Every shard is checked against
+    ``layout.npz`` before it is used, so shards left over from another run into the same
+    directory (say, a rerun in which a rank failed to write) are refused, not mixed in.
+
+    Parameters
+    ----------
+    directory : Path
+        The ``--vectors`` directory of the run.
+    block_offset : numpy.ndarray, optional
+        ``block_offset`` of the basis as built (``basis.build_basis``), checked against the
+        run's. By default it is taken from ``layout.npz``.
+
+    Returns
+    -------
+    numpy.ndarray
+        The eigenvectors as rows, shape ``(nev, D)``, lowest energy first, in the basis order
+        of ``build_basis`` (the run's renumbering of the blocks undone).
+
+    Raises
+    ------
+    ValueError
+        If a shard's run id or shape does not match ``layout.npz``, a shard has no metadata,
+        or ``block_offset`` is not that of the run's basis.
+    FileNotFoundError
+        If ``layout.npz`` or a shard is missing (``layout.npz`` is written last, so a run
+        that failed to write its vectors leaves no new one).
     """
-    lay = np.load(directory / "layout.npz")
+    with np.load(directory / "layout.npz") as npz:
+        lay = dict(npz)
     bounds, offset = lay["bounds"], lay["block_offset"]
     order = lay["block_order"] if "block_order" in lay else np.arange(len(offset) - 1)
-    shards = [np.load(directory / f"vectors_rank{r}.npy") for r in range(len(bounds) - 1)]
+    built = built_block_offset(lay)
+    if block_offset is not None and not np.array_equal(block_offset, built):
+        msg = f"block_offset is not that of the basis the vectors in {directory} belong to"
+        raise ValueError(msg)
+    run_id = str(lay["run_id"]) if "run_id" in lay else None
+    if run_id is None:
+        warnings.warn(
+            f"{directory}/layout.npz has no run id (written by an older version): the shards "
+            "cannot be checked to belong to one run",
+            stacklevel=2,
+        )
+    layout = Layout(bounds, offset)
+    nvec = len(lay["energies"]) if "energies" in lay else None
+    shards = []
+    for r in range(layout.size):
+        path, meta_path = vector_paths(directory, r)
+        if run_id is not None:
+            if not meta_path.exists():
+                msg = f"{meta_path.name} is missing: rank {r}'s shard cannot be checked"
+                raise ValueError(msg)
+            meta = json.loads(meta_path.read_text())
+            if meta.get("run_id") != run_id:
+                msg = (
+                    f"{path.name} belongs to run {meta.get('run_id')}, layout.npz to run "
+                    f"{run_id}: the shards in {directory} come from different runs"
+                )
+                raise ValueError(msg)
+        shard = np.load(path, mmap_mode="r")
+        want = (nvec if nvec is not None else shard.shape[0], layout.width(r))
+        if shard.shape != want or (run_id is not None and list(shard.shape) != meta["shape"]):
+            msg = f"{path.name} has shape {shard.shape}, layout.npz expects {want}"
+            raise ValueError(msg)
+        shards.append(np.asarray(shard))
+    if len({x.shape[0] for x in shards}) > 1:
+        msg = f"the shards in {directory} hold different numbers of vectors"
+        raise ValueError(msg)
     permuted = np.concatenate(shards, axis=1)
-    sizes = np.diff(block_offset)[order]
-    idx = np.repeat(block_offset[order] - offset[:-1], sizes) + np.arange(int(offset[-1]))
+    sizes = np.diff(built)[order]
+    idx = np.repeat(built[order] - offset[:-1], sizes) + np.arange(int(offset[-1]))
     out = np.empty_like(permuted)
     out[:, idx] = permuted
     return out

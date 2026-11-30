@@ -103,7 +103,10 @@ $ cosmo-gpu levels tests/data/cosmo_fsu9/33Al_1hw-.xml
 : The system to run in a CoSMo XML that holds several.
 
 `--vectors DIR`
-: Write the eigenvectors to `DIR`.
+: Write the eigenvectors to `DIR`. On one GPU or the CPU: `vectors.npy` (one row per level,
+  in the order of the printed levels) and `levels.npz` (`energies`, `spins`). On several GPUs:
+  one shard per rank and `layout.npz`; read them back with
+  `cosmo_gpu.distributed.read_vectors(DIR)` (see {doc}`gpu-runs`).
 
 `--checkpoint DIR`, `--resume`, `--checkpoint-every SECONDS`
 : Several GPUs only (see {doc}`gpu-runs`).

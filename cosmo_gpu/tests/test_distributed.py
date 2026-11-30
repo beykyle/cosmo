@@ -201,6 +201,7 @@ def test_ring_receive_waits_for_last_reader(n: int, k: int):
 def test_dealt_block_order_gives_the_same_operator_and_levels(al33, tmp_path):
     """Blocks dealt by cost and renumbered rank by rank: same H (up to the permutation), same
     levels on 3 ranks, and eigenvector shards read back in the original order."""
+    from cosmo_gpu.checkpoint import write_vectors
     from cosmo_gpu.distributed import Layout, dealt_order, permute_tables, read_vectors
 
     s, t = al33
@@ -230,15 +231,65 @@ def test_dealt_block_order_gives_the_same_operator_and_levels(al33, tmp_path):
     )
     np.testing.assert_allclose(res[0].eigenvalues, single.eigenvalues, atol=1e-9)
 
-    for r, rr in enumerate(res):  # write the shards as a run would, then read them back
-        np.save(tmp_path / f"vectors_rank{r}.npy", np.asarray(rr.eigenvectors))
-    np.savez(
-        tmp_path / "layout.npz", bounds=bounds, block_offset=tp.dst.block_offset, block_order=order
-    )
+    def write(comm: ThreadComm) -> bool:  # write the shards as a run does, then read them back
+        e = res[0].eigenvalues
+        return write_vectors(
+            tmp_path, res[comm.rank].eigenvectors, layout, comm, e, 0 * e, True, order
+        )
+
+    assert run_ranks(3, write) == [True] * 3
     vecs = read_vectors(tmp_path, s.basis.block_offset)
+    np.testing.assert_array_equal(read_vectors(tmp_path), vecs)  # offsets from layout.npz
     hv = OnTheFlyOperator(t).matvec(vecs)
     resid = np.linalg.norm(hv - res[0].eigenvalues[:, None] * vecs, axis=1)
     assert float(resid.max()) < 1e-6
+    with pytest.raises(ValueError, match="block_offset"):
+        read_vectors(tmp_path, s.basis.block_offset[::-1].copy())
+
+
+def test_read_vectors_refuses_shards_of_another_run(tmp_path, monkeypatch, capsys):
+    """A rerun into an old --vectors directory in which one rank fails to write leaves the old
+    layout.npz and a mix of old and new shards: read_vectors must refuse it, not mix them."""
+    from cosmo_gpu import checkpoint
+    from cosmo_gpu.distributed import Layout, read_vectors, vector_paths
+
+    layout = Layout(np.array([0, 2, 4]), np.array([0, 3, 5, 9, 10]))
+    energies, order = np.array([-1.0, 0.5]), np.arange(4)
+
+    def run(value: float):
+        def rank(comm: ThreadComm) -> bool:
+            v = np.full((2, layout.width(comm.rank)), value + comm.rank)
+            return checkpoint.write_vectors(
+                tmp_path, v, layout, comm, energies, 0 * energies, True, order
+            )
+
+        return run_ranks(2, rank)
+
+    assert run(1.0) == [True, True]
+    np.testing.assert_array_equal(read_vectors(tmp_path)[0], [1, 1, 1, 1, 1, 2, 2, 2, 2, 2])
+    real = checkpoint.write_rows
+
+    def failing(path, rows):
+        if path.name.startswith("vectors_rank1"):
+            raise OSError("disk quota exceeded")
+        real(path, rows)
+
+    monkeypatch.setattr(checkpoint, "write_rows", failing)
+    assert run(5.0) == [False, False]
+    assert "failed on rank(s) [1]" in capsys.readouterr().out
+    with pytest.raises(ValueError, match="different runs"):
+        read_vectors(tmp_path)  # rank 0's shard is new, layout.npz and rank 1's are old
+    monkeypatch.setattr(checkpoint, "write_rows", real)
+
+    assert run(7.0) == [True, True]  # a complete rerun repairs the directory
+    np.testing.assert_array_equal(read_vectors(tmp_path)[0, :3], [7, 7, 7])
+    shard, meta = vector_paths(tmp_path, 1)
+    np.save(shard, np.zeros((2, 4)))  # a shard of the wrong width
+    with pytest.raises(ValueError, match="shape"):
+        read_vectors(tmp_path)
+    meta.unlink()
+    with pytest.raises(ValueError, match="missing"):
+        read_vectors(tmp_path)
 
 
 def test_random_start_is_the_same_vector_for_any_rank_count(al33):

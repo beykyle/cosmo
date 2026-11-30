@@ -6,6 +6,9 @@ count, Lanczos sizes), so a run only ever sees its own files. Saves and loads ar
 collectively: an I/O failure, a metadata mismatch or ranks disagreeing on the counters raise
 on every rank together. Resume picks the newest generation that every rank holds complete.
 
+``write_vectors`` writes a run's eigenvector shards the same way, for
+``distributed.read_vectors``.
+
 The module needs no GPU: rows are moved to the host with ``.get()`` when they have it (CuPy)
 and ``numpy.asarray`` otherwise, and any ``distributed.Comm`` works (tests use threads).
 """
@@ -14,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import secrets
 import time
 from pathlib import Path
 
@@ -22,7 +26,7 @@ from numpy.typing import NDArray
 
 from cosmo_gpu.backend import Array
 from cosmo_gpu.basis import MBasis
-from cosmo_gpu.distributed import Comm, RunOptions
+from cosmo_gpu.distributed import Comm, Layout, RunOptions, vector_paths
 from cosmo_gpu.interaction import MSchemeInteraction
 from cosmo_gpu.lanczos import LanczosState
 
@@ -137,6 +141,80 @@ def common_generations(directory: Path, comm: Comm, fp: str, depth: int = 4) -> 
     table = _gather(comm, row)
     common = set.intersection(*({int(g) - 1 for g in r if g > 0} for r in table))
     return sorted(common, reverse=True)
+
+
+def run_id(comm: Comm) -> str:
+    """Return a random id chosen on rank 0, the same on every rank (one collective)."""
+    mine = float(secrets.randbits(52)) if comm.rank == 0 else 0.0  # exact in a float64 sum
+    return f"{int(comm.allreduce(np.array([mine]))[0]):013x}"
+
+
+def write_vectors(
+    directory: Path,
+    vectors: Array,
+    layout: Layout,
+    comm: Comm,
+    energies: NDArray[np.float64],
+    spins: NDArray[np.float64],
+    converged: bool,
+    order: NDArray[np.int64],
+) -> bool:
+    """Write the eigenvectors of a distributed solve, for ``distributed.read_vectors``.
+
+    Every rank writes its shard (one row at a time, under a temporary name, then renamed) and
+    a small JSON file with the run id and the shard's shape; ``layout.npz`` (shard layout,
+    block order, run id, and the run's ``energies``, ``spins`` and ``converged``) is written
+    only once every rank has reported success. A rank first removes its old metadata, so an
+    interrupted write can never pair a new shard with an old run's id: ``read_vectors``
+    refuses a directory whose shards do not all carry the id in ``layout.npz``. A failure on
+    any rank (quota, full disk) is reported by rank 0 as a warning on every rank's behalf and
+    does not raise. Returns False if a rank failed (on every rank) or, on rank 0, if
+    ``layout.npz`` failed.
+    """
+    rid = run_id(comm)
+    error: BaseException | None = None
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        shard, meta = vector_paths(directory, comm.rank)
+        meta.unlink(missing_ok=True)  # never leave an old id next to a new shard
+        tmp = shard.with_name(shard.name + ".tmp")
+        write_rows(tmp, vectors)
+        tmp.rename(shard)
+        tmp = meta.with_name(meta.name + ".tmp")
+        tmp.write_text(json.dumps({"run_id": rid, "shape": [int(x) for x in vectors.shape]}))
+        tmp.rename(meta)
+    except Exception as e:  # reported below, never fatal
+        error = e
+    flags = _gather(comm, np.array([0.0 if error is None else 1.0]))
+    if np.any(flags):
+        if comm.rank == 0:
+            bad = [r for r in range(comm.size) if flags[r, 0]]
+            print(
+                f"# WARNING: writing the eigenvectors to {directory} failed on rank(s) {bad}"
+                + (f": {error}" if error is not None else "")
+                + "; read_vectors will refuse the directory",
+                flush=True,
+            )
+        return False
+    if comm.rank == 0:
+        try:
+            tmp = directory / "layout.npz.tmp"
+            with tmp.open("wb") as fh:  # a file object: np.savez appends no suffix
+                np.savez(
+                    fh,
+                    bounds=layout.bounds,
+                    block_offset=layout.block_offset,
+                    block_order=order,  # read_vectors restores the built order
+                    run_id=rid,
+                    energies=energies,
+                    spins=spins,
+                    converged=converged,
+                )
+            tmp.rename(directory / "layout.npz")
+        except Exception as e:  # reported, never fatal
+            print(f"# WARNING: writing {directory}/layout.npz failed: {e}", flush=True)
+            return False
+    return True
 
 
 class _Checkpointer:

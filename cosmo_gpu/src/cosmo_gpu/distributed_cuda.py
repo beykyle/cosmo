@@ -28,7 +28,12 @@ from numpy.typing import NDArray
 
 from cosmo_gpu.backend_cupy import CupyBackend, DeviceArray
 from cosmo_gpu.basis import MBasis
-from cosmo_gpu.checkpoint import checkpointing, common_generations, run_fingerprint, write_rows
+from cosmo_gpu.checkpoint import (
+    checkpointing,
+    common_generations,
+    run_fingerprint,
+    write_vectors,
+)
 from cosmo_gpu.distributed import (
     DistributedBackend,
     DistributedOperator,
@@ -249,52 +254,6 @@ def _start_shard(
     return cp.asarray(shard)
 
 
-def _write_vectors(
-    directory: Path,
-    vectors: DeviceArray,
-    layout: Layout,
-    comm: NcclComm,
-    energies: NDArray[np.float64],
-    spins: NDArray[np.float64],
-    converged: bool,
-    order: NDArray[np.int64],
-) -> None:
-    """Write each rank's eigenvector shard and (rank 0) the layout and levels to reassemble them.
-
-    Each file is written under a temporary name and renamed, so a reader never sees a partial
-    shard. A failure on any rank (quota, full disk) is reported by rank 0 as a warning on
-    every rank's behalf and does not raise: the solve's levels are still returned and printed.
-    """
-    error: BaseException | None = None
-    try:
-        directory.mkdir(parents=True, exist_ok=True)
-        shard = directory / f"vectors_rank{comm.rank}.npy"
-        write_rows(shard.with_name(shard.name + ".tmp"), vectors)
-        shard.with_name(shard.name + ".tmp").rename(shard)
-        if comm.rank == 0:
-            tmp = directory / "layout.npz.tmp"
-            with tmp.open("wb") as fh:
-                np.savez(
-                    fh,
-                    bounds=layout.bounds,
-                    block_offset=layout.block_offset,
-                    block_order=order,  # distributed.read_vectors restores the built order
-                    energies=energies,
-                    spins=spins,
-                    converged=converged,
-                )
-            tmp.rename(directory / "layout.npz")
-    except Exception as e:  # reported below, never fatal
-        error = e
-    failed = comm.allreduce(np.array([0.0 if error is None else 1.0]))[0]
-    if failed and comm.rank == 0:
-        print(
-            f"# WARNING: writing the eigenvectors to {directory} failed on {int(failed)} rank(s)"
-            + (f": {error}" if error is not None else ""),
-            flush=True,
-        )
-
-
 def _plan_basis(nev: int, dim: int, opts: SolverOptions, layout: Layout, comm: NcclComm) -> int:
     """Return the basis size after checking that it fits; rank 0 reports and warns."""
     ncv, kept = planned_basis(nev, opts.block, dim, opts.ncv, opts.n_keep)
@@ -407,7 +366,7 @@ def solve_distributed(
     spins, jplus_bytes = _spins(basis, res.eigenvectors, comm, layout, opts.block)
     t["spins"] = time.perf_counter() - t0
     if run.vectors is not None:
-        _write_vectors(
+        write_vectors(
             run.vectors,
             res.eigenvectors,
             layout,
