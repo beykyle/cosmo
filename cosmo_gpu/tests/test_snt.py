@@ -56,7 +56,7 @@ def test_write_read_round_trip(tmp_path: Path, nucleus, space, ham):
     pn = s.coupled.to_pn()
     f = tmp_path / "x.snt"
     write_snt(f, pn, comment=f"{space} {ham}")
-    space2, back = read_snt(f, 4)
+    space2, back = read_snt(f, 20)
     assert [(o.n, o.l, o.j2) for o in space2.orbits] == [(o.n, o.l, o.j2) for o in s.space.orbits]
     assert (space2.core_z, space2.core_n) == (s.space.core_z, s.space.core_n)
     np.testing.assert_array_equal(back.spe_p, pn.spe_p)
@@ -91,7 +91,7 @@ def _tiny_snt(tbme_lines: list[str], method: str = "0") -> str:
 def test_mass_scaling_and_species(tmp_path: Path):
     f = tmp_path / "t.snt"
     f.write_text(_tiny_snt(["1 1 1 1 0 -2.0", "4 5 4 5 2 0.5", "1 5 2 4 1 0.25"], "1 18 -0.3"))
-    space, inter = read_snt(f, 8)  # A = 24
+    space, inter = read_snt(f, 24)
     factor = (24 / 18) ** -0.3
     np.testing.assert_array_equal(inter.spe_p, [1.0, 2.0, 3.0])
     np.testing.assert_array_equal(inter.spe_n, [1.5, 2.5, 3.5])
@@ -108,8 +108,8 @@ def test_neutron_first_pairs_get_exchange_phase(tmp_path: Path):
     b = tmp_path / "b.snt"
     a.write_text(_tiny_snt([f"1 5 1 5 {J} 0.7"]))
     b.write_text(_tiny_snt([f"5 1 1 5 {J} 0.7"]))
-    _, ia = read_snt(a, 2)
-    _, ib = read_snt(b, 2)
+    _, ia = read_snt(a, 18)
+    _, ib = read_snt(b, 18)
     phase = -_exchange_phase(3, 5, J, 0)
     assert ib.pn[(0, 1, 0, 1, J)] == pytest.approx(phase * ia.pn[(0, 1, 0, 1, J)])
 
@@ -120,7 +120,7 @@ def test_rejects_off_diagonal_one_body(tmp_path: Path):
         _tiny_snt([]).replace("  2 2 2.0", "  2 2 2.0\n  1 3 0.1").replace("  6 0", "  7 0")
     )
     with pytest.raises(NotImplementedError, match="off-diagonal"):
-        read_snt(f, 2)
+        read_snt(f, 18)
 
 
 def test_cli_snt_matches_cosmo_names(tmp_path: Path):
@@ -142,4 +142,4 @@ def test_rejects_neutron_orbits_first(tmp_path: Path):
     f = tmp_path / "t.snt"
     f.write_text(_tiny_snt([]).replace(protons + neutrons, swapped))
     with pytest.raises(ValueError, match="proton orbits"):
-        read_snt(f, 2)
+        read_snt(f, 18)

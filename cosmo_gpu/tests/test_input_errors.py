@@ -89,12 +89,12 @@ def test_int_zero_valued_impossible_tbme_is_refused(tmp_path, sd_space):
 def test_snt_impossible_tbme(tmp_path, line, reason):
     f = write_snt(tmp_path / "bad.snt", ["2 2 2 2 0 -1.0", line])
     with pytest.raises(ValueError, match=rf"bad\.snt, line 17: .*{reason}"):
-        read_snt(f, 2)
+        read_snt(f, 18)
 
 
 def test_snt_pn_pair_in_one_orbit_with_odd_j_is_allowed(tmp_path):
     f = write_snt(tmp_path / "ok.snt", ["2 5 2 5 1 -1.0"])
-    _, inter = read_snt(f, 2)
+    _, inter = read_snt(f, 18)
     assert inter.pn == {(1, 1, 1, 1, 1): -1.0}
 
 
@@ -159,13 +159,13 @@ def test_snt_repeated_one_body_line(tmp_path):
     f.write_text(SND_ORBITS.replace("1 1 1.0\n", "1 1 1.0\n1 1 1.0\n").replace("6 0\n", "7 0\n"))
     f.write_text(f.read_text() + "1 0\n2 2 2 2 0 -1.0\n")
     with pytest.raises(ValueError, match=r"dup\.snt, line 10: repeated one-body term \(1, 1\)"):
-        read_snt(f, 2)
+        read_snt(f, 18)
 
 
 def test_snt_rows_after_the_declared_two_body_count(tmp_path):
     f = write_snt(tmp_path / "short.snt", ["2 2 2 2 0 -1.0", "2 2 2 2 2 -0.5"], count=1)
     with pytest.raises(ValueError, match=r"short\.snt, line 17: .*1 two-body .*2 2 2 2 2 -0\.5"):
-        read_snt(f, 2)
+        read_snt(f, 18)
 
 
 # ------------------------------------------------------------------ orbit labels
@@ -216,20 +216,20 @@ def test_int_inconsistent_duplicate_names_file_labels(tmp_path, sd_space):
 def test_snt_bad_orbit_label(tmp_path, tbme, match):
     f = write_snt(tmp_path / "bad.snt", ["2 2 2 2 0 -1.0", tbme])
     with pytest.raises(ValueError, match=rf"bad\.snt, {match}"):
-        read_snt(f, 2)
+        read_snt(f, 18)
 
 
 def test_snt_bad_one_body_label(tmp_path):
     f = tmp_path / "bad.snt"
     f.write_text(SND_ORBITS.replace("6 6 3.0", "9 9 3.0") + "1 0\n2 2 2 2 0 -1.0\n")
     with pytest.raises(ValueError, match=r"bad\.snt, line 14: orbit label 9 is not"):
-        read_snt(f, 2)
+        read_snt(f, 18)
 
 
 def test_snt_inconsistent_duplicate_names_file_labels(tmp_path):
     f = write_snt(tmp_path / "dup.snt", ["2 5 2 5 1 -1.0", "2 5 2 5 1 -2.0"])
     with pytest.raises(ValueError, match=r"dup\.snt, line 17: <2 5\|V\|2 5> J=1: incons"):
-        read_snt(f, 2)
+        read_snt(f, 18)
 
 
 # ------------------------------------------------------------------ system XML attributes
