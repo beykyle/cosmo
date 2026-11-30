@@ -36,10 +36,11 @@ from .systems import REF_TOL as TOL  # noqa: E402
 
 
 def _cuda_op(name: str):
-    from cosmo_gpu.onthefly_cuda import hamiltonian_cuda
+    from cosmo_gpu.onthefly_cuda import CudaOperator
+    from cosmo_gpu.operator_tables import hamiltonian_tables
 
     basis, inter, _ = ref_case(name)
-    return hamiltonian_cuda(basis, inter)
+    return CudaOperator(hamiltonian_tables(basis, inter))
 
 
 @pytest.mark.parametrize("name", REF_CASES)
@@ -74,12 +75,13 @@ def test_cuda_source_chunks_and_destination_range(name: str):
 @pytest.mark.parametrize("name", ["25Mg", "20Ne_1hw-"])
 def test_cuda_matches_cpu_kernel_and_is_deterministic(name: str):
     from cosmo_gpu.onthefly import hamiltonian_operator
-    from cosmo_gpu.onthefly_cuda import hamiltonian_cuda
+    from cosmo_gpu.onthefly_cuda import CudaOperator
+    from cosmo_gpu.operator_tables import hamiltonian_tables
 
     s = system(name)
     X = np.random.default_rng(11).standard_normal((4, s.basis.dim))
     cpu = hamiltonian_operator(s.basis, s.inter).matvec(X)
-    op = hamiltonian_cuda(s.basis, s.inter)
+    op = CudaOperator(hamiltonian_tables(s.basis, s.inter))
     g1 = op.matvec(cp.asarray(X))
     g2 = op.matvec(cp.asarray(X))
     assert bool(cp.all(g1 == g2))
@@ -87,14 +89,15 @@ def test_cuda_matches_cpu_kernel_and_is_deterministic(name: str):
 
 
 def test_cuda_jplus_matches_stored():
-    from cosmo_gpu.onthefly_cuda import jplus_cuda
+    from cosmo_gpu.onthefly_cuda import CudaOperator
+    from cosmo_gpu.operator_tables import jplus_tables
 
     from .reference import jplus_csr
 
     s = build_system("25Mg")
     X = np.random.default_rng(12).standard_normal((2, s.basis.dim))
     ref, _ = jplus_csr(s.basis)
-    got = cp.asnumpy(jplus_cuda(s.basis).matvec(cp.asarray(X)))
+    got = cp.asnumpy(CudaOperator(jplus_tables(s.basis)[0]).matvec(cp.asarray(X)))
     want = np.asarray((ref @ X.T).T)
     assert float(np.max(np.abs(got - want)) / np.max(np.abs(want))) < 1e-13
 
@@ -136,7 +139,8 @@ def test_one_nucleon_on_the_gpu_equals_cpu():
     from cosmo_gpu.center_of_mass import j2_interaction
     from cosmo_gpu.one_nucleon import one_nucleon_strength
     from cosmo_gpu.onthefly import OnTheFlyOperator, hamiltonian_operator
-    from cosmo_gpu.onthefly_cuda import CudaOperator, hamiltonian_cuda
+    from cosmo_gpu.onthefly_cuda import CudaOperator
+    from cosmo_gpu.operator_tables import hamiltonian_tables
 
     from .reference_spectroscopy import all_states
 
@@ -166,10 +170,10 @@ def test_one_nucleon_on_the_gpu_equals_cpu():
         cp.asarray(a.vectors[:2]),
         ji2,
         lambda t: CudaOperator(t).matvec,
-        hamiltonian_cuda(hi.basis, hi.inter).matvec,
-        hamiltonian_cuda(hi.basis, j2i).matvec,
+        CudaOperator(hamiltonian_tables(hi.basis, hi.inter)).matvec,
+        CudaOperator(hamiltonian_tables(hi.basis, j2i)).matvec,
         CupyBackend(),
-        initial_j2_matvec=hamiltonian_cuda(lo.basis, j2i).matvec,
+        initial_j2_matvec=CudaOperator(hamiltonian_tables(lo.basis, j2i)).matvec,
         n_steps=10,
         final=cp.asarray(b.vectors[:6]),
         final_j2=jf2,
@@ -264,12 +268,13 @@ def test_pn_task_with_two_identity_jumps_is_refused():
 def test_default_kernel_other_block_sizes(nvec: int):
     """Wider blocks fall back to the uncapped launch; results are unchanged."""
     from cosmo_gpu.onthefly import hamiltonian_operator
-    from cosmo_gpu.onthefly_cuda import hamiltonian_cuda
+    from cosmo_gpu.onthefly_cuda import CudaOperator
+    from cosmo_gpu.operator_tables import hamiltonian_tables
 
     s = system("20Ne_1hw-")
     X = np.random.default_rng(21).standard_normal((nvec, s.basis.dim))
     cpu = hamiltonian_operator(s.basis, s.inter).matvec(X)
-    gpu = cp.asnumpy(hamiltonian_cuda(s.basis, s.inter).matvec(cp.asarray(X)))
+    gpu = cp.asnumpy(CudaOperator(hamiltonian_tables(s.basis, s.inter)).matvec(cp.asarray(X)))
     assert float(np.max(np.abs(gpu - cpu)) / np.max(np.abs(cpu))) < 1e-13
 
 

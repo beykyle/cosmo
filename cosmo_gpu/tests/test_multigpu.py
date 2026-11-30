@@ -91,11 +91,12 @@ MG24 = ("24Mg", "spsdpf", "fsu9", -1, (1, 1))
 )
 @pytest.mark.parametrize("nvec", [1, 4, 8])
 def test_distributed_matches_single_gpu(comm, spec, nvec: int):
-    from cosmo_gpu.onthefly_cuda import hamiltonian_cuda
+    from cosmo_gpu.onthefly_cuda import CudaOperator
+    from cosmo_gpu.operator_tables import hamiltonian_tables
 
     basis, inter = _system(spec)
     X = np.random.default_rng(11).standard_normal((nvec, basis.dim))
-    ref = cp.asnumpy(hamiltonian_cuda(basis, inter).matvec(cp.asarray(X)))
+    ref = cp.asnumpy(CudaOperator(hamiltonian_tables(basis, inter)).matvec(cp.asarray(X)))
     op, layout = _dist_h(comm, basis, inter)
     a, w = layout.start(comm.rank), layout.width(comm.rank)
     y = op.matvec(cp.ascontiguousarray(cp.asarray(X[:, a : a + w])))
@@ -110,11 +111,14 @@ def test_distributed_solve_matches_single_gpu_and_is_deterministic(comm):
     from cosmo_gpu.distributed_cuda import solve_distributed
     from cosmo_gpu.lanczos import block_lanczos
     from cosmo_gpu.onthefly import j_expectation
-    from cosmo_gpu.onthefly_cuda import hamiltonian_cuda, jplus_cuda
+    from cosmo_gpu.onthefly_cuda import CudaOperator
+    from cosmo_gpu.operator_tables import hamiltonian_tables, jplus_tables
 
     basis, inter = _system(MG24)
-    res = block_lanczos(hamiltonian_cuda(basis, inter).matvec, basis.dim, 10, CupyBackend())
-    single_spins = j_expectation(res.eigenvectors, jplus_cuda(basis), basis.m2)
+    res = block_lanczos(
+        CudaOperator(hamiltonian_tables(basis, inter)).matvec, basis.dim, 10, CupyBackend()
+    )
+    single_spins = j_expectation(res.eigenvectors, CudaOperator(jplus_tables(basis)[0]), basis.m2)
     a = solve_distributed(basis, inter, 10, comm=comm)
     b = solve_distributed(basis, inter, 10, comm=comm)
     assert a.converged
@@ -191,7 +195,8 @@ CR48 = ("48Cr", "fp", "kb3g", None, None)
 
 def test_solve_and_vectors(comm, tmp_path_factory):
     from cosmo_gpu.distributed_cuda import solve_distributed
-    from cosmo_gpu.onthefly_cuda import hamiltonian_cuda
+    from cosmo_gpu.onthefly_cuda import CudaOperator
+    from cosmo_gpu.operator_tables import hamiltonian_tables
 
     basis, inter = _system(CR48)
     out = _shared_dir(comm, tmp_path_factory, "vectors")
@@ -202,7 +207,7 @@ def test_solve_and_vectors(comm, tmp_path_factory):
 
     lay = np.load(out / "layout.npz")
     full = read_vectors(out, basis.block_offset)  # back in the built block order
-    hy = cp.asnumpy(hamiltonian_cuda(basis, inter).matvec(cp.asarray(full)))
+    hy = cp.asnumpy(CudaOperator(hamiltonian_tables(basis, inter)).matvec(cp.asarray(full)))
     resid = np.linalg.norm(hy - lay["energies"][:, None] * full, axis=1)
     assert float(resid.max()) < 1e-6
     np.testing.assert_allclose(np.linalg.norm(full, axis=1), 1.0, atol=1e-10)
@@ -295,7 +300,7 @@ def test_distributed_one_nucleon_matches_single_gpu(comm):
     from cosmo_gpu.lanczos import block_lanczos
     from cosmo_gpu.modelspace import load_model_space
     from cosmo_gpu.one_nucleon import one_nucleon_strength
-    from cosmo_gpu.onthefly_cuda import CudaOperator, hamiltonian_cuda
+    from cosmo_gpu.onthefly_cuda import CudaOperator
     from cosmo_gpu.operator_tables import hamiltonian_tables
     from cosmo_gpu.truncation import make_truncation
 
@@ -303,7 +308,7 @@ def test_distributed_one_nucleon_matches_single_gpu(comm):
     lo = build_basis(space, 12, 12, 0, 1, make_truncation(space, 12, 12, (0, 0)))
     hi = build_basis(space, 12, 13, 1, -1, make_truncation(space, 12, 13, (1, 1)))
     _, inter = _system(MG24)
-    gs = block_lanczos(hamiltonian_cuda(lo, inter).matvec, lo.dim, 1, CupyBackend())
+    gs = block_lanczos(CudaOperator(hamiltonian_tables(lo, inter)).matvec, lo.dim, 1, CupyBackend())
     psi = cp.asnumpy(gs.eigenvectors)
     tj = j2_interaction(space)
     single = one_nucleon_strength(
@@ -313,10 +318,10 @@ def test_distributed_one_nucleon_matches_single_gpu(comm):
         cp.asarray(psi),
         np.array([0]),
         lambda t: CudaOperator(t).matvec,
-        hamiltonian_cuda(hi, inter).matvec,
-        hamiltonian_cuda(hi, tj).matvec,
+        CudaOperator(hamiltonian_tables(hi, inter)).matvec,
+        CudaOperator(hamiltonian_tables(hi, tj)).matvec,
         CupyBackend(),
-        initial_j2_matvec=hamiltonian_cuda(lo, tj).matvec,
+        initial_j2_matvec=CudaOperator(hamiltonian_tables(lo, tj)).matvec,
         n_steps=20,
     )
     th_lo, th_hi = hamiltonian_tables(lo, inter), hamiltonian_tables(hi, inter)

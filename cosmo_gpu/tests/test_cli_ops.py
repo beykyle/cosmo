@@ -177,7 +177,7 @@ def test_transfer_flags_final_j_below_m(capsys: pytest.CaptureFixture[str]):
 def test_transfer_builds_the_final_h_once(monkeypatch, capsys: pytest.CaptureFixture[str]):
     """The final solve's H is reused for the strength runs (on the dst basis: H and J^2 only);
     --resolved 0 skips the final solve and gives the same sums."""
-    from cosmo_gpu.onthefly import hamiltonian_operator as real
+    from cosmo_gpu.operator_tables import hamiltonian_tables as real
 
     built: list[int] = []
 
@@ -185,8 +185,8 @@ def test_transfer_builds_the_final_h_once(monkeypatch, capsys: pytest.CaptureFix
         built.append(basis.dim)
         return real(basis, inter)
 
-    monkeypatch.setattr("cosmo_gpu.cli.hamiltonian_operator", counting)
-    monkeypatch.setattr("cosmo_gpu.solve.hamiltonian_operator", counting)
+    monkeypatch.setattr("cosmo_gpu.cli.hamiltonian_tables", counting)
+    monkeypatch.setattr("cosmo_gpu.solve.hamiltonian_tables", counting)
     argv = ["transfer", "21Ne", "22Ne", "sd", "usdb", "--resolved", "2", "--steps", "4"]
     assert main(argv) == 0
     out_resolved = capsys.readouterr().out
