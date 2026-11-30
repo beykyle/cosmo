@@ -336,7 +336,7 @@ def compute_levels(
     ``beta_cm`` (MeV) adds the Lawson term ``beta_cm O`` with ``O = A H_cm / hbar omega -
     3A/2`` (``center_of_mass``; KSHELL's ``beta_cm``, ``beta hbar omega / A``). The energies are
     then ``<H> = E - beta_cm <O>`` and ``Levels.n_cm = <O>/A``, as KSHELL reports them, where
-    the eigenvectors are at hand (not on several GPUs, where the raw ``E`` is returned). A
+    the eigenvectors are at hand and ``<O>`` fits in memory (otherwise the raw ``E``). A
     Hamiltonian that already carries a Lawson term (CoSMo's psdpf with ``com.int``, or a
     ``Lawson`` attribute) refuses ``beta_cm``; its levels get ``n_cm`` with ``E`` unshifted,
     as CoSMo reports them.
@@ -380,9 +380,8 @@ def solve_system(
                 basis, lev.vectors, matvec == "gpu" and basis.dim > DENSE_LIMIT
             )
         except MemoryError as err:  # cupy's OutOfMemoryError is one: keep the solve
-            if beta_cm:
-                raise
-            print(f"# WARNING: N_cm not computed ({err})", file=sys.stderr)
+            unshifted = "; the energies are of H + beta_cm O, unshifted" if beta_cm else ""
+            print(f"# WARNING: N_cm not computed ({err}){unshifted}", file=sys.stderr)
             return lev
         lev.cm_shift = beta_cm * expect  # a built-in term stays in E, as CoSMo
         lev.energies = lev.energies - lev.cm_shift
@@ -1214,7 +1213,7 @@ def _cmd_levels(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
     extra = f" {'CoSMo E':>11}" if cosmo_e else ""
     extra += f" {'N_cm':>8}" if lev.n_cm is not None else ""
     if args.lawson and lev.n_cm is None:
-        print("# energies include the Lawson term (eigenvectors not on this process)")
+        print("# energies are eigenvalues of H + beta_cm O (N_cm not computed)")
     print(f"# {'k':>3} {'E (MeV)':>14} {'Ex':>10} {'J':>6} {'residual':>10}{extra}")
     for i, (e, j, r) in enumerate(zip(lev.energies, lev.spins, lev.residuals, strict=True)):
         ex = e - lev.energies[0]

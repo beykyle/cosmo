@@ -295,3 +295,20 @@ def test_lawson_transfer_peak_of_the_final_ground_state_is_at_ex_0(
     block = out.split(" 0p3 ")[1].split("J_f = 1/2")[1].split("J_f =")[0]
     assert "1/2+(1)  Ex    0.0000" in block
     assert _peaks(block)[0] == pytest.approx(0.0, abs=1e-6)
+
+
+def test_lawson_levels_survive_a_failed_n_cm(monkeypatch, capsys: pytest.CaptureFixture[str]):
+    """Out of memory for N_cm after the solve: the levels are still printed, unshifted
+    (eigenvalues of H + beta_cm O) and without the N_cm column, with a warning."""
+
+    def oom(*args, **kw):
+        raise MemoryError("out of device memory")
+
+    monkeypatch.setattr("cosmo_gpu.cli._cm_expectation", oom)
+    assert main(["levels", "20Ne", "sd", "usdb", "--lawson", "1", "-n", "3"]) == 0
+    out, err = capsys.readouterr()
+    assert "N_cm not computed (out of device memory)" in err
+    assert "H + beta_cm O" in out
+    header = next(x for x in out.splitlines() if "residual" in x)
+    assert "N_cm" not in header
+    assert len([x for x in out.splitlines() if not x.startswith("#")]) == 3
