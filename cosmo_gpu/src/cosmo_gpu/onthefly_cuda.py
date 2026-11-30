@@ -258,12 +258,22 @@ class CudaOperator:
         if both_identity.any():  # the kernel has no branch for it (build_tasks never emits one)
             msg = f"{int(both_identity.sum())} pn tasks have identity proton and neutron jumps"
             raise ValueError(msg)
+        if threads is not None and (threads <= 0 or threads % WARP):
+            msg = f"threads must be a positive multiple of {WARP} (one warp per work item)"
+            raise ValueError(msg)
+        dst, src = t.dst, t.src
+        for name, b in (("destination", dst), ("source", src)):
+            sizes = b.protons.sub_dim[b.block_psub].astype(np.int64) * b.neutrons.sub_dim[
+                b.block_nsub
+            ].astype(np.int64)
+            if sizes.size and int(sizes.max()) >= 2**31:  # the kernel's in-block offsets
+                msg = f"a {name} block has {int(sizes.max())} amplitudes, over 2**31 - 1"
+                raise ValueError(msg)
         t0 = time.perf_counter()
         self.tables = tables
         d_threads, d_min_blocks = default_launch()
         self.threads = d_threads if threads is None else threads
         self.min_blocks = d_min_blocks if min_blocks is None else min_blocks
-        dst, src = t.dst, t.src
         self.dst_blocks = dst_blocks if dst_blocks is not None else (0, dst.n_blocks)
         block, k0, self.items_first = _work_items(t, *self.dst_blocks)
         dev = cp.asarray
@@ -366,8 +376,15 @@ class CudaOperator:
         ``x`` is ``(nvec, width)`` and holds the source blocks of ``src_range`` only. ``y`` is
         ``(nvec, n)`` and holds either the full destination dimension or exactly the blocks of
         ``dst_range`` (a shard, as on one rank of a distributed run). Outputs outside
-        ``dst_range`` are untouched.
+        ``dst_range`` are untouched. ``y`` must be C-contiguous float64 (the kernel writes it
+        in place).
         """
+        if x.ndim != 2 or y.ndim != 2:
+            msg = f"x and y must be 2-D (nvec, n); got {x.ndim}-D and {y.ndim}-D"
+            raise ValueError(msg)
+        if y.dtype != cp.float64 or not y.flags.c_contiguous:
+            msg = f"y must be a C-contiguous float64 array; got {y.dtype}"
+            raise ValueError(msg)
         t = self.tables
         dst, src = t.dst, t.src
         d0, d1 = dst_range if dst_range is not None else self.dst_blocks
@@ -391,7 +408,7 @@ class CudaOperator:
             raise ValueError(msg)
         i0, i1 = int(self.items_first[d0 - b0]), int(self.items_first[d1 - b0])
         n_items = i1 - i0
-        if n_items == 0:
+        if n_items == 0 or nvec == 0:
             return
         item_block, item_k0 = self._item_block[i0:i1], self._item_k0[i0:i1]
         threads, min_blocks = self.threads, self.min_blocks
@@ -428,7 +445,9 @@ class CudaOperator:
     def matvec(self, X: DeviceArray) -> DeviceArray:
         """``X O^T`` for a device block of row vectors ``(nvec, D)``."""
         X = cp.ascontiguousarray(cp.atleast_2d(cp.asarray(X, dtype=cp.float64)))
-        Y = cp.empty((X.shape[0], self.tables.dst.dim))
+        full = self.dst_blocks == (0, self.tables.dst.n_blocks)
+        # rows outside this operator's destination blocks are not written: zero, not garbage
+        Y = (cp.empty if full else cp.zeros)((X.shape[0], self.tables.dst.dim))
         self.apply(X, Y)
         return Y
 
