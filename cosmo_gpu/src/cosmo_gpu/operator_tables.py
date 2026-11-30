@@ -675,6 +675,33 @@ def count_assembled(
     )
 
 
+def _pn_couplings(
+    mp: MoveSet,
+    mn: MoveSet,
+    p_pairs: NDArray[np.int32],
+    n_pairs: NDArray[np.int32],
+    values: NDArray[np.float64],
+) -> dict[tuple[int, int], NDArray[np.float64]]:
+    """Dense ``V[q, r]`` per (proton class, neutron class) of the terms ``v a+a(p) a+a(n)``."""
+    p_index = {
+        (int(c), int(a)): (int(k), int(q))
+        for c, a, k, q in zip(mp.c, mp.a, mp.cls, mp.label, strict=True)
+    }
+    n_index = {
+        (int(c), int(a)): (int(k), int(q))
+        for c, a, k, q in zip(mn.c, mn.a, mn.cls, mn.label, strict=True)
+    }
+    couplings: dict[tuple[int, int], NDArray[np.float64]] = {}
+    for pm, nm, v in zip(p_pairs, n_pairs, values, strict=True):
+        pk, q = p_index[(int(pm[0]), int(pm[1]))]
+        nk, r = n_index[(int(nm[0]), int(nm[1]))]
+        V = couplings.get((pk, nk))
+        if V is None:
+            V = couplings[(pk, nk)] = np.zeros((mp.class_size(pk), mn.class_size(nk)))
+        V[q, r] += v
+    return couplings
+
+
 def hamiltonian_tables(basis: MBasis, inter: MSchemeInteraction) -> OperatorTables:
     """Tables of H on ``basis``: pn coupling tables, pp and nn same-species tables."""
     return assemble(*_hamiltonian_parts(basis, inter))
@@ -693,22 +720,7 @@ def _hamiltonian_parts(basis: MBasis, inter: MSchemeInteraction) -> _Parts:
     mn = make_moves(space, pn[:, [2, 3]])
     jp = jump_tables(basis.protons, basis.protons, space, mp)
     jn = jump_tables(basis.neutrons, basis.neutrons, space, mn)
-    p_index = {
-        (int(c), int(a)): (int(k), int(q))
-        for c, a, k, q in zip(mp.c, mp.a, mp.cls, mp.label, strict=True)
-    }
-    n_index = {
-        (int(c), int(a)): (int(k), int(q))
-        for c, a, k, q in zip(mn.c, mn.a, mn.cls, mn.label, strict=True)
-    }
-    couplings: dict[tuple[int, int], NDArray[np.float64]] = {}
-    for (cp, ap, cn, an), v in zip(pn, inter.pn_v, strict=True):
-        pk, q = p_index[(int(cp), int(ap))]
-        nk, r = n_index[(int(cn), int(an))]
-        V = couplings.get((pk, nk))
-        if V is None:
-            V = couplings[(pk, nk)] = np.zeros((mp.class_size(pk), mn.class_size(nk)))
-        V[q, r] += v
+    couplings = _pn_couplings(mp, mn, pn[:, [0, 1]], pn[:, [2, 3]], inter.pn_v)
     ssp = species_tables(basis.protons, space, inter.spe_p, inter.pp, inter.pp_v)
     ssn = species_tables(basis.neutrons, space, inter.spe_n, inter.nn, inter.nn_v)
     return (basis, basis, jp, jn, mp.n_class, mn.n_class, couplings, ssp, ssn)
@@ -893,22 +905,7 @@ def transfer_tables(
     mp, mn = make_moves(space, p_pairs), make_moves(space, n_pairs)
     jp = jump_tables(dst.protons, src.protons, space, mp)
     jn = jump_tables(dst.neutrons, src.neutrons, space, mn)
-    p_index = {
-        (int(x), int(y)): (int(k), int(q))
-        for x, y, k, q in zip(mp.c, mp.a, mp.cls, mp.label, strict=True)
-    }
-    n_index = {
-        (int(x), int(y)): (int(k), int(q))
-        for x, y, k, q in zip(mn.c, mn.a, mn.cls, mn.label, strict=True)
-    }
-    couplings: dict[tuple[int, int], NDArray[np.float64]] = {}
-    for pm, nm_, val in zip(p_pairs, n_pairs, v_, strict=True):
-        pk, q = p_index[(int(pm[0]), int(pm[1]))]
-        nk, r = n_index[(int(nm_[0]), int(nm_[1]))]
-        V = couplings.get((pk, nk))
-        if V is None:
-            V = couplings[(pk, nk)] = np.zeros((mp.class_size(pk), mn.class_size(nk)))
-        V[q, r] += sign * val
+    couplings = _pn_couplings(mp, mn, p_pairs, n_pairs, sign * v_)
     return assemble(dst, src, jp, jn, mp.n_class, mn.n_class, couplings)
 
 
