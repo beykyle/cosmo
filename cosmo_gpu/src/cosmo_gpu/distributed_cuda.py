@@ -51,6 +51,7 @@ from cosmo_gpu.distributed import (
 )
 from cosmo_gpu.interaction import MSchemeInteraction
 from cosmo_gpu.lanczos import (
+    ProgressLog,
     SolverOptions,
     block_lanczos,
     cliff_warning,
@@ -70,7 +71,6 @@ from cosmo_gpu.plan import (
     memory_shortfall,
     solve_vector_bytes,
 )
-from cosmo_gpu.progress import ProgressLog
 
 
 class NcclComm:

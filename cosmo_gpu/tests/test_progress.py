@@ -5,12 +5,12 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from cosmo_gpu import progress
-from cosmo_gpu.progress import ProgressLog
+from cosmo_gpu import lanczos
+from cosmo_gpu.lanczos import ProgressLog
 
 
 def test_progress_line_and_stall_warning(capsys: pytest.CaptureFixture[str], monkeypatch):
-    monkeypatch.setattr(progress, "STALL_MATVECS", 100)
+    monkeypatch.setattr(lanczos, "STALL_MATVECS", 100)
     log = ProgressLog(1e-8, active=True, every=0.0)
     ritz = np.array([-10.0, -9.0])
     log(4, ritz, np.array([1e-9, 1e-1]))
@@ -25,7 +25,7 @@ def test_progress_line_and_stall_warning(capsys: pytest.CaptureFixture[str], mon
 
 
 def test_progress_resets_on_tenfold_drop(capsys: pytest.CaptureFixture[str], monkeypatch):
-    monkeypatch.setattr(progress, "STALL_MATVECS", 100)
+    monkeypatch.setattr(lanczos, "STALL_MATVECS", 100)
     log = ProgressLog(1e-8, active=True, every=1e9)  # no progress lines, only warnings
     r = 1.0
     for n in range(0, 1000, 50):
