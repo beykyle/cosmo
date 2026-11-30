@@ -143,6 +143,52 @@ def slurm_world() -> tuple[int, int]:
     return rank, size
 
 
+def tasks_per_node(env: Mapping[str, str] | None = None) -> int:
+    """Tasks of this job step on this node, from Slurm's environment (1 outside Slurm).
+
+    ``SLURM_NTASKS_PER_NODE`` is set only with ``--ntasks-per-node``; otherwise the count comes
+    from ``SLURM_STEP_TASKS_PER_NODE`` or ``SLURM_TASKS_PER_NODE``, which Slurm always sets, in
+    its compressed form (``"4"``, ``"2(x3)"``, ``"4(x2),3"``), at this node's index
+    ``SLURM_NODEID``.
+    """
+    env = os.environ if env is None else env
+    if "SLURM_NTASKS_PER_NODE" in env:
+        return int(env["SLURM_NTASKS_PER_NODE"].split("(")[0])
+    spec = env.get("SLURM_STEP_TASKS_PER_NODE") or env.get("SLURM_TASKS_PER_NODE")
+    if not spec:
+        return 1
+    counts: list[int] = []
+    for part in spec.split(","):
+        n, _, rep = part.partition("(x")
+        counts += [int(n)] * (int(rep.rstrip(")")) if rep else 1)
+    node = int(env.get("SLURM_NODEID", "0"))
+    return counts[node] if node < len(counts) else max(counts)
+
+
+def select_device(n_dev: int, env: Mapping[str, str] | None = None) -> int:
+    """Return the GPU of this task among the ``n_dev`` it sees, or raise if it has none.
+
+    One visible GPU is the task's own (``--gpus-per-task=1``); with all of a node's GPUs
+    visible, local task ``SLURM_LOCALID`` takes GPU ``SLURM_LOCALID``. More tasks on a node
+    than GPUs raise on every task of that node (they all see the same counts), before any of
+    them waits for the others in NCCL's setup.
+    """
+    env = os.environ if env is None else env
+    local = int(env.get("SLURM_LOCALID", "0"))
+    per_node = tasks_per_node(env)
+    if n_dev == 1:
+        return 0
+    if local >= n_dev or per_node > n_dev:
+        msg = (
+            f"rank {env.get('SLURM_PROCID', '0')}: {max(per_node, local + 1)} tasks on this "
+            f"node (this is local task {local}) but {n_dev} visible GPUs "
+            f"(CUDA_VISIBLE_DEVICES={env.get('CUDA_VISIBLE_DEVICES')}): run one task per GPU, "
+            f"e.g. srun --ntasks-per-node={n_dev}"
+        )
+        raise RuntimeError(msg)
+    return local
+
+
 def restrict_tables(t: OperatorTables, d0: int, d1: int) -> OperatorTables:
     """``t`` with the task list kept only for destination blocks ``[d0, d1)``.
 

@@ -47,6 +47,7 @@ from cosmo_gpu.distributed import (
     guarded,
     permute_tables,
     restrict_tables,
+    select_device,
     slurm_world,
 )
 from cosmo_gpu.distribution import block_costs
@@ -125,17 +126,7 @@ def init_nccl(id_dir: Path | None = None) -> NcclComm:
     rank, size = slurm_world()
     n_dev = cp.cuda.runtime.getDeviceCount()
     local = int(os.environ.get("SLURM_LOCALID", "0"))
-    per_node = int(os.environ.get("SLURM_NTASKS_PER_NODE", "1").split("(")[0])
-    if n_dev == 1:
-        dev = 0  # one GPU bound to this task
-    elif n_dev >= per_node:
-        dev = local  # all of the node's GPUs visible: one per local task
-    else:
-        msg = (
-            f"rank {rank}: {n_dev} visible GPUs for {per_node} tasks per node "
-            f"(CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES')})"
-        )
-        raise RuntimeError(msg)
+    dev = select_device(n_dev)  # raises if this node has more tasks than GPUs
     cp.cuda.Device(dev).use()
     bus = cp.cuda.runtime.deviceGetPCIBusId(dev)
     print(
