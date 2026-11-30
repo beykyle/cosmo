@@ -474,7 +474,6 @@ def _system_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("space", nargs="?", help="CoSMo valence space, e.g. sd")
     p.add_argument("hamiltonian", nargs="?", help="CoSMo Hamiltonian name, e.g. usdb")
     p.add_argument("--snt", type=Path, default=None, help="KSHELL .snt file instead")
-    p.add_argument("-n", "--nev", type=int, default=10)
     p.add_argument("--parity", type=int, choices=(-1, 1), default=None)
     p.add_argument(
         "--hw",
@@ -504,6 +503,11 @@ def _system_args(p: argparse.ArgumentParser) -> None:
         action="store_true",
         help="read interaction files in single precision, as CoSMo does",
     )
+
+
+def _nev_arg(p: argparse.ArgumentParser) -> None:
+    """``-n``: every subcommand but transfer (which counts with --initial and --resolved)."""
+    p.add_argument("-n", "--nev", type=int, default=10, help="lowest states (default 10)")
 
 
 def _advanced(p: argparse.ArgumentParser) -> argparse._ArgumentGroup:
@@ -906,6 +910,7 @@ def main(argv: list[str] | None = None) -> int:
     lv.add_argument("nucleus", help="e.g. 24Mg, or a CoSMo system file ending in .xml")
     lv.set_defaults(func=lambda a: _cmd_levels(a, parser))
     _system_args(lv)
+    _nev_arg(lv)
     lv.add_argument("--system", default=None, help="system name in a multi-system CoSMo XML")
     _solver_args(lv)
     lv.add_argument(
@@ -940,6 +945,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     tr.add_argument("nucleus")
     _system_args(tr)
+    _nev_arg(tr)
     _solver_args(tr)
     _operator_args(tr)
     tr.set_defaults(func=_cmd_transitions)
@@ -952,6 +958,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     stp.add_argument("nucleus")
     _system_args(stp)
+    _nev_arg(stp)
     _solver_args(stp)
     _operator_args(stp)
     stp.set_defaults(func=_cmd_strength)
@@ -978,6 +985,7 @@ def _plan_parser(
     )
     pl.add_argument("nucleus", help="e.g. 56Ni, or a CoSMo system file ending in .xml")
     _system_args(pl)
+    _nev_arg(pl)
     pl.add_argument("--system", default=None, help="system name in a multi-system CoSMo XML")
     pl.add_argument("--m2", type=int, default=None, help="twice the total M (default lowest)")
     pl.add_argument("--block", type=int, default=4, help="Lanczos block size (default 4)")

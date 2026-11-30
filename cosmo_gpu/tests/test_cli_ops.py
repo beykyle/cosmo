@@ -217,3 +217,12 @@ def test_transfer_checks_the_final_nucleus_before_solving(
         err = capsys.readouterr().err
         assert "cosmo-gpu: error: the final nucleus" in err
         assert "one nucleon" in err
+
+
+def test_transfer_rejects_nev(capsys: pytest.CaptureFixture[str]):
+    """transfer counts its states with --initial and --resolved; -n would be ignored."""
+    for flag in ("-n", "--nev"):
+        with pytest.raises(SystemExit) as e:
+            main(["transfer", "20Ne", "21Ne", "sd", "usdb", flag, "3"])
+        assert e.value.code == 2
+        assert "unrecognized arguments" in capsys.readouterr().err
