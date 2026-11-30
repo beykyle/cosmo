@@ -272,6 +272,14 @@ def test_converged_peaks_are_eigenstates_with_their_exact_strength():
     assert n_conv >= 10  # the low states converge in 60 steps
 
 
+@cache
+def _spectrum_at(nucleus: str, m2: int) -> Spectrum:
+    s = build_system(nucleus, "sd", "usdb")
+    b = s.basis
+    basis = build_basis(b.space, b.protons.n_particles, b.neutrons.n_particles, m2, 1)
+    return all_states(basis, s.inter)
+
+
 def _add_neutron(low: Spectrum, high: Spectrum, n_i: int, **kw) -> list[Channel]:
     """Neutron addition from the ``n_i`` lowest states of ``low`` into ``high``'s basis."""
     s_hi = build_system("21Ne", "sd", "usdb")
@@ -319,3 +327,32 @@ def test_final_without_its_spins_raises(given):
     }
     with pytest.raises(ValueError, match="final_j2"):
         _add_neutron(low, high, 1, **{given: kw[given]})
+
+
+def test_nan_channels_below_the_final_m_and_equal_totals_across_m():
+    """20Ne at 2M = 4 -> 21Ne at 2M = 3 and 5: J_f < |M_f| are NaN channels; every J_f
+    measured at both M has the same total reduced strength."""
+    low = _spectrum_at("20Ne", 4)
+    n_i = 2
+    ji2 = np.rint(2 * low.spins[:n_i]).astype(np.int64)
+    assert list(ji2) == [4, 8]  # 2+ and 4+
+    space = low.basis.space
+    by_m: dict[int, dict[tuple[int, int, int], float]] = {}
+    for mf2 in (3, 5):
+        chans = _add_neutron(low, _spectrum_at("21Ne", mf2), n_i)
+        totals = {(c.orbit, c.initial, c.jf2): c.total for c in chans}
+        assert len(totals) == len(chans)
+        for orb in range(space.n_orbits):
+            j2 = space.orbits[orb].j2
+            for i in range(n_i):
+                allowed = range(abs(int(ji2[i]) - j2), int(ji2[i]) + j2 + 1, 2)
+                assert {jf2 for o, ii, jf2 in totals if (o, ii) == (orb, i)} == set(allowed)
+        for (_, _, jf2), t in totals.items():
+            if jf2 < mf2:
+                assert np.isnan(t)
+        by_m[mf2] = totals
+    both = [k for k in by_m[3] if np.isfinite(by_m[3][k]) and np.isfinite(by_m[5].get(k, np.nan))]
+    assert {k[2] for k in both} >= {5, 7, 9, 11, 13}
+    for k in both:
+        assert by_m[5][k] == pytest.approx(by_m[3][k], abs=1e-8), k
+    assert any(np.isnan(by_m[5][k]) and np.isfinite(by_m[3][k]) for k in by_m[3])  # J_f = 3/2
