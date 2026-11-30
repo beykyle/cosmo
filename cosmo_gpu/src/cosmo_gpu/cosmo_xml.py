@@ -13,8 +13,10 @@ embedded ``<valencespace>`` and ``<hamiltonian>`` plus one or more ``<system>`` 
 Rejection orbitals are matched by their CoSMo ``index``, and ``type`` selects protons (``p``),
 neutrons (``n``, also when ``type`` is absent) or both (``pn``), as in ``XsysmbsOMP``. Missing
 attributes follow CoSMo: ``Zv``/``Nv`` fall back to ``Av`` and ``Tz``, ``Jz`` to A mod 2, and a
-missing ``NMAX`` or ``HWMAX`` is an error. CoSMo's ``<matrix JJ=...>`` J^2 and
-``<matrix TT=...>`` T^2 shifts and the ``<system hwmax>`` form are not supported.
+missing ``NMAX`` or ``HWMAX`` is an error. A missing ``P`` is an error when the space mixes
+parities; otherwise the parity follows from the space and the valence number. CoSMo's
+``<matrix JJ=...>`` J^2 and ``<matrix TT=...>`` T^2 shifts and the ``<system hwmax>`` form are
+not supported.
 """
 
 from __future__ import annotations
@@ -119,13 +121,28 @@ def _rejection(rej: ET.Element, space: ModelSpace) -> OccupationRule:
 
 
 def _dimension(sysnode: ET.Element) -> int | None:
+    """CoSMo's basis size: ``<ManyBodyStates size=...>`` as an element or processing instruction."""
     for child in sysnode:
         tag: object = child.tag  # processing instructions carry the factory as their tag
+        if tag == "ManyBodyStates" and child.get("size") is not None:
+            return int(child.get("size", ""))
         if tag is ET.ProcessingInstruction and (child.text or "").startswith("ManyBodyStates"):
             m = re.search(r'size="(\d+)"', child.text or "")
             if m:
                 return int(m.group(1))
     return None
+
+
+def _system_parity(sysnode: ET.Element, space: ModelSpace, n_valence: int) -> int:
+    """``P`` of the system; without it, the parity a one-parity space gives ``n_valence``."""
+    text = sysnode.get("P")
+    if text is not None:
+        return _parity(text)
+    parities = {int(p) for p in space.orbit_parity}
+    if len(parities) != 1:
+        msg = f"<system name={sysnode.get('name', '')!r}>: {space.name} mixes parities; give P"
+        raise ValueError(msg)
+    return -1 if parities.pop() < 0 and n_valence % 2 else 1
 
 
 def system_names(path: Path) -> list[str]:
@@ -208,7 +225,7 @@ def read_cosmo_xml(
         z_val=z_val,
         n_val=n_val,
         m2=spin2(jz) if jz is not None else (z_val + n_val) % 2,  # CoSMo: Jz = spin(A % 2)
-        parity=_parity(sysnode.get("P", "+")),
+        parity=_system_parity(sysnode, space, z_val + n_val),
         hw=hw,
         occupation=tuple(_rejection(r, space) for r in sysnode.findall("rejection")),
         cosmo_dimension=_dimension(sysnode),
