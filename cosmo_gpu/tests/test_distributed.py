@@ -70,7 +70,7 @@ def test_distributed_jplus_matches_single(al33):
         src, dst = cost_layout(th, comm.size), cost_layout(tj, comm.size)
         d0, d1 = dst.blocks(comm.rank)
         op = LockedOperator(OnTheFlyOperator(restrict_tables(tj, d0, d1)), lock)
-        dop = DistributedOperator(op, comm, src, dst)
+        dop = DistributedOperator(op, comm, dst=dst, src=src)
         a, w = src.start(comm.rank), src.width(comm.rank)
         return dst.start(comm.rank), dop.matvec(np.ascontiguousarray(X[:, a : a + w]))
 
@@ -370,7 +370,7 @@ def test_distributed_transfer_on_dealt_layouts_matches_single(n):
     def rank(comm: ThreadComm):
         d0, d1 = d_lay.blocks(comm.rank)
         op = LockedOperator(OnTheFlyOperator(restrict_tables(t, d0, d1)), lock)
-        dop = DistributedOperator(op, comm, s_lay, d_lay)
+        dop = DistributedOperator(op, comm, dst=d_lay, src=s_lay)
         a, w = s_lay.start(comm.rank), s_lay.width(comm.rank)
         return d_lay.start(comm.rank), dop.matvec(np.ascontiguousarray(X[:, a : a + w]))
 
@@ -427,8 +427,8 @@ def test_distributed_one_nucleon_matches_single():
     tj = hamiltonian_tables(hi.basis, j2_interaction(hi.basis.space))
     tj_lo = hamiltonian_tables(lo.basis, j2_interaction(lo.basis.space))
     single = one_nucleon_strength(
-        lo.basis,
         hi.basis,
+        lo.basis,
         False,
         a.vectors[:2],
         ji2,
@@ -452,13 +452,13 @@ def test_distributed_one_nucleon_matches_single():
         def apply(t):
             d0, d1 = d_lay.blocks(comm.rank)
             op = LockedOperator(OnTheFlyOperator(restrict_tables(t, d0, d1)), lock)
-            return DistributedOperator(op, comm, s_lay, d_lay).matvec
+            return DistributedOperator(op, comm, dst=d_lay, src=s_lay).matvec
 
         sa, sw = s_lay.start(comm.rank), s_lay.width(comm.rank)
         da, dw = d_lay.start(comm.rank), d_lay.width(comm.rank)
         return one_nucleon_strength(
-            lo.basis,
             hi.basis,
+            lo.basis,
             False,
             np.ascontiguousarray(a.vectors[:2, sa : sa + sw]),
             ji2,

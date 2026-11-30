@@ -149,8 +149,8 @@ def test_one_nucleon_on_the_gpu_equals_cpu():
     ji2, jf2 = np.rint(2 * a.spins[:2]).astype(np.int64), np.rint(2 * b.spins[:6]).astype(np.int64)
     j2i = j2_interaction(hi.basis.space)
     cpu = one_nucleon_strength(
-        lo.basis,
         hi.basis,
+        lo.basis,
         False,
         a.vectors[:2],
         ji2,
@@ -164,8 +164,8 @@ def test_one_nucleon_on_the_gpu_equals_cpu():
         final_j2=jf2,
     )
     gpu = one_nucleon_strength(
-        lo.basis,
         hi.basis,
+        lo.basis,
         False,
         cp.asarray(a.vectors[:2]),
         ji2,

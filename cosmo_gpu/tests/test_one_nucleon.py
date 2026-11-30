@@ -31,8 +31,8 @@ def _run(lo: str, hi: str, proton: bool, add: bool, n_steps: int = 0) -> list[Ch
     s_dst = build_system(hi if add else lo, "sd", "usdb")
     dst = b.basis
     return one_nucleon_strength(
-        a.basis,
         dst,
+        a.basis,
         proton,
         a.vectors[:N_INITIAL],
         np.rint(2 * a.spins[:N_INITIAL]).astype(np.int64),
@@ -152,8 +152,8 @@ def test_impure_initial_states_near_band_termination():
     ji2 = np.rint(2 * low.spins[:6]).astype(np.int64)
     assert ji2.max() >= 9  # a 9/2+ among them: 9/2 + 5/2 = 7 > J_max(20O)
     chans = one_nucleon_strength(
-        low.basis,
         high.basis,
+        low.basis,
         False,
         vecs,
         ji2,
@@ -193,8 +193,8 @@ def test_remainder_equals_the_dense_strength_above_the_resolved_states():
     s_hi = build_system("21Ne", "sd", "usdb")
     jf2_all = np.rint(2 * high.spins).astype(np.int64)
     chans = one_nucleon_strength(
-        low.basis,
         high.basis,
+        low.basis,
         False,
         low.vectors[:2],
         np.rint(2 * low.spins[:2]).astype(np.int64),
@@ -220,8 +220,8 @@ def test_a_wrong_initial_j_raises():
     s_hi = build_system("21Ne", "sd", "usdb")
     with pytest.raises(ValueError, match="initial_j2"):
         one_nucleon_strength(
-            low.basis,
             high.basis,
+            low.basis,
             False,
             low.vectors[:1],
             np.array([4]),  # the ground state is 0+, not 2+
@@ -242,8 +242,8 @@ def test_converged_peaks_are_eigenstates_with_their_exact_strength():
     s_hi = build_system("21Ne", "sd", "usdb")
     jf2_all = np.rint(2 * high.spins).astype(np.int64)
     chans = one_nucleon_strength(
-        low.basis,
         high.basis,
+        low.basis,
         False,
         low.vectors[:1],
         np.rint(2 * low.spins[:1]).astype(np.int64),
@@ -283,8 +283,8 @@ def _add_neutron(low: Spectrum, high: Spectrum, n_i: int, **kw) -> list[Channel]
     s_hi = build_system("21Ne", "sd", "usdb")
     space = low.basis.space
     return one_nucleon_strength(
-        low.basis,
         high.basis,
+        low.basis,
         False,
         low.vectors[:n_i],
         np.rint(2 * low.spins[:n_i]).astype(np.int64),

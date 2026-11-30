@@ -72,7 +72,7 @@ class Channel:
 
 
 def transfer_terms(
-    src: MBasis, dst: MBasis, orbit: int, proton: bool
+    dst: MBasis, src: MBasis, orbit: int, proton: bool
 ) -> tuple[int, list[int], list[int], int]:
     """Operator kind, the (c, a) term, and doubled m of a+ (addition) or a (removal)."""
     space = src.space
@@ -113,8 +113,8 @@ def _factor(add: bool, jf2: int, j2: int, ji2: int, mf2: int, m2: int, mi2: int)
 
 
 def one_nucleon_strength(
-    src: MBasis,
     dst: MBasis,
+    src: MBasis,
     proton: bool,
     initial: Array,
     initial_j2: NDArray[np.int64],
@@ -174,7 +174,7 @@ def one_nucleon_strength(
     rows: list[Array] = []
     meta: list[tuple[int, int, int]] = []  # (orbit, initial state, doubled m) per pivot
     for orb in todo:
-        kind, c, a, m2 = transfer_terms(src, dst, orb, proton)
+        kind, c, a, m2 = transfer_terms(dst, src, orb, proton)
         rows.append(apply(transfer_tables(dst, src, kind, c, a, [1.0]))(initial))
         meta += [(orb, i, m2) for i in range(n_i)]
     if not rows:
@@ -196,7 +196,7 @@ def one_nucleon_strength(
     )
     amps = None if final is None else backend.inner(final, split.vectors)  # (K, parts)
     n_final = 0 if final is None else int(final.shape[0])
-    out = _vanishing(meta, split.owner, jf2s, initial_j2, add, src, dst, jmax2, n_final)
+    out = _vanishing(meta, split.owner, jf2s, initial_j2, add, dst, src, jmax2, n_final)
     for c_, (owner, jf2) in enumerate(zip(split.owner, jf2s, strict=True)):
         orb, i, m2 = meta[int(owner)]
         j2 = space.orbits[orb].j2
@@ -253,8 +253,8 @@ def _vanishing(
     jf2s: NDArray[np.int64],
     initial_j2: NDArray[np.int64],
     add: bool,
-    src: MBasis,
     dst: MBasis,
+    src: MBasis,
     jmax2: int,
     n_final: int,
 ) -> list[Channel]:

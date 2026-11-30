@@ -168,8 +168,8 @@ def init_nccl(id_dir: Path | None = None) -> NcclComm:
 def distributed_cuda_operator(
     tables_full: OperatorTables,
     comm: NcclComm,
-    src: Layout,
     dst: Layout,
+    src: Layout,
 ) -> tuple[DistributedOperator, int]:
     """Upload this rank's share of ``tables_full`` and wrap it in the ring operator.
 
@@ -183,7 +183,7 @@ def distributed_cuda_operator(
             restrict_tables(tables_full, d0, d1), dst_blocks=(d0, d1), src_bounds=src.bounds
         ),
     )
-    return DistributedOperator(op, comm, src, dst, xp=cp), op.device_bytes
+    return DistributedOperator(op, comm, dst, src, xp=cp), op.device_bytes
 
 
 def _spins(
@@ -195,7 +195,7 @@ def _spins(
     device memory beyond the solve.
     """
     tj = guarded(comm, "building the J+ tables", lambda: jplus_tables(basis))
-    J, jplus_bytes = distributed_cuda_operator(tj, comm, layout, cost_layout(tj, comm.size))
+    J, jplus_bytes = distributed_cuda_operator(tj, comm, dst=cost_layout(tj, comm.size), src=layout)
     del tj
     sq = np.zeros((2, vecs.shape[0]))
     for a in range(0, vecs.shape[0], block):
