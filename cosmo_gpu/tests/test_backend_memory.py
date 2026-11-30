@@ -26,8 +26,7 @@ def cgroups(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def test_parent_limit_caps_an_unlimited_leaf(cgroups: Path):
-    """Slurm: the task's leaf cgroup says "max", the job above it is capped (the review found
-    the leaf alone was read, so the cap was ignored)."""
+    """Slurm: the task's leaf cgroup says "max", the job above it is capped."""
     _group(cgroups, "system.slice/slurmstepd.scope/job_1", "4000000", 1000000)
     _group(cgroups, "system.slice/slurmstepd.scope/job_1/step_0", "max", 900000)
     _group(cgroups, "system.slice/slurmstepd.scope/job_1/step_0/user/task_0", "max", 800000)

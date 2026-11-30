@@ -7,11 +7,13 @@ import itertools
 import numpy as np
 import pytest
 
+from cosmo_gpu.backend import NumpyBackend
 from cosmo_gpu.basis import build_basis
 from cosmo_gpu.interaction import read_interaction, to_mscheme
+from cosmo_gpu.lanczos import SolverOptions, block_lanczos
 from cosmo_gpu.modelspace import load_hamiltonian_spec, load_model_space
 from cosmo_gpu.onthefly import hamiltonian_operator
-from cosmo_gpu.start_vectors import embed_positions, embed_rows, smaller_basis
+from cosmo_gpu.start_vectors import embed_positions, embed_rows, smaller_basis, window_start
 from cosmo_gpu.truncation import make_truncation
 
 F72 = "0f5,1p3,1p1:pn:0:1"  # 46Ti: at most one nucleon outside 0f7/2
@@ -75,10 +77,6 @@ def test_window_start_same_levels_fewer_matvecs(
 
     Fewer matvecs is asserted for 12C only; for 46Ti at 6 states it is not (the CLI test in
     test_solver_options checks it at 4 states)."""
-    from cosmo_gpu.backend import NumpyBackend
-    from cosmo_gpu.lanczos import SolverOptions, block_lanczos
-    from cosmo_gpu.start_vectors import window_start
-
     sys_ = request.getfixturevalue(system)
     inter, big = (sys_[1], sys_[2]) if system == "c12" else sys_
     op = hamiltonian_operator(big, inter)
@@ -99,13 +97,9 @@ def test_window_start_same_levels_fewer_matvecs(
 def test_warm_start_finds_levels_of_other_j(c12):
     """A 0ħω start (J = 0, 2, 0, 1) still finds the J = 4 level among the lowest 6.
 
-    Without the random admixture the Krylov space stays in the start's J sectors and the
-    solver reported convergence with the J = 4 level missing (review of Nov 25, 2026).
+    Without the random admixture the Krylov space would stay in the start's J sectors and
+    miss the J = 4 level.
     """
-    from cosmo_gpu.backend import NumpyBackend
-    from cosmo_gpu.lanczos import SolverOptions, block_lanczos
-    from cosmo_gpu.start_vectors import window_start
-
     _, inter, big, _ = c12
     op = hamiltonian_operator(big, inter)
     vecs, pos = window_start(big, inter, (0, 0), 4)
@@ -115,13 +109,10 @@ def test_warm_start_finds_levels_of_other_j(c12):
     cold = block_lanczos(op.matvec, big.dim, 6, be, SolverOptions(block=4, tol=1e-8))
     warm = block_lanczos(op.matvec, big.dim, 6, be, SolverOptions(block=4, tol=1e-8), start=start)
     assert warm.converged
-    np.testing.assert_allclose(warm.eigenvalues, cold.eigenvalues, atol=1e-8)  # was 0.45 MeV off
+    np.testing.assert_allclose(warm.eigenvalues, cold.eigenvalues, atol=1e-8)
 
 
 def test_start_block_must_match_the_lanczos_block(c12):
-    from cosmo_gpu.backend import NumpyBackend
-    from cosmo_gpu.lanczos import SolverOptions, block_lanczos
-
     _, inter, big, _ = c12
     op = hamiltonian_operator(big, inter)
     with pytest.raises(ValueError, match="start block"):

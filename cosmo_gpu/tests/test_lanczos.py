@@ -6,7 +6,7 @@ import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 
 from cosmo_gpu.backend import NumpyBackend
-from cosmo_gpu.lanczos import SolverOptions, block_lanczos
+from cosmo_gpu.lanczos import LanczosState, SolverOptions, block_lanczos
 
 
 def _random_symmetric(n, density, seed):
@@ -75,7 +75,7 @@ def test_eigenvalue_change_criterion(block):
     np.testing.assert_allclose(by_eig.eigenvalues, by_res.eigenvalues, atol=1e-8)
     assert by_eig.n_matvec <= by_res.n_matvec
     with pytest.raises(ValueError, match="criterion"):
-        block_lanczos(mv, 3000, 6, NumpyBackend(), SolverOptions(criterion="other"))
+        SolverOptions(criterion="other")
 
 
 def _rand_sym(n, seed):
@@ -93,7 +93,7 @@ def _true_residuals(H, res):
 @pytest.mark.parametrize("eps", [1e-8, 1e-7, 3e-7])
 def test_near_eigenvector_start_reports_honest_residuals(eps):
     """A start row that is nearly an eigenvector gives a block with a tiny Gram eigenvalue;
-    its small but real direction must be kept, or residuals are undercounted (review fix)."""
+    its small but real direction must be kept, or residuals are undercounted."""
     H = _rand_sym(1500, 3)
     w, v = np.linalg.eigh(H)
     rng = np.random.default_rng(4)
@@ -125,8 +125,6 @@ def test_repeated_start_vectors_still_converge():
 
 
 def test_resume_past_max_restarts_raises():
-    from cosmo_gpu.lanczos import LanczosState
-
     H = _rand_sym(300, 7)
     saved: list[LanczosState] = []
 
@@ -164,9 +162,9 @@ def test_resume_past_max_restarts_raises():
 )
 def test_breakdown_lets_missing_copies_in(levels, copies, nev, opts):
     """``H`` with three distinct levels: the Krylov space of ``b`` start vectors is invariant
-    after three blocks, so the new block is pure rounding. Normalizing it kept the space
-    closed and the run converged with only ``b`` copies of the lowest level (review of
-    Nov 29, 2026); random replacements let the other copies in."""
+    after three blocks, so the new block is pure rounding. Normalizing it would keep the
+    space closed and miss all but ``b`` copies of the lowest level; random replacements let
+    the other copies in."""
     d = np.repeat(levels, copies)
     n = d.size
     Q = np.linalg.qr(np.random.default_rng(1).standard_normal((n, n)))[0]
@@ -208,8 +206,8 @@ def _two_sectors(n: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
 )
 def test_sector_pure_warm_start_finds_the_other_sector(opts):
     """A start block inside one conserved sector reaches the other only through the random
-    admixture; with 1e-6 of it the run converged on the start sector's levels, every one
-    wrong (review of Nov 29, 2026)."""
+    admixture, which must be large enough for those levels to enter before the start
+    sector's converge."""
     H, start = _two_sectors(3000, 3)
 
     def mv(X):
@@ -222,10 +220,7 @@ def test_sector_pure_warm_start_finds_the_other_sector(opts):
 
 @pytest.mark.parametrize("block", [2, 8])
 def test_resume_with_another_block_size_raises(block):
-    """A state saved with b = 4 resumed with another block size was accepted and the run
-    went on with a mangled basis (review of Nov 29, 2026)."""
-    from cosmo_gpu.lanczos import LanczosState
-
+    """A state saved with b = 4 does not resume with another block size."""
     H = _rand_sym(800, 3)
     saved: list[LanczosState] = []
 
