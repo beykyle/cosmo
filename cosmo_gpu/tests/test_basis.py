@@ -3,7 +3,7 @@ from math import comb
 import numpy as np
 
 from cosmo_gpu.basis import build_mbasis, build_species_basis
-from cosmo_gpu.bits_kernels import find_det, popcount
+from cosmo_gpu.operator_tables_kernels import find_det, popcount
 
 
 def test_species_counts(sd_space):
