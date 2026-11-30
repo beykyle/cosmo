@@ -27,7 +27,7 @@ from cupy.cuda import nccl
 from numpy.typing import NDArray
 
 from cosmo_gpu.angular import j_from_squares
-from cosmo_gpu.backend_cupy import CupyBackend, DeviceArray
+from cosmo_gpu.backend_cuda import CupyBackend, DeviceArray
 from cosmo_gpu.basis import MBasis
 from cosmo_gpu.checkpoint import (
     checkpointing,
