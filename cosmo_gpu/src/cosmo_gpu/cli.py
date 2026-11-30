@@ -1154,7 +1154,7 @@ def _levels_system(args: argparse.Namespace, parser: argparse.ArgumentParser) ->
     if getattr(args, "resume", False) and args.checkpoint is None:
         parser.error("--resume needs --checkpoint [DIR]")
     if args.nucleus.endswith(".xml"):
-        return read_cosmo_xml(Path(args.nucleus), args.system)
+        return read_cosmo_xml(Path(args.nucleus), args.system, parity=args.parity)
     if args.system is not None:
         parser.error("--system needs a CoSMo XML file")
     return None
