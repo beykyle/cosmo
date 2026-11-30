@@ -61,7 +61,6 @@ class Levels:
     H: sp.csr_matrix | OnTheFlyOperator | Any | None = None  # Any: CudaOperator (needs CuPy)
     info: dict[str, float] = field(default_factory=dict)
     n_cm: NDArray[np.float64] | None = None  # <O>/A per level with the Lawson term (N_cm)
-    inter: MSchemeInteraction | None = None  # the m-scheme interaction H was built from
     cm_shift: NDArray[np.float64] | None = None  # beta_cm <O> taken off each energy (--lawson)
 
     def matvec(self, X: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -152,25 +151,6 @@ def _attribute_lawson(
             stacklevel=3,
         )
     return with_lawson(inter, space, beta)
-
-
-def _levels_multi_gpu(
-    basis: MBasis,
-    inter: MSchemeInteraction,
-    nev: int,
-    opts: SolverOptions,
-    t: dict[str, float],
-    run: RunOptions,
-) -> Levels:
-    """One GPU per Slurm task; eigenvectors stay sharded on the ranks (``vectors`` is None).
-
-    With ``run.vectors`` each rank writes its shard there (``distributed_cuda``).
-    """
-    from cosmo_gpu.distributed_cuda import solve_distributed
-
-    lev = solve_distributed(basis, inter, nev, opts, run)
-    lev.timings = t | lev.timings
-    return lev
 
 
 @dataclass
@@ -336,7 +316,6 @@ def solve_system(
         basis, su.inter, nev, matvec, solver or SolverOptions(), run or RunOptions(), t
     )
     beta_cm, zv, nv, space = su.beta_cm, su.z_val, su.n_val, su.space
-    lev.inter = su.inter
     if (beta_cm or su.builtin_lawson) and lev.vectors is not None:
         try:
             expect = _cm_expectation(
@@ -408,8 +387,12 @@ def _solve_levels(
         spins = j_expectation(vecs, jplus_operator(basis), basis.m2)
         t["solve"] = time.perf_counter() - t0
         return Levels(basis, w[:nev], spins, np.zeros(nev), True, 0, t, vecs, Hs)
-    if multi:
-        return _levels_multi_gpu(basis, inter, nev, opts, t, run)
+    if multi:  # eigenvectors stay sharded on the ranks; run.vectors writes the shards
+        from cosmo_gpu.distributed_cuda import solve_distributed
+
+        lev = solve_distributed(basis, inter, nev, opts, run)
+        lev.timings = t | lev.timings
+        return lev
     warn = cliff_warning(nev, opts.block, basis.dim, opts.ncv, opts.n_keep)
     if warn:
         print(f"# WARNING: {warn}", file=sys.stderr)
