@@ -197,7 +197,8 @@ def write_vectors(
     interrupted write can never pair a new shard with an old run's id: ``read_vectors``
     refuses a directory whose shards do not all carry the id in ``layout.npz``. A failure on
     any rank (quota, full disk) is reported by rank 0 as a warning on every rank's behalf and
-    does not raise. Returns False if a rank failed (on every rank) or, on rank 0, if
+    does not raise. Every rank returns only after rank 0 has written ``layout.npz``, so any
+    rank may read the vectors at once. Returns False (on every rank) if a rank failed or
     ``layout.npz`` failed.
     """
     rid = run_id(comm)
@@ -225,6 +226,7 @@ def write_vectors(
                 flush=True,
             )
         return False
+    layout_error: BaseException | None = None
     if comm.rank == 0:
         try:
             tmp = _tmp(directory / "layout.npz")
@@ -241,9 +243,10 @@ def write_vectors(
                 )
             tmp.rename(directory / "layout.npz")
         except Exception as e:  # reported, never fatal
+            layout_error = e
             print(f"# WARNING: writing {directory}/layout.npz failed: {e}", flush=True)
-            return False
-    return True
+    # one more collective: no rank returns before layout.npz exists (or is known missing)
+    return not failed_ranks(comm, layout_error)
 
 
 def _owner() -> dict[str, object]:
