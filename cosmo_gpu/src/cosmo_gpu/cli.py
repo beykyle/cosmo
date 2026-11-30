@@ -335,8 +335,8 @@ def _cmd_strength(args: argparse.Namespace) -> int:
 
 def _device_ops(
     gpu: bool,
-    src: MBasis,
     dst: MBasis,
+    src: MBasis,
     inter: MSchemeInteraction,
     h_op: OnTheFlyOperator | Array | None = None,
 ) -> tuple[
@@ -403,11 +403,11 @@ def _cmd_transfer(args: argparse.Namespace) -> int:
         dst = su.basis
         reuse = lf.H if lf is not None and not isinstance(lf.H, sp.csr_matrix) else None
         backend, apply, h, j2, j2_src, to_dev = _device_ops(
-            args.matvec == "gpu", src, dst, su.inter, reuse
+            args.matvec == "gpu", dst, src, su.inter, reuse
         )
         chans = one_nucleon_strength(
-            src,
             dst,
+            src,
             proton,
             to_dev(np.array([st.vector for st in si])),
             np.array([st.j2 for st in si]),

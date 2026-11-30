@@ -459,7 +459,7 @@ class DistributedOperator:
     """``Y_r = (O X)_r`` on shards, by a ring pass of source chunks.
 
     ``op`` holds the tables of this rank's destination blocks (``restrict_tables``) and accepts
-    a destination shard as ``y``. ``src`` and ``dst`` are the layouts of the two bases (the same
+    a destination shard as ``y``. ``dst`` and ``src`` are the layouts of the two bases (the same
     object for H).
     """
 
@@ -467,8 +467,8 @@ class DistributedOperator:
         self,
         op: LocalOperator,
         comm: Comm,
-        src: Layout,
         dst: Layout,
+        src: Layout,
         xp: ModuleType = np,
         n_buffers: int = RING_BUFFERS,
     ) -> None:

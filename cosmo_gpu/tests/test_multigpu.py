@@ -282,7 +282,7 @@ def test_distributed_transfer_matches_single_gpu(comm):
     X = np.random.default_rng(13).standard_normal((4, src.dim))
     want = cp.asnumpy(CudaOperator(t).matvec(cp.asarray(X)))
     s_lay, d_lay = Layout(b_lo, src.block_offset), Layout(b_hi, dst.block_offset)
-    op, _ = distributed_cuda_operator(t, comm, s_lay, d_lay)
+    op, _ = distributed_cuda_operator(t, comm, dst=d_lay, src=s_lay)
     a, w = s_lay.start(comm.rank), s_lay.width(comm.rank)
     y = op.matvec(cp.ascontiguousarray(cp.asarray(X[:, a : a + w])))
     got = _gather(comm, d_lay, y)
@@ -312,8 +312,8 @@ def test_distributed_one_nucleon_matches_single_gpu(comm):
     psi = cp.asnumpy(gs.eigenvectors)
     tj = j2_interaction(space)
     single = one_nucleon_strength(
-        lo,
         hi,
+        lo,
         False,
         cp.asarray(psi),
         np.array([0]),
@@ -331,12 +331,12 @@ def test_distributed_one_nucleon_matches_single_gpu(comm):
     j2_lo, _ = distributed_cuda_operator(hamiltonian_tables(lo, tj), comm, s_lay, s_lay)
     a, w = s_lay.start(comm.rank), s_lay.width(comm.rank)
     dist = one_nucleon_strength(
-        lo,
         hi,
+        lo,
         False,
         cp.ascontiguousarray(cp.asarray(psi[:, a : a + w])),
         np.array([0]),
-        lambda t: distributed_cuda_operator(t, comm, s_lay, d_lay)[0].matvec,
+        lambda t: distributed_cuda_operator(t, comm, dst=d_lay, src=s_lay)[0].matvec,
         h.matvec,
         j2.matvec,
         DistributedBackend(CupyBackend(), comm, d_lay),
