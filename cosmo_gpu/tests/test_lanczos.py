@@ -149,3 +149,33 @@ def test_resume_past_max_restarts_raises():
             SolverOptions(ncv=16, max_restarts=saved[0].restart),
             resume=saved[0],
         )
+
+
+@pytest.mark.parametrize(
+    ("levels", "copies", "nev", "opts"),
+    [
+        ((-2.0, 0.0, 1.0), (5, 300, 295), 8, SolverOptions(block=4, ncv=16)),
+        ((-2.0, 0.0, 1.0), (5, 300, 295), 8, SolverOptions(block=2, ncv=12)),
+        ((-1.0, 0.3, 1.2), (7, 7, 7), 8, SolverOptions(block=2, max_restarts=3)),
+        ((-1.0, 0.3, 1.2), (12, 12, 13), 10, SolverOptions(block=8, ncv=28)),
+        ((-0.4, 1.3, 1.9), (21, 21, 21), 3, SolverOptions(block=3, ncv=50, criterion="eigenvalue")),
+    ],
+    ids=["b4_ncv16", "b2_ncv12", "dim21", "b8_dim37", "eigenvalue"],
+)
+def test_breakdown_lets_missing_copies_in(levels, copies, nev, opts):
+    """``H`` with three distinct levels: the Krylov space of ``b`` start vectors is invariant
+    after three blocks, so the new block is pure rounding. Normalizing it kept the space
+    closed and the run converged with only ``b`` copies of the lowest level (review of
+    Nov 29, 2026); random replacements let the other copies in."""
+    d = np.repeat(levels, copies)
+    n = d.size
+    Q = np.linalg.qr(np.random.default_rng(1).standard_normal((n, n)))[0]
+    H = (Q * d) @ Q.T
+
+    def mv(X):
+        return np.ascontiguousarray(X @ H)
+
+    res = block_lanczos(mv, n, nev, NumpyBackend(), opts)
+    assert res.converged
+    np.testing.assert_allclose(res.eigenvalues, np.sort(d)[:nev], atol=1e-8)
+    assert np.all(_true_residuals(H, res) <= 1e-8)
