@@ -1,6 +1,6 @@
-"""Operator tables: the factorized form of H, J+ and other operators that stage-3 kernels apply.
+"""Operator tables: the factorized form of H, J+ and other operators that the kernels apply.
 
-Layout (see ``docs/design-plan.md``, "Data layouts" and "Kernel ABI"):
+Layout:
 
 * **Moves.** A one-body move ``a+_c a_a`` of one species has a class ``(d2m, dparity)``. Within
   a class, moves are numbered by a label ``q``.
@@ -18,8 +18,8 @@ Layout (see ``docs/design-plan.md``, "Data layouts" and "Kernel ABI"):
   neutron jump tables (-1 = identity), coupling or same-species table, and kind
   (0 = pn product, 1 = pp with neutron spectators, 2 = nn with proton spectators).
 
-``expand_to_csr`` turns the tables back into a stored matrix; it exists to test the tables
-against the test-side oracle (``tests/reference.py``), not to be fast.
+``expand_to_csr`` turns the tables back into a stored matrix: for solves small enough to
+diagonalize directly, and to test the tables against the oracle (``tests/reference.py``).
 """
 
 from __future__ import annotations
@@ -913,7 +913,7 @@ def transfer_tables(
 
 
 def expand_to_csr(t: OperatorTables) -> sp.csr_matrix:
-    """Return the stored matrix of the tables (tests only)."""
+    """Return the stored matrix of the tables (small solves, and tests against the oracle)."""
     dst, src = t.dst, t.src
     args = (
         dst.n_blocks,
@@ -921,11 +921,9 @@ def expand_to_csr(t: OperatorTables) -> sp.csr_matrix:
         dst.block_psub,
         dst.block_nsub,
         src.block_offset,
-        src.block_psub,
         src.block_nsub,
         dst.protons.sub_dim,
         dst.neutrons.sub_dim,
-        src.protons.sub_dim,
         src.neutrons.sub_dim,
         t.task_ptr,
         t.task_src_block,

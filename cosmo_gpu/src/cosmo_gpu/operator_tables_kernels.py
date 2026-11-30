@@ -1,4 +1,4 @@
-"""Numba kernels that enumerate operator-table entries from bitstrings, and the test expander.
+"""Numba kernels that build operator tables from bitstrings, and expand them back into entries.
 
 Entries are produced in a deterministic order (source sub-block, source determinant, then the
 order of the move or term lists), and sorted into tables on the Python side.
@@ -30,21 +30,21 @@ MODE_PAIR, MODE_ANNIHILATE, MODE_CREATE, MODE_IDENTITY = 0, 1, 2, 3
 
 
 @njit(cache=True, inline="always")
-def _visit(
+def _det_moves(
     i: int,
     s: np.uint64,
     nm: int,
     mode: int,
     move_ptr: NDArray[np.int64],
     move_c: NDArray[np.int32],
+    move_class: NDArray[np.int32],
+    move_label: NDArray[np.int32],
     dst_sorted: NDArray[np.uint64],
     dst_sub: NDArray[np.int32],
     dst_local: NDArray[np.int32],
     occ: NDArray[np.int64],
     fill: bool,
     w: int,
-    move_class: NDArray[np.int32],
-    move_label: NDArray[np.int32],
     e_src: NDArray[np.int64],
     e_dsub: NDArray[np.int32],
     e_dloc: NDArray[np.int32],
@@ -113,6 +113,7 @@ def jump_entries(
     """
     n = src_dets.shape[0]
     counts = np.zeros(n + 1, dtype=np.int64)
+    # first pass counts only: the outputs are empty placeholders, never written
     e_src = np.empty(0, dtype=np.int64)
     e_dsub = np.empty(0, dtype=np.int32)
     e_dloc = np.empty(0, dtype=np.int32)
@@ -121,28 +122,10 @@ def jump_entries(
     e_sgn = np.empty(0, dtype=np.int8)
     for i in prange(n):
         occ = np.empty(nm, dtype=np.int64)
-        counts[i + 1] = _visit(
-            i,
-            src_dets[i],
-            nm,
-            mode,
-            move_ptr,
-            move_c,
-            dst_sorted,
-            dst_sub,
-            dst_local,
-            occ,
-            False,
-            0,
-            move_class,
-            move_label,
-            e_src,
-            e_dsub,
-            e_dloc,
-            e_cls,
-            e_lab,
-            e_sgn,
-        )
+        counts[i + 1] = _det_moves(
+            i, src_dets[i], nm, mode, move_ptr, move_c, move_class, move_label, dst_sorted,
+            dst_sub, dst_local, occ, False, 0, e_src, e_dsub, e_dloc, e_cls, e_lab, e_sgn,
+        )  # fmt: skip
     ptr = np.cumsum(counts)
     total = ptr[-1]
     e_src = np.empty(total, dtype=np.int64)
@@ -153,28 +136,10 @@ def jump_entries(
     e_sgn = np.empty(total, dtype=np.int8)
     for i in prange(n):
         occ = np.empty(nm, dtype=np.int64)
-        _visit(
-            i,
-            src_dets[i],
-            nm,
-            mode,
-            move_ptr,
-            move_c,
-            dst_sorted,
-            dst_sub,
-            dst_local,
-            occ,
-            True,
-            ptr[i],
-            move_class,
-            move_label,
-            e_src,
-            e_dsub,
-            e_dloc,
-            e_cls,
-            e_lab,
-            e_sgn,
-        )
+        _det_moves(
+            i, src_dets[i], nm, mode, move_ptr, move_c, move_class, move_label, dst_sorted,
+            dst_sub, dst_local, occ, True, ptr[i], e_src, e_dsub, e_dloc, e_cls, e_lab, e_sgn,
+        )  # fmt: skip
     return e_src, e_dsub, e_dloc, e_cls, e_lab, e_sgn
 
 
@@ -184,8 +149,8 @@ def _merge_column(k: int, idx: NDArray[np.int64], val: NDArray[np.float64]) -> i
     if k == 0:
         return 0
     order = np.argsort(idx[:k], kind="mergesort")
-    ti = idx[:k][order].copy()
-    tv = val[:k][order].copy()
+    ti = idx[:k][order]
+    tv = val[:k][order]
     m = 0
     cur = ti[0]
     acc = 0.0
@@ -207,6 +172,7 @@ def _merge_column(k: int, idx: NDArray[np.int64], val: NDArray[np.float64]) -> i
 
 @njit(cache=True)
 def _species_column(
+    c: int,
     s: np.uint64,
     nm: int,
     diag: NDArray[np.float64],
@@ -221,17 +187,14 @@ def _species_column(
     out_idx: NDArray[np.int64],
     out_val: NDArray[np.float64],
 ) -> int:
-    """One column of the single-species operator (diagonal plus like-particle two-body)."""
+    """Column ``c`` (determinant ``s``) of the single-species operator: diagonal, then two-body."""
     z = _occupied(s, nm, occ)
-    k = 0
     e = 0.0
     for i in range(z):
         e += diag[occ[i]]
-    sub, loc = find_det(s, dst_sorted, dst_sub, dst_local)
-    if sub >= 0:
-        out_idx[k] = sub_start[sub] + loc
-        out_val[k] = e
-        k += 1
+    out_idx[0] = c
+    out_val[0] = e
+    k = 1
     for i in range(z):
         a1 = occ[i]
         s1, g1 = annihilate(s, a1)
@@ -281,6 +244,7 @@ def species_entries(
         bi = np.empty(buf, dtype=np.int64)
         bv = np.empty(buf, dtype=np.float64)
         counts[c + 1] = _species_column(
+            c,
             dets[c],
             nm,
             diag,
@@ -303,6 +267,7 @@ def species_entries(
         bi = np.empty(buf, dtype=np.int64)
         bv = np.empty(buf, dtype=np.float64)
         m = _species_column(
+            c,
             dets[c],
             nm,
             diag,
@@ -329,11 +294,9 @@ def expand_tasks(
     dst_block_psub: NDArray[np.int32],
     dst_block_nsub: NDArray[np.int32],
     src_block_offset: NDArray[np.int64],
-    src_block_psub: NDArray[np.int32],
     src_block_nsub: NDArray[np.int32],
     dst_p_dim: NDArray[np.int64],
     dst_n_dim: NDArray[np.int64],
-    src_p_dim: NDArray[np.int64],
     src_n_dim: NDArray[np.int64],
     task_ptr: NDArray[np.int64],
     task_src_block: NDArray[np.int32],
@@ -432,7 +395,7 @@ def expand_tasks(
                                 r_ = 0
                                 sn = 1.0
                             v = sp * sn * coup_data[cs + q * ncol + r_]
-                            if v == 0.0:
+                            if v == 0.0:  # dense couplings hold many zeros: no entry for them
                                 continue
                             if not count_only:
                                 out_row[k] = off_d + ip * dnd + jn
@@ -589,6 +552,22 @@ def _block_tasks(
     return k - k0
 
 
+@njit(cache=True)
+def _identity_used(coup_lookup: NDArray[np.int32]) -> tuple[bool, bool]:
+    """Whether some coupling takes the identity on the protons, on the neutrons."""
+    n_pc = coup_lookup.shape[0] - 1
+    n_nc = coup_lookup.shape[1] - 1
+    use_id_p = False
+    use_id_n = False
+    for c in range(n_nc):
+        if coup_lookup[n_pc, c] >= 0:
+            use_id_p = True
+    for c in range(n_pc):
+        if coup_lookup[c, n_nc] >= 0:
+            use_id_n = True
+    return use_id_p, use_id_n
+
+
 @njit(cache=True, parallel=True)
 def build_tasks(
     dst_block_psub: NDArray[np.int32],
@@ -625,18 +604,9 @@ def build_tasks(
     Blocks are counted in parallel, then filled in parallel at their prefix-sum offsets, so
     the result is the same as a serial build. Returns ``task_ptr`` and the task arrays.
     """
-    n_pc = coup_lookup.shape[0] - 1
-    n_nc = coup_lookup.shape[1] - 1
-    use_id_p = False
-    use_id_n = False
-    for c in range(n_nc):
-        if coup_lookup[n_pc, c] >= 0:
-            use_id_p = True
-    for c in range(n_pc):
-        if coup_lookup[c, n_nc] >= 0:
-            use_id_n = True
+    use_id_p, use_id_n = _identity_used(coup_lookup)
     nb = dst_block_psub.shape[0]
-    d32 = np.zeros(0, np.int32)
+    d32 = np.zeros(0, np.int32)  # the counting pass writes nothing
     d8 = np.zeros(0, np.int8)
     counts = np.zeros(nb + 1, np.int64)
     for B in prange(nb):
@@ -691,47 +661,36 @@ def count_tasks(
     """Tasks and multiply-adds per destination block, without the global task arrays.
 
     The same per-block pass as ``build_tasks`` (each block's tasks go to a scratch buffer
-    that is dropped), with the cost of ``distribution.task_costs``: a pn task costs
+    sized by a bound and dropped), with the cost of ``distribution.task_costs``: a pn task costs
     ``nnz(proton jumps) * nnz(neutron jumps)``, a spectator dimension standing in for an
     identity; a pp (nn) task ``nnz(table) * dn`` (``* dp``).
     """
-    n_pc = coup_lookup.shape[0] - 1
-    n_nc = coup_lookup.shape[1] - 1
-    use_id_p = False
-    use_id_n = False
-    for c in range(n_nc):
-        if coup_lookup[n_pc, c] >= 0:
-            use_id_p = True
-    for c in range(n_pc):
-        if coup_lookup[c, n_nc] >= 0:
-            use_id_n = True
+    use_id_p, use_id_n = _identity_used(coup_lookup)
     nb = dst_block_psub.shape[0]
-    d32 = np.zeros(0, np.int32)
-    d8 = np.zeros(0, np.int8)
     counts = np.zeros(nb, np.int64)
     cost = np.zeros(nb, np.float64)
     for B in prange(nb):
+        ps = dst_block_psub[B]
+        ns = dst_block_nsub[B]
+        # at most one task per pp and nn table, and per pair of proton and neutron options
+        n_ss = pss_ptr[ps + 1] - pss_ptr[ps] + nss_ptr[ns + 1] - nss_ptr[ns]
+        n_popt = pj_ptr[ps + 1] - pj_ptr[ps] + (1 if use_id_p else 0)
+        n_nopt = nj_ptr[ns + 1] - nj_ptr[ns] + (1 if use_id_n else 0)
+        bound = n_ss + n_popt * n_nopt
+        t_src = np.empty(bound, np.int32)
+        t_pj = np.empty(bound, np.int32)
+        t_nj = np.empty(bound, np.int32)
+        t_coup = np.empty(bound, np.int32)
+        t_kind = np.empty(bound, np.int8)
         n = _block_tasks(
-            B, dst_block_psub, dst_block_nsub, src_block_of, pj_ptr, pj_ids, pj_src, pj_class,
-            nj_ptr, nj_ids, nj_src, nj_class, coup_lookup, pss_ptr, pss_ids, pss_src, nss_ptr,
-            nss_ids, nss_src, use_id_p, use_id_n, max_opts, False, 0, d32, d32, d32, d32, d8,
-        )  # fmt: skip
-        counts[B] = n
-        if n == 0:
-            continue
-        t_src = np.empty(n, np.int32)
-        t_pj = np.empty(n, np.int32)
-        t_nj = np.empty(n, np.int32)
-        t_coup = np.empty(n, np.int32)
-        t_kind = np.empty(n, np.int8)
-        _block_tasks(
             B, dst_block_psub, dst_block_nsub, src_block_of, pj_ptr, pj_ids, pj_src, pj_class,
             nj_ptr, nj_ids, nj_src, nj_class, coup_lookup, pss_ptr, pss_ids, pss_src, nss_ptr,
             nss_ids, nss_src, use_id_p, use_id_n, max_opts, True, 0, t_src, t_pj, t_nj,
             t_coup, t_kind,
         )  # fmt: skip
-        dp = float(p_sub_dim[dst_block_psub[B]])
-        dn = float(n_sub_dim[dst_block_nsub[B]])
+        counts[B] = n
+        dp = float(p_sub_dim[ps])
+        dn = float(n_sub_dim[ns])
         acc = 0.0
         for i in range(n):
             if t_kind[i] == 0:
