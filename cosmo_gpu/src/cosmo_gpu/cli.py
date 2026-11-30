@@ -406,7 +406,7 @@ def _solve_levels(
     nev = min(nev, basis.dim)
     gpu = matvec == "gpu"
     multi = gpu and basis.dim > DENSE_LIMIT and slurm_world()[1] > 1  # srun, several tasks
-    if not multi and run != RunOptions(vectors=run.vectors, checkpoint_every=run.checkpoint_every):
+    if not multi and (run.checkpoint is not None or run.resume):
         print(
             "# WARNING: --checkpoint and --resume apply to "
             "multi-GPU runs only (inside an srun step of several tasks); ignored here",
