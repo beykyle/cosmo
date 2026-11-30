@@ -20,7 +20,7 @@ import numpy as np
 from numba import njit, prange
 from numpy.typing import NDArray
 
-from cosmo_gpu.bits_kernels import ONE, annihilate, create
+from cosmo_gpu.operator_tables_kernels import ONE, annihilate, create
 
 from .reference_transfer_kernels import _emit, _index, _merge, _state
 

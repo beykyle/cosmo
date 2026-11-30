@@ -12,7 +12,7 @@ import numpy as np
 from numba import njit, prange
 from numpy.typing import NDArray
 
-from cosmo_gpu.bits_kernels import ONE, annihilate, create, find_det
+from cosmo_gpu.operator_tables_kernels import ONE, annihilate, create, find_det
 
 DROP_TOL = 1e-14
 
