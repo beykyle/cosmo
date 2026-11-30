@@ -82,7 +82,10 @@ $ sbatch --gpus-per-node=8 --ntasks-per-node=8 slurm/levels.sb CKPT_DIR \
 Long multi-GPU runs can save their state and resume after a job's time limit. With
 `--checkpoint DIR`, the solver saves its state at the first restart after every
 `--checkpoint-every` seconds (default 3600), and `--resume` continues from the newest saved
-state. `levels.sb` uses both, so resubmitting the same command resumes the run. Checkpoints are
+state. `levels.sb` uses both, so resubmitting the same command resumes the run. A resume never
+deletes files: if the directory holds checkpoints of this run that cannot be loaded (damaged, or
+written by another code version), it stops with the reason, and you remove them or choose
+another directory. Checkpoints are
 large, about one vector's share per kept Lanczos vector on each GPU, so keep the hourly default
 unless the job is short of time.
 

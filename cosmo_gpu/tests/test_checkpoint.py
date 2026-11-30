@@ -166,15 +166,71 @@ def test_wrong_shard_layout_is_refused_on_every_rank(tmp_path: Path):
     assert all("no checkpoint generation could be loaded" in e for e in errors)
 
 
-def test_checkpoints_of_another_layout_start_cold(tmp_path: Path):
+def _names(directory: Path) -> list[str]:
+    return sorted(p.name for p in directory.iterdir())
+
+
+def test_checkpoints_of_another_layout_are_refused_and_kept(tmp_path: Path):
     """Generations whose metadata differs (another block order or code version) cannot be
-    resumed: every rank starts cold and their files are removed, instead of failing forever."""
+    resumed: a --resume raises on every rank, naming the directory, and deletes nothing."""
     run_ranks(2, lambda c: _save(tmp_path, c, [1, 2]))
+    before = _names(tmp_path)
+    errors: list[str] = []
 
     def rank(comm: ThreadComm):
         gens = ck.common_generations(tmp_path, comm, "A")
         new_meta = {**META, "order": "different"}
-        _, st = ck.checkpointing(RunOptions(tmp_path, True, 0.0), comm, "A", new_meta, gens, 10)
-        return st, ck._complete_generations(tmp_path, comm.rank, "A")
+        try:
+            ck.checkpointing(RunOptions(tmp_path, True, 0.0), comm, "A", new_meta, gens, 10)
+        except RuntimeError as e:
+            errors.append(str(e))
 
-    assert run_ranks(2, rank) == [(None, []), (None, [])]
+    run_ranks(2, rank)
+    assert len(errors) == 2
+    assert all(str(tmp_path) in e and "another block layout or code version" in e for e in errors)
+    assert _names(tmp_path) == before
+
+
+def test_resume_finds_the_common_generation_behind_many_orphans(tmp_path: Path):
+    """Rank 0 holds four newer generations that rank 1 lacks (orphans of a failed run): the
+    one generation both hold is still found and resumed, and nothing is deleted."""
+    run_ranks(2, lambda c: _save(tmp_path, c, [2]))
+    for g in (5, 6, 7, 8):  # complete on rank 0 only
+        pairs = zip(
+            ck._gen_paths(tmp_path, 0, "A", 2), ck._gen_paths(tmp_path, 0, "A", g), strict=True
+        )
+        for src, dst in pairs:
+            dst.write_bytes(src.read_bytes())
+    before = _names(tmp_path)
+
+    def rank(comm: ThreadComm):
+        gens = ck.common_generations(tmp_path, comm, "A")
+        _, st = ck.checkpointing(RunOptions(tmp_path, True, 0.0), comm, "A", META, gens, 10)
+        return gens, st.restart if st is not None else None
+
+    assert run_ranks(2, rank) == [([2], 2), ([2], 2)]
+    assert _names(tmp_path) == before
+
+
+def test_resume_without_a_common_generation_starts_cold_and_keeps_the_files(tmp_path: Path):
+    """--resume with no generation complete on every rank starts cold (as on a first submission)
+    and deletes nothing; the run's own saves later remove only what is older than the newest
+    two it has confirmed."""
+    run_ranks(1, lambda c: _save(tmp_path, c, [3]))  # rank 0 only
+    names = _names(tmp_path)
+
+    def rank(comm: ThreadComm):
+        gens = ck.common_generations(tmp_path, comm, "A")
+        saver, st = ck.checkpointing(RunOptions(tmp_path, True, 0.0), comm, "A", META, gens)
+        assert saver is not None
+        assert st is None
+        kept = _names(tmp_path)
+        for r in (1, 2, 4):
+            saver(_state(comm.rank, r))
+        return gens, kept, ck._complete_generations(tmp_path, comm.rank, "A")
+
+    out = run_ranks(2, rank)
+    assert [o[0] for o in out] == [[], []]
+    assert all(o[1] == names for o in out)
+    assert out[0][2] == [2, 3, 4]  # rank 0's g3 was not saved by this run: left until passed
+    assert out[1][2] == [2, 4]

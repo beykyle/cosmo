@@ -559,10 +559,10 @@ def test_checkpoint_steps_failing_on_one_rank_raise_everywhere(tmp_path, monkeyp
 
     real = ck._prune
 
-    def prune(directory, rank, fp, keep):
-        if rank == 1 and keep:
+    def prune(directory, rank, fp, below=None):
+        if rank == 1 and below is not None:
             raise PermissionError("read-only file system")
-        real(directory, rank, fp, keep)
+        real(directory, rank, fp, below)
 
     monkeypatch.setattr(ck, "_prune", prune)
 
@@ -572,7 +572,8 @@ def test_checkpoint_steps_failing_on_one_rank_raise_everywhere(tmp_path, monkeyp
         )
         assert saver is not None
         basis = np.ones((2, 3))
-        saver(LanczosState(basis, np.eye(2), 2, 0, 1, 1))
+        for restart in (1, 2):  # the prune follows the second confirmed save
+            saver(LanczosState(basis, np.eye(2), 2, 0, restart, restart))
         comm.allreduce(np.zeros(1))
 
     out = _run_ranks_no_abort(2, prune_fails)

@@ -118,18 +118,30 @@ def _complete_generations(directory: Path, rank: int, fp: str) -> list[int]:
     )
 
 
-def _prune(directory: Path, rank: int, fp: str, keep: set[int]) -> None:
-    """Delete this run's files of every generation not in ``keep`` (orphans and tmp files too)."""
+def _prune(directory: Path, rank: int, fp: str, below: int | None = None) -> None:
+    """Delete this run's files of every generation older than ``below`` (None: of every one).
+
+    Orphans and temporary files of those generations go too.
+    """
     for g, paths in _run_files(directory, rank, fp).items():
-        if g not in keep:
+        if below is None or g < below:
             for path in paths:
                 path.unlink(missing_ok=True)
 
 
-def common_generations(directory: Path, comm: Comm, fp: str, depth: int = 4) -> list[int]:
-    """Return this run's generations complete on every rank, newest first (empty: start cold)."""
-    mine = _complete_generations(directory, comm.rank, fp)[-depth:] if directory.exists() else []
-    row = np.zeros(depth)
+def common_generations(directory: Path, comm: Comm, fp: str) -> list[int]:
+    """Return this run's generations complete on every rank, newest first (empty: start cold).
+
+    Every complete generation of every rank takes part, so orphans of a failed save on some
+    ranks, however many, never hide an older generation that all ranks hold.
+    """
+    mine = guarded(
+        comm,
+        f"listing the checkpoints in {directory}",
+        lambda: _complete_generations(directory, comm.rank, fp) if directory.exists() else [],
+    )
+    width = max(1, int(gather_rows(comm, np.array([float(len(mine))])).max()))
+    row = np.zeros(width)
     row[: len(mine)] = np.asarray(mine, dtype=np.float64) + 1  # 0 marks "none"
     table = gather_rows(comm, row)
     common = set.intersection(*({int(g) - 1 for g in r if g > 0} for r in table))
@@ -216,15 +228,25 @@ class _Checkpointer:
     is the basis (``rank<r>.<fingerprint>.g<restart>.basis.npy``, one vector at a time: no host
     copy of the whole shard) and then the small file with ``T``, the counters and the
     metadata; a small file therefore always has its basis. The ranks then confirm the save
-    together (any failure, such as a full disk, raises on all ranks), and each deletes all
-    but its newest two generations, orphans and temporary files included, so a job killed
-    mid-save still has one generation complete on every rank, which resume picks.
+    together (any failure, such as a full disk, raises on all ranks). ``confirmed`` lists the
+    generations this run knows complete on every rank (saved, or the one it resumed from);
+    once it has two, each rank deletes its generations older than both, orphans and
+    temporary files included, so a job killed mid-save still has one generation complete on
+    every rank, which resume picks. Nothing newer, and nothing this run has not confirmed as
+    superseded, is ever deleted.
     """
 
     def __init__(
-        self, directory: Path, fp: str, meta: dict[str, object], comm: Comm, every: float
+        self,
+        directory: Path,
+        fp: str,
+        meta: dict[str, object],
+        comm: Comm,
+        every: float,
+        confirmed: list[int] | None = None,
     ) -> None:
         self.directory, self.fp, self.meta, self.comm, self.every = directory, fp, meta, comm, every
+        self.confirmed = list(confirmed or [])
         self.last = time.monotonic()
         self.n_saved = 0
 
@@ -249,12 +271,14 @@ class _Checkpointer:
         except Exception as e:  # any failure (disk, memory) must reach every rank
             error = e
         all_ok(self.comm, error, f"checkpoint at restart {st.restart}")  # also the barrier
-        keep = set(_complete_generations(self.directory, self.comm.rank, self.fp)[-2:])
-        guarded(
-            self.comm,
-            f"removing old checkpoints in {self.directory}",
-            lambda: _prune(self.directory, self.comm.rank, self.fp, keep),
-        )
+        self.confirmed.append(st.restart)
+        if len(self.confirmed) >= 2:
+            below = self.confirmed[-2]
+            guarded(
+                self.comm,
+                f"removing old checkpoints in {self.directory}",
+                lambda: _prune(self.directory, self.comm.rank, self.fp, below),
+            )
         self.n_saved += 1
         self.last = time.monotonic()
         if self.comm.rank == 0:
@@ -318,10 +342,14 @@ def checkpointing(
     """Return the saver (None without a checkpoint directory) and the state to resume from.
 
     ``gens`` are the generations common to all ranks, newest first (empty for a cold start).
-    A generation that fails to load on any rank (damaged file, wrong layout) is skipped for
-    the next older one; if none loads, the error is raised on every rank, so a resubmission
-    does not silently start over. A cold start deletes this run's earlier files, which would
-    otherwise outrank the new generations when pruning; other runs' files are left alone.
+    A generation that fails to load on any rank (damaged file, wrong layout, metadata of
+    another block layout or code version) is skipped for the next older one; if none loads,
+    the error is raised on every rank, naming the directory, and no file is deleted, so a
+    resubmission does not silently start over and the user decides what to do with them.
+
+    A resume never deletes anything. A run without ``run.resume`` deletes this fingerprint's
+    earlier files, which would otherwise be resumed later in place of its own; other runs'
+    files are left alone.
     """
     if run.checkpoint is None:
         return None, None
@@ -331,30 +359,32 @@ def checkpointing(
         f"creating the checkpoint directory {directory}",
         lambda: directory.mkdir(parents=True, exist_ok=True),
     )
-    saver = _Checkpointer(directory, fp, meta, comm, run.checkpoint_every)
     if not gens:
-        guarded(
-            comm,
-            f"removing old checkpoints in {directory}",
-            lambda: _prune(directory, comm.rank, fp, set()),
-        )
-        return saver, None
+        if not run.resume:
+            guarded(
+                comm,
+                f"removing old checkpoints in {directory}",
+                lambda: _prune(directory, comm.rank, fp),
+            )
+        return _Checkpointer(directory, fp, meta, comm, run.checkpoint_every), None
     errors = []
     for gen in gens:
         try:
-            return saver, _load_state(run.checkpoint, fp, gen, comm, meta, width)
+            state = _load_state(directory, fp, gen, comm, meta, width)
         except RuntimeError as e:  # raised on every rank together, so all move on together
             errors.append(str(e))
             if comm.rank == 0:
                 print(f"# checkpoint generation {gen} not usable, trying older: {e}", flush=True)
-    if all("metadata check" in e for e in errors):  # another layout or code version: not ours
-        if comm.rank == 0:
-            print(
-                "# the checkpoints in this directory were written with another block layout "
-                "or code version and cannot be resumed: removing them and starting cold",
-                flush=True,
-            )
-        _prune(run.checkpoint, comm.rank, fp, set())
-        return saver, None
-    msg = "no checkpoint generation could be loaded: " + "; ".join(errors)
+            continue
+        return _Checkpointer(directory, fp, meta, comm, run.checkpoint_every, [gen]), state
+    reason = (
+        "they were written with another block layout or code version"
+        if all("metadata check" in e for e in errors)
+        else "; ".join(errors)
+    )
+    msg = (
+        f"no checkpoint generation could be loaded from {directory} ({reason}); nothing was "
+        "deleted: remove this run's files there, or give another --checkpoint directory, to "
+        "start over"
+    )
     raise RuntimeError(msg)
