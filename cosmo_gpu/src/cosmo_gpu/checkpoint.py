@@ -19,7 +19,9 @@ import hashlib
 import json
 import secrets
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import TypeVar
 
 import numpy as np
 from numpy.typing import NDArray
@@ -38,6 +40,8 @@ from cosmo_gpu.distributed import (
 )
 from cosmo_gpu.interaction import MSchemeInteraction
 from cosmo_gpu.lanczos import LanczosState
+
+W = TypeVar("W")
 
 
 def _host(row: Array) -> NDArray[np.float64]:
@@ -388,3 +392,27 @@ def checkpointing(
         "start over"
     )
     raise RuntimeError(msg)
+
+
+def start_point(
+    run: RunOptions,
+    comm: Comm,
+    fp: str,
+    meta: dict[str, object],
+    gens: list[int],
+    width: int,
+    warm_start: Callable[[], W] | None,
+) -> tuple[_Checkpointer | None, LanczosState | None, W | None]:
+    """Return the saver, the state to resume from and the warm-start window.
+
+    The checkpoints are read first (``checkpointing``), and ``warm_start`` (None: a random
+    start) runs on every rank (``guarded``) whenever there is no state to resume, whatever
+    the directory held.
+    """
+    saver, state = checkpointing(run, comm, fp, meta, gens, width)
+    window = (
+        guarded(comm, "the warm start", warm_start)
+        if warm_start is not None and state is None
+        else None
+    )
+    return saver, state, window

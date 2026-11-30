@@ -234,3 +234,28 @@ def test_resume_without_a_common_generation_starts_cold_and_keeps_the_files(tmp_
     assert all(o[1] == names for o in out)
     assert out[0][2] == [2, 3, 4]  # rank 0's g3 was not saved by this run: left until passed
     assert out[1][2] == [2, 4]
+
+
+def test_warm_start_whenever_there_is_no_state_to_resume(tmp_path: Path):
+    """The warm start is decided after the checkpoints are read: it runs on a cold start, even
+    under --resume with files present, and only a resumed state replaces it."""
+    calls: list[int] = []
+
+    def warm() -> str:
+        calls.append(1)
+        return "window"
+
+    def start(comm: ThreadComm, resume: bool, directory: Path):
+        gens = ck.common_generations(directory, comm, "A") if resume else []
+        run = RunOptions(directory, resume, 0.0)
+        _, st, window = ck.start_point(run, comm, "A", META, gens, 10, warm)
+        return (st.restart if st is not None else None), window
+
+    assert run_ranks(2, lambda c: start(c, True, tmp_path / "empty")) == [(None, "window")] * 2
+    run_ranks(1, lambda c: _save(tmp_path, c, [3]))  # on rank 0 only: nothing to resume
+    assert run_ranks(2, lambda c: start(c, True, tmp_path)) == [(None, "window")] * 2
+    assert run_ranks(2, lambda c: start(c, False, tmp_path)) == [(None, "window")] * 2
+    run_ranks(2, lambda c: _save(tmp_path, c, [4]))
+    calls.clear()
+    assert run_ranks(2, lambda c: start(c, True, tmp_path)) == [(4, None)] * 2
+    assert calls == []
