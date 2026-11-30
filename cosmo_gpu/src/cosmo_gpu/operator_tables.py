@@ -82,7 +82,7 @@ SIGN_BIT = 0x8000
 
 
 @dataclass(frozen=True)
-class MoveSet:
+class _MoveSet:
     """One-body moves of one species, grouped into classes ``(d2m, dparity)``."""
 
     c: NDArray[np.int32]
@@ -104,7 +104,7 @@ class MoveSet:
 NONE = -1  # no m-orbit: (c, NONE) is a+_c, (NONE, a) is a_a and (NONE, NONE) the identity
 
 
-def make_moves(space: ModelSpace, pairs: NDArray[np.int32]) -> MoveSet:
+def make_moves(space: ModelSpace, pairs: NDArray[np.int32]) -> _MoveSet:
     """Group distinct moves ``(c, a)`` into classes; labels follow sorted ``(c, a)`` order.
 
     Either side may be ``NONE`` (creation, annihilation or identity moves), but all moves of
@@ -125,11 +125,11 @@ def make_moves(space: ModelSpace, pairs: NDArray[np.int32]) -> MoveSet:
             msg = f"class {keys[k]} has {len(sel)} moves, more than {LABEL_MAX} labels"
             raise ValueError(msg)
         label[sel] = np.arange(len(sel), dtype=np.int32)
-    return MoveSet(pairs[:, 0].copy(), pairs[:, 1].copy(), cls, label, tuple(keys))
+    return _MoveSet(pairs[:, 0].copy(), pairs[:, 1].copy(), cls, label, tuple(keys))
 
 
 @dataclass(frozen=True)
-class JumpTables:
+class _JumpTables:
     """Jump tables of one species between two species bases."""
 
     table_dst_sub: NDArray[np.int32]
@@ -206,7 +206,7 @@ def _jump_entries(
     src: SpeciesBasis,
     nm: int,
     mode: int,
-    moves: MoveSet,
+    moves: _MoveSet,
     sel: NDArray[np.bool_],
 ) -> tuple[NDArray[Any], ...]:
     """``jump_entries`` for the moves ``sel`` of ``moves`` (all of kind ``mode``)."""
@@ -232,8 +232,8 @@ def _jump_entries(
 
 
 def jump_tables(
-    dst: SpeciesBasis, src: SpeciesBasis, space: ModelSpace, moves: MoveSet
-) -> JumpTables:
+    dst: SpeciesBasis, src: SpeciesBasis, space: ModelSpace, moves: _MoveSet
+) -> _JumpTables:
     """All single-move connections from ``src`` to ``dst`` determinants of one species.
 
     The moves are all pair moves ``a+_c a_a``, all ``a_a``, all ``a+_c`` or the identity; the
@@ -268,7 +268,7 @@ def jump_tables(
     first = row_ptr[row_start]
     t_cls = e_cls[order][first] if len(order) else np.zeros(0, np.int32)
     op = e_lab[order].astype(np.int32) | np.where(e_sgn[order] < 0, SIGN_BIT, 0)
-    return JumpTables(
+    return _JumpTables(
         table_dst_sub=t_dst,
         table_src_sub=t_src,
         table_class=t_cls.astype(np.int32),
@@ -280,7 +280,7 @@ def jump_tables(
 
 
 @dataclass(frozen=True)
-class SpeciesTables:
+class _SpeciesTables:
     """Same-species operator of one species as CSR tables per sub-block pair."""
 
     table_dst_sub: NDArray[np.int32]
@@ -291,13 +291,13 @@ class SpeciesTables:
     val: NDArray[np.float64]
 
 
-def species_tables(
+def _species_tables(
     sb: SpeciesBasis,
     space: ModelSpace,
     diag: NDArray[np.float64],
     tb: NDArray[np.int32],
     tb_v: NDArray[np.float64],
-) -> SpeciesTables:
+) -> _SpeciesTables:
     """Single-particle energies ``diag`` plus like-particle two-body terms on one species."""
     nm = space.n_morbits
     ptr, cc, vv = _two_body(tb, tb_v, nm)
@@ -324,7 +324,7 @@ def species_tables(
     order, t_dst, t_src, row_start, row_ptr = _group_by_pair(
         d_sub, d_loc, s_sub, s_loc, np.zeros(len(rows), np.int64), sb.sub_dim
     )
-    return SpeciesTables(t_dst, t_src, row_start, row_ptr, s_loc[order], vals[order].copy())
+    return _SpeciesTables(t_dst, t_src, row_start, row_ptr, s_loc[order], vals[order].copy())
 
 
 @dataclass(frozen=True)
@@ -383,13 +383,13 @@ class OperatorTables:
 _Parts = tuple[
     MBasis,
     MBasis,
-    JumpTables | None,
-    JumpTables | None,
+    _JumpTables | None,
+    _JumpTables | None,
     int,
     int,
     dict[tuple[int, int], NDArray[np.float64]],
-    SpeciesTables | None,
-    SpeciesTables | None,
+    _SpeciesTables | None,
+    _SpeciesTables | None,
 ]
 
 
@@ -403,7 +403,7 @@ def _by_dst(
     return np.cumsum(ptr), (order + offset).astype(np.int32)
 
 
-_EMPTY_SS = SpeciesTables(
+_EMPTY_SS = _SpeciesTables(
     np.zeros(0, np.int32),
     np.zeros(0, np.int32),
     np.zeros(0, np.int64),
@@ -434,19 +434,19 @@ class _Flat:
 def _flatten(
     dst: MBasis,
     src: MBasis,
-    jp: JumpTables | None,
-    jn: JumpTables | None,
+    jp: _JumpTables | None,
+    jn: _JumpTables | None,
     n_pclass: int,
     n_nclass: int,
     couplings: dict[tuple[int, int], NDArray[np.float64]],
-    ssp: SpeciesTables | None = None,
-    ssn: SpeciesTables | None = None,
+    ssp: _SpeciesTables | None = None,
+    ssn: _SpeciesTables | None = None,
 ) -> _Flat:
     """Concatenate both species' tables and prepare the task kernels' arguments."""
     if (-1, -1) in couplings:  # build_tasks makes no task for it: it would vanish silently
         msg = "a coupling cannot be the identity on both species; use same-species tables"
         raise ValueError(msg)
-    empty_j = JumpTables(
+    empty_j = _JumpTables(
         *(np.zeros(0, np.int32),) * 3,
         np.zeros(0, np.int64),
         np.zeros(1, np.int64),
@@ -529,13 +529,13 @@ def _flatten(
 def assemble(
     dst: MBasis,
     src: MBasis,
-    jp: JumpTables | None,
-    jn: JumpTables | None,
+    jp: _JumpTables | None,
+    jn: _JumpTables | None,
     n_pclass: int,
     n_nclass: int,
     couplings: dict[tuple[int, int], NDArray[np.float64]],
-    ssp: SpeciesTables | None = None,
-    ssn: SpeciesTables | None = None,
+    ssp: _SpeciesTables | None = None,
+    ssn: _SpeciesTables | None = None,
 ) -> OperatorTables:
     """Flatten species tables and build the task list.
 
@@ -678,13 +678,13 @@ class TableCounts:
 def count_assembled(
     dst: MBasis,
     src: MBasis,
-    jp: JumpTables | None,
-    jn: JumpTables | None,
+    jp: _JumpTables | None,
+    jn: _JumpTables | None,
     n_pclass: int,
     n_nclass: int,
     couplings: dict[tuple[int, int], NDArray[np.float64]],
-    ssp: SpeciesTables | None = None,
-    ssn: SpeciesTables | None = None,
+    ssp: _SpeciesTables | None = None,
+    ssn: _SpeciesTables | None = None,
 ) -> TableCounts:
     """``assemble`` without the task list: task counts and costs per block, table sizes."""
     f = _flatten(dst, src, jp, jn, n_pclass, n_nclass, couplings, ssp, ssn)
@@ -713,8 +713,8 @@ def count_assembled(
 
 
 def _pn_couplings(
-    mp: MoveSet,
-    mn: MoveSet,
+    mp: _MoveSet,
+    mn: _MoveSet,
     p_pairs: NDArray[np.int32],
     n_pairs: NDArray[np.int32],
     values: NDArray[np.float64],
@@ -758,8 +758,8 @@ def _hamiltonian_parts(basis: MBasis, inter: MSchemeInteraction) -> _Parts:
     jp = jump_tables(basis.protons, basis.protons, space, mp)
     jn = jump_tables(basis.neutrons, basis.neutrons, space, mn)
     couplings = _pn_couplings(mp, mn, pn[:, [0, 1]], pn[:, [2, 3]], inter.pn_v)
-    ssp = species_tables(basis.protons, space, inter.spe_p, inter.pp, inter.pp_v)
-    ssn = species_tables(basis.neutrons, space, inter.spe_n, inter.nn, inter.nn_v)
+    ssp = _species_tables(basis.protons, space, inter.spe_p, inter.pp, inter.pp_v)
+    ssn = _species_tables(basis.neutrons, space, inter.spe_n, inter.nn, inter.nn_v)
     return (basis, basis, jp, jn, mp.n_class, mn.n_class, couplings, ssp, ssn)
 
 
@@ -813,7 +813,7 @@ def _one_body_parts(
     jp = jump_tables(dst.protons, src.protons, space, mp) if mp else None
     jn = jump_tables(dst.neutrons, src.neutrons, space, mn) if mn else None
 
-    def find(m: MoveSet | None, c: int, a: int) -> tuple[int, int, int]:
+    def find(m: _MoveSet | None, c: int, a: int) -> tuple[int, int, int]:
         """Return (class, label, class size) of move ``(c, a)``, or the implicit identity's."""
         if m is None:
             return -1, 0, 1

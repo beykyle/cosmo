@@ -50,7 +50,7 @@ class SolverOptions:
         ``max(nev + 2b, min(max(6 nev, nev + 6b), dim - b - 1))``.
     n_keep
         Ritz vectors kept at a thick restart (KSHELL's ``n_restart_vec``); default and bounds
-        in ``kept_at_restart``.
+        in ``_kept_at_restart``.
     criterion
         ``"residual"``: every wanted pair has ``|H y - θ y| <= tol max(1, |θ|)``, checked at each
         restart. ``"eigenvalue"`` (KSHELL's test, for like-for-like comparisons): the wanted Ritz
@@ -342,7 +342,7 @@ def _converged(
     return same, theta.copy()
 
 
-def kept_at_restart(ncv: int, b: int, nev: int, n_keep: int | None) -> int:
+def _kept_at_restart(ncv: int, b: int, nev: int, n_keep: int | None) -> int:
     """Ritz vectors kept at every thick restart.
 
     ``min(ncv - 2b, max(nev, n_keep))``, by default ``min(ncv - 2b, max(nev + b, (ncv + nev)//2))``.
@@ -353,7 +353,7 @@ def kept_at_restart(ncv: int, b: int, nev: int, n_keep: int | None) -> int:
 
 def new_blocks_per_cycle(ncv: int, b: int, nev: int, n_keep: int | None) -> int:
     """Return the blocks added between two thick restarts."""
-    return (ncv - kept_at_restart(ncv, b, nev, n_keep) - b) // b
+    return (ncv - _kept_at_restart(ncv, b, nev, n_keep) - b) // b
 
 
 def cliff_warning(nev: int, b: int, dim: int, ncv: int | None, n_keep: int | None) -> str | None:
@@ -368,7 +368,7 @@ def cliff_warning(nev: int, b: int, dim: int, ncv: int | None, n_keep: int | Non
         return None
     return (
         f"only {blocks} new block(s) per restart cycle (ncv={n}, keeping "
-        f"{kept_at_restart(n, b, nev, n_keep)} Ritz vectors for {nev} states): convergence "
+        f"{_kept_at_restart(n, b, nev, n_keep)} Ritz vectors for {nev} states): convergence "
         "may stall; raise --ncv (with more GPUs if it does not fit) or lower --n-keep"
     )
 
@@ -378,7 +378,7 @@ def planned_basis(
 ) -> tuple[int, int]:
     """``(ncv, kept)``: the basis size ``block_lanczos`` uses and the Ritz vectors it keeps."""
     n = _basis_size(nev, b, dim, ncv)
-    return n, kept_at_restart(n, b, nev, n_keep)
+    return n, _kept_at_restart(n, b, nev, n_keep)
 
 
 def _basis_size(nev: int, b: int, dim: int, ncv: int | None) -> int:
@@ -502,7 +502,7 @@ def block_lanczos(
             )
 
         # all k when a breakdown stopped the cycle early (eigenvalue criterion)
-        p = min(kept_at_restart(ncv, b, nev, n_keep), k)
+        p = min(_kept_at_restart(ncv, b, nev, n_keep), k)
         _thick_restart(V, T, S[:, :p], theta[:p], coupling[:, :p], q, k, backend)
         del q, W  # copied into V; free before the next matvec
         k = p + b

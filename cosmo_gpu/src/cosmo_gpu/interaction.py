@@ -360,7 +360,7 @@ def like_to_m(inter: PNCoupledInteraction, proton: bool) -> NDArray[np.float64]:
     return _pairs_to_m(inter.space, get, like=True)
 
 
-def pn_to_m(inter: PNCoupledInteraction) -> NDArray[np.float64]:
+def _pn_to_m(inter: PNCoupledInteraction) -> NDArray[np.float64]:
     """Dense m-scheme ``W[pi, nu, pi', nu'] = <pi nu|V|pi' nu'>`` of the pn interaction."""
     return _pairs_to_m(inter.space, inter.get_pn, like=False)
 
@@ -383,7 +383,7 @@ def to_mscheme(inter: CoupledInteraction | PNCoupledInteraction) -> MSchemeInter
         nn, nn_v = pp.copy(), pp_v.copy()
     else:
         nn, nn_v = _like_terms(like_to_m(pn_inter, proton=False))
-    Wpn = pn_to_m(pn_inter)
+    Wpn = _pn_to_m(pn_inter)
     idx = np.argwhere(np.abs(Wpn) > ZERO_TOL)  # (cp, cn, ap, an)
     pn = np.ascontiguousarray(idx[:, [0, 2, 1, 3]], dtype=np.int32)  # -> (cp, ap, cn, an)
     pn_v = Wpn[idx[:, 0], idx[:, 1], idx[:, 2], idx[:, 3]].astype(np.float64)

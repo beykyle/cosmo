@@ -223,7 +223,7 @@ def tensor_matrix(op: Tensor, q2: int, dst: MBasis, src: MBasis) -> OnTheFlyOper
     )
 
 
-def ladder_up(state: State, cache: MatrixCache | None = None) -> State:
+def _ladder_up(state: State, cache: MatrixCache | None = None) -> State:
     """``|J M+1> = J+ |J M> / sqrt(J(J+1) - M(M+1))`` (J+ reused from ``cache`` if given)."""
     jp = cache.jplus(state.basis)[0] if cache is not None else jplus_operator(state.basis)
     up = jp.tables.dst
@@ -239,7 +239,7 @@ def _raise(state: State, steps: int, cache: MatrixCache | None = None) -> State:
     if cache is not None:
         return cache.raised(state, steps)
     for _ in range(steps):
-        state = ladder_up(state)
+        state = _ladder_up(state)
     return state
 
 
@@ -299,7 +299,7 @@ class MatrixCache:
         key = (id(state.vector), steps)
         hit = self._up.get(key)
         if hit is None:
-            hit = (state, ladder_up(self.raised(state, steps - 1), self))
+            hit = (state, _ladder_up(self.raised(state, steps - 1), self))
             self._up[key] = hit
         return hit[1]
 

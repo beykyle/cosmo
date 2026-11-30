@@ -255,7 +255,7 @@ class MBasis:
         return table
 
 
-def possible_parities(protons: SpeciesBasis, neutrons: SpeciesBasis) -> set[int]:
+def _possible_parities(protons: SpeciesBasis, neutrons: SpeciesBasis) -> set[int]:
     """Parities reachable by some proton x neutron sub-block pair."""
     return {int(a) * int(b) for a in set(protons.sub_parity) for b in set(neutrons.sub_parity)}
 
@@ -271,7 +271,7 @@ def build_mbasis(
 ) -> MBasis:
     """Pair sub-blocks into blocks with total 2M ``m2``, the requested parity and truncation."""
     if parity is None:
-        options = possible_parities(protons, neutrons)
+        options = _possible_parities(protons, neutrons)
         if len(options) != 1:
             msg = "this model space mixes parities: pass parity=+1 or -1"
             raise ValueError(msg)
