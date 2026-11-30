@@ -176,6 +176,29 @@ def deal_blocks(cost: NDArray[np.float64], n_ranks: int) -> NDArray[np.int64]:
     return owner
 
 
+def idle_ranks(cost: NDArray[np.float64], n_ranks: int) -> int:
+    """Ranks left without work when ``n_ranks`` share blocks of ``cost`` (one block per rank).
+
+    A block is the smallest unit dealt to a rank, so ranks beyond the number of blocks with
+    work would hold no work (or no blocks at all).
+    """
+    return max(0, n_ranks - int(np.count_nonzero(cost)))
+
+
+def check_rank_count(cost: NDArray[np.float64], n_ranks: int) -> None:
+    """Raise if ``n_ranks`` exceeds the number of blocks with work (see ``idle_ranks``).
+
+    Every rank computes the same ``cost``, so every rank raises the same error.
+    """
+    if idle_ranks(cost, n_ranks):
+        n_work = int(np.count_nonzero(cost))
+        msg = (
+            f"{n_ranks} GPUs for {n_work} blocks with work: {n_ranks - n_work} GPU(s) would "
+            f"sit idle; use at most {n_work} GPUs (see `cosmo-gpu plan`)"
+        )
+        raise ValueError(msg)
+
+
 def dealt_order(t: OperatorTables, n_ranks: int) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
     """Deal blocks to ranks by cost; return the block order (rank by rank) and the bounds.
 
@@ -455,7 +478,10 @@ class DistributedBackend:
         """
         self._check(dim)
         parts = [global_random(nvec, dim, a, n, seed) for a, n in self.segments]
-        shard = parts[0] if len(parts) == 1 else np.concatenate(parts, axis=1)
+        if len(parts) == 1:
+            shard = parts[0]
+        else:  # a rank that owns no blocks has no segments: an empty (nvec, 0) shard
+            shard = np.concatenate([np.empty((nvec, 0)), *parts], axis=1)
         return self.local.from_host(shard)
 
     def inner(self, a: Array, b: Array) -> NDArray[np.float64]:

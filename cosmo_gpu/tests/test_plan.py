@@ -97,3 +97,18 @@ def test_plan_knows_the_four_devices():
     with pytest.raises(SystemExit) as e:
         main(["plan", "20Ne", "sd", "usdb", "--device", "v100"])
     assert e.value.code == 2
+
+
+def test_more_gpus_than_blocks_with_work_do_not_fit(capsys):
+    """GPUs beyond the blocks with work would sit idle: the layout says so and never fits
+    (the solver refuses such a run); the plan table names the largest usable count."""
+    su = _setup(CASES[2])
+    h, j = hamiltonian_counts(su.basis, su.inter), jplus_counts(su.basis)
+    n_work = int(np.count_nonzero(h.block_cost))
+    assert layout(h, j, n_work).idle == 0
+    lay = layout(h, j, n_work + 2)
+    assert lay.idle == 2
+    assert not option(lay, 1e12, 4, su.basis.dim, 2).fits
+    assert option(layout(h, j, n_work), 1e12, 4, su.basis.dim, 2).fits
+    main(["plan", "44Ti", "fp", "kb3g", "-n", "4", "--block", "2", "--gpus", f"{n_work + 2}"])
+    assert f"2 GPU(s) would own no work: use at most {n_work}" in capsys.readouterr().out
