@@ -271,16 +271,20 @@ def _thick_restart(
     T[:p, p : p + b] = coupling.T
 
 
-START_NOISE = 1e-6  # random share of each warm-start row, relative to its norm
+# random share of each warm-start row, relative to its norm. At 1e-6 other J entered so slowly
+# that runs stopped on the start's J alone; on 18O psdpf 0-2hw and 20Ne spsdpf 0-2hw from 0hw
+# (10 states) 1e-1 needed the fewest matvecs of 1e-6 ... 1e-1, with identical levels
+START_NOISE = 1e-1
 
 
 def _seeded(start: Array, b: int, dim: int, backend: VectorBackend, seed: int) -> Array:
     """Return ``start`` plus a seeded random block of ``START_NOISE`` times each row's norm.
 
     Start vectors from a smaller truncation have good J (and T), and H conserves both, so a
-    Krylov space built from them reaches other J only through rounding and can report
-    convergence with levels missing. The random share puts every J in from the first step;
-    rows that are zero become fully random.
+    Krylov space built from them reaches other J only through the random share, which must
+    be large enough for those J to grow before the start's own levels converge. Rows that
+    are zero become fully random. ``block_lanczos`` also refuses the eigenvalue criterion's
+    "settled" before the first thick restart of a warm start.
     """
     if start.shape[0] != b:
         msg = f"the start block has {start.shape[0]} rows; the Lanczos block is {b}"
@@ -505,6 +509,7 @@ def block_lanczos(
     _check_criterion(criterion)
     last: NDArray[np.float64] | None = None  # Ritz values at the previous step ("eigenvalue")
     settled = False
+    warm = start is not None and resume is None
 
     V = _Basis(ncv, dim, backend)
     scratch = backend.zeros(b, dim)
@@ -529,6 +534,9 @@ def block_lanczos(
             fresh_in_cycle |= n_fresh > 0
             if criterion == "eigenvalue" and k >= nev:
                 settled, last = _ritz_change(T, k, nev, last, tol)
+                # a warm start reaches other J only through its random share: Ritz values of
+                # the start's sector can settle before the others have entered
+                settled = settled and not (warm and restart == 0)
             if k + b > ncv or settled:
                 break
             V.V[k : k + b] = q
