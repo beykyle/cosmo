@@ -114,7 +114,6 @@ class LanczosResult:
     residuals: NDArray[np.float64]
     converged: bool
     n_matvec: int
-    n_restart: int
 
 
 def _orthonormalize(
@@ -497,7 +496,6 @@ def block_lanczos(
                 residuals=resid[:nev].copy(),
                 converged=done,
                 n_matvec=n_matvec,
-                n_restart=restart,
             )
 
         # all k when a breakdown stopped the cycle early (eigenvalue criterion)

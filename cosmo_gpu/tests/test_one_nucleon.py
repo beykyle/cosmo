@@ -262,7 +262,7 @@ def test_converged_peaks_are_eigenstates_with_their_exact_strength():
     n_conv = 0
     for c in chans:
         assert c.strength is not None
-        conv = c.strength.converged(1e-6)
+        conv = c.strength.residuals < 1e-6
         exact = c.resolved**2  # every final state given: exact strength per state
         for e, w in zip(c.strength.energies[conv], c.strength.weights[conv], strict=True):
             f = int(np.argmin(np.abs(high.energies - e) + 1e9 * (jf2_all != c.jf2)))

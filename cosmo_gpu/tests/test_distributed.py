@@ -124,9 +124,11 @@ def test_checkpoint_resume_matches_uninterrupted(al33):
     _, t = al33
     lock = threading.Lock()
     saved: dict[int, LanczosState] = {}
+    restarts = [0, 0]  # thick restarts per rank: the checkpoint callback follows each
 
     def first_restart(comm: ThreadComm):
         def keep(st: LanczosState) -> None:
+            restarts[comm.rank] += 1
             if comm.rank not in saved:
                 saved[comm.rank] = LanczosState(
                     st.basis.copy(), st.T.copy(), st.k, st.cur, st.n_matvec, st.restart
@@ -135,7 +137,8 @@ def test_checkpoint_resume_matches_uninterrupted(al33):
         return _solve(t, comm, lock, nev=2, ncv=24, tol=1e-8, checkpoint=keep)
 
     full = run_ranks(2, first_restart)
-    assert full[0].n_restart >= 2
+    assert restarts == [restarts[0], restarts[0]]
+    assert restarts[0] >= 2
     assert set(saved) == {0, 1}
     resumed = run_ranks(
         2, lambda c: _solve(t, c, lock, nev=2, ncv=24, tol=1e-8, resume=saved[c.rank])
@@ -404,7 +407,8 @@ def test_distributed_block_strength_functions_match_single(n_steps):
                 np.testing.assert_allclose(got.energies, want.energies, rtol=0, atol=1e-9)
                 np.testing.assert_allclose(got.weights, want.weights, rtol=1e-9, atol=1e-12)
             else:
-                assert got.moment(2) == pytest.approx(want.moment(2), rel=1e-9)
+                m2 = [float(np.sum(s.weights * s.energies**2)) for s in (got, want)]
+                assert m2[0] == pytest.approx(m2[1], rel=1e-9)
 
 
 def test_distributed_one_nucleon_matches_single():

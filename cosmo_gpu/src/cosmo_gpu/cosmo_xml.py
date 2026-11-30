@@ -150,11 +150,6 @@ def _system_parity(
     return -1 if parities.pop() < 0 and n_valence % 2 else 1
 
 
-def system_names(path: Path) -> list[str]:
-    """Names of the ``<system>`` elements in a CoSMo XML file."""
-    return [s.get("name", "") for s in _parse(path).findall("system")]
-
-
 def read_cosmo_xml(
     path: Path,
     system: str | None = None,

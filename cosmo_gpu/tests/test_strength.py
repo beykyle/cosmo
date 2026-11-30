@@ -46,7 +46,7 @@ def test_total_strength_and_moments(name: str, op: str, reorth: bool):
     st = lanczos_strength(_matvec(s.H), p, n, NumpyBackend(), reorthogonalize=reorth)
     assert st.weights.sum() == pytest.approx(float((p @ p.T)[0, 0]), rel=TOL)
     # moments about the pivot's mean energy keep the powers well conditioned
-    e0 = st.moment(1) / st.norm2
+    e0 = float(np.sum(st.weights * st.energies)) / st.norm2
     x = p[0].copy()
     hx = [x]
     for _ in range(2 * st.n_steps - 1):
