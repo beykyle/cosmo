@@ -157,6 +157,8 @@ def default_interactions_dir() -> Path:
     cosmo = os.environ.get("COSMO")
     if cosmo and (Path(cosmo) / "interactions").is_dir():
         return Path(cosmo) / "interactions"
+    # <repo>/cosmo_gpu/src/cosmo_gpu/modelspace.py: holds only in a source checkout, not in an
+    # installed wheel, which has no catalogue; there set $COSMO
     return Path(__file__).resolve().parents[3] / "interactions"
 
 
