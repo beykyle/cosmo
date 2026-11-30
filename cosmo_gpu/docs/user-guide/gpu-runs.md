@@ -37,6 +37,23 @@ Only `levels` runs on several GPUs. If the Lanczos basis does not fit in GPU mem
 stops before the solve and says how many GPUs it needs; you can check this in advance with
 `cosmo-gpu plan` (below).
 
+With `--vectors DIR` each rank writes its share of every eigenvector to `DIR`
+(`vectors_rank<r>.npy` with a small `.json` beside it), and rank 0 then writes `layout.npz`,
+which also holds the `energies`, `spins` and `converged` flag. Read the eigenvectors back, one
+row per level in the basis order of `cosmo_gpu.basis.build_basis`, with
+
+```python
+from pathlib import Path
+from cosmo_gpu.distributed import read_vectors
+
+vectors = read_vectors(Path("DIR"))
+```
+
+Every run writes a fresh run id into its shards and `layout.npz`, and `layout.npz` only once
+all ranks have written theirs, so `read_vectors` refuses a directory that mixes the shards of
+two runs (a rerun into an old directory in which one rank failed to write) instead of
+silently combining them.
+
 ## Job templates
 
 `cosmo_gpu/slurm/` holds generic Slurm templates. Add your site's partition and account lines

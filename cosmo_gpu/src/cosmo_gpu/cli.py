@@ -914,7 +914,8 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         default=None,
         metavar="DIR",
-        help="write the eigenvectors here (multi-GPU: one shard per rank plus layout.npz)",
+        help="write the eigenvectors here: vectors.npy and levels.npz (several GPUs: one shard "
+        "per rank and layout.npz, read with cosmo_gpu.distributed.read_vectors)",
     )
     lv.add_argument(
         "--checkpoint",
