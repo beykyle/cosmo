@@ -18,6 +18,7 @@ from cosmo_gpu.modelspace import (
     parse_hamiltonian,
 )
 from cosmo_gpu.snt import read_snt
+from cosmo_gpu.truncation import parse_hw
 
 DATA = Path(__file__).parent / "data"
 
@@ -254,3 +255,17 @@ def test_system_without_parity_in_a_one_parity_space(tmp_path):
 
 def test_many_body_states_element_gives_the_dimension():
     assert read_cosmo_xml(DATA / "cosmo_usdb" / "18O_usdb+.xml").cosmo_dimension == 14
+
+
+# ------------------------------------------------------------------ truncation windows
+
+
+@pytest.mark.parametrize("text", ["-3", "2:1", "-1:2", "x", "1:y", ":2", "1:"])
+def test_bad_hw_window(text):
+    with pytest.raises(ValueError, match="bad Nhw window"):
+        parse_hw(text)
+
+
+@pytest.mark.parametrize(("text", "window"), [("3", (0, 3)), ("0", (0, 0)), ("1:2", (1, 2))])
+def test_hw_window(text, window):
+    assert parse_hw(text) == window
