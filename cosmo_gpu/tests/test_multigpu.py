@@ -230,6 +230,67 @@ def test_basis_that_does_not_fit_fails_early_on_every_rank(comm):
         solve_distributed(basis, inter, 10, SolverOptions(ncv=ncv), RunOptions(), comm)
 
 
+def test_more_ranks_than_blocks_with_work_is_refused_on_every_rank(comm, monkeypatch):
+    """A run whose GPUs outnumber the blocks with work stops on every rank with one message
+    (here the cost model is patched to leave one block too few with work)."""
+    from cosmo_gpu import distributed_cuda as dc
+
+    def few(t):
+        cost = np.zeros(t.dst.n_blocks)
+        cost[: comm.size - 1] = 1.0
+        return cost
+
+    monkeypatch.setattr(dc, "block_costs", few)
+    basis, inter = _system(MG24)
+    with pytest.raises(
+        RuntimeError, match=f"{comm.size} GPUs for {comm.size - 1} blocks with work"
+    ):
+        dc.solve_distributed(basis, inter, 4, SolverOptions(), RunOptions(), comm)
+
+
+def test_failure_on_one_rank_raises_on_every_rank(comm, monkeypatch):
+    """The warm start failing on rank 1 only: every rank raises the same error (no hang)."""
+    from cosmo_gpu import distributed_cuda as dc
+    from cosmo_gpu.start_vectors import window_start as real
+
+    def flaky(*args, **kw):
+        if comm.rank == 1:
+            raise MemoryError("injected on rank 1")
+        return real(*args, **kw)
+
+    monkeypatch.setattr(dc, "window_start", flaky)
+    basis, inter = _system(CR48)
+    with pytest.raises(RuntimeError, match=r"the warm start failed on rank\(s\) \[1\]"):
+        dc.solve_distributed(basis, inter, 6, SolverOptions(start_rejections=(F72,)), comm=comm)
+
+
+def test_resume_with_nothing_to_resume_keeps_the_warm_start(comm, tmp_path_factory, monkeypatch):
+    """--resume on a directory without a usable generation starts from the warm-start window."""
+    from cosmo_gpu import distributed_cuda as dc
+
+    calls: list[int] = []
+    from cosmo_gpu.start_vectors import window_start as real
+
+    def counted(*args, **kw):
+        calls.append(1)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(dc, "window_start", counted)
+    shared = _shared_dir(comm, tmp_path_factory, "resume-warm")
+    basis, inter = _system(CR48)
+    res = dc.solve_distributed(
+        basis,
+        inter,
+        6,
+        SolverOptions(tol=1e-9, start_rejections=(F72,)),
+        RunOptions(shared, True, 3600.0),
+        comm,
+    )
+    assert res.converged
+    assert calls == [1]
+    assert not list(shared.glob("*.lock"))  # released when the solve ended
+
+
 def test_distributed_transfer_matches_single_gpu(comm):
     """a+_n from 24Mg 0hw+ to 25Mg 1hw- (spsdpf) with both bases dealt by cost, as a pivot."""
     from cosmo_gpu.basis import build_basis
