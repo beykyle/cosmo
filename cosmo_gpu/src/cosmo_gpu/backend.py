@@ -18,6 +18,12 @@ from numpy.typing import NDArray
 Array = Any
 
 
+def as_host(x: Array) -> NDArray[np.float64]:
+    """Return ``x`` as a host float64 array (CuPy arrays have ``.get()``)."""
+    get = getattr(x, "get", None)
+    return np.asarray(get() if callable(get) else x, dtype=np.float64)
+
+
 class VectorBackend(Protocol):
     """Operations the solver needs on blocks of vectors."""
 

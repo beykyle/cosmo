@@ -39,7 +39,7 @@ from numpy.typing import NDArray
 
 from cosmo_gpu.angular import gaunt, jplus_coefficient, ls_matrix
 from cosmo_gpu.interaction import ZERO_TOL, MSchemeInteraction
-from cosmo_gpu.modelspace import ModelSpace, Orbit
+from cosmo_gpu.modelspace import ModelSpace, Orbit, orbit_name
 
 
 def radial_r1(n1: int, l1: int, n2: int, l2: int) -> float:
@@ -93,7 +93,7 @@ def _missing_orbits(space: ModelSpace) -> list[str]:
     have = {(o.n, o.l, o.j2) for o in space.orbits}
     top = max(2 * o.n + o.l for o in space.orbits)
     return [
-        f"{(big_n - l) // 2}{'spdfghi'[l]}{j2}/2"
+        f"{orbit_name((big_n - l) // 2, l, j2)}/2"
         for big_n in range(top + 1)
         for l in range(big_n % 2, big_n + 1, 2)
         for j2 in (2 * l - 1, 2 * l + 1)
@@ -127,7 +127,7 @@ def core_orbits(space: ModelSpace, proton: bool) -> list[Orbit]:
             for j2 in (2 * l + 1, 2 * l - 1):
                 if j2 < 1 or (n, l, j2) in have or count >= want:
                     continue
-                out.append(Orbit(f"{n}{'spdfghi'[l]}{j2}", n, l, j2, -1 - len(out)))
+                out.append(Orbit(orbit_name(n, l, j2), n, l, j2, -1 - len(out)))
                 count += j2 + 1
         big_n += 1
     if count != want:
@@ -202,7 +202,7 @@ def _in_core(space: ModelSpace, name: str) -> bool:
     """Whether an orbit named like ``_missing_orbits`` output ("0s1/2") is a core orbit."""
     if not (space.core_z or space.core_n):
         return False
-    core = {f"{o.n}{'spdfghi'[o.l]}{o.j2}/2" for p in (True, False) for o in core_orbits(space, p)}
+    core = {f"{orbit_name(o.n, o.l, o.j2)}/2" for p in (True, False) for o in core_orbits(space, p)}
     return name in core
 
 

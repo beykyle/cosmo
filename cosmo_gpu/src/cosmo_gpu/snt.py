@@ -31,9 +31,7 @@ from cosmo_gpu.interaction import (
     forbidden_reason,
     store_once,
 )
-from cosmo_gpu.modelspace import ModelSpace, Orbit
-
-L_NAMES = "spdfghiklmno"  # spectroscopic letters: no "j"
+from cosmo_gpu.modelspace import ModelSpace, Orbit, orbit_name
 
 
 def _data_lines(path: Path) -> list[tuple[int, list[str]]]:
@@ -47,10 +45,6 @@ def _data_lines(path: Path) -> list[tuple[int, list[str]]]:
         if tok:
             rows.append((n + 1, tok))
     return rows
-
-
-def _orbit_name(n: int, l: int, j2: int) -> str:
-    return f"{n}{L_NAMES[l]}{j2}"
 
 
 class _Rows:
@@ -126,7 +120,7 @@ def _read_orbits(rows: _Rows) -> tuple[ModelSpace, Where]:
         msg = f"{rows.path.name}: protons and neutrons must share one set of orbits"
         raise NotImplementedError(msg)
     orbits = tuple(
-        Orbit(name=_orbit_name(n, l, j2), n=n, l=l, j2=j2, index=i + 1)
+        Orbit(name=orbit_name(n, l, j2), n=n, l=l, j2=j2, index=i + 1)
         for i, (n, l, j2) in enumerate(proton_nlj)
     )
     space = ModelSpace(name=rows.path.stem, orbits=orbits, core_z=core_z, core_n=core_n)

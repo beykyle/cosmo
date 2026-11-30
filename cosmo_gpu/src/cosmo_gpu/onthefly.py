@@ -13,7 +13,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from cosmo_gpu.angular import j_from_squares
-from cosmo_gpu.backend import Array
+from cosmo_gpu.backend import Array, as_host
 from cosmo_gpu.basis import MBasis
 from cosmo_gpu.distributed import partition_blocks
 from cosmo_gpu.interaction import MSchemeInteraction
@@ -28,18 +28,14 @@ from cosmo_gpu.operator_tables import (
 CHUNKS_PER_THREAD = 8
 
 
-def _host(x: Array) -> NDArray[np.float64]:
-    return np.asarray(x.get() if hasattr(x, "get") else x, dtype=np.float64)
-
-
 def j_expectation(vectors: Array, jplus: Array, m2: int) -> NDArray[np.float64]:
     """``J`` of each row of ``vectors`` (host or device) from ``<J^2> = |J+ psi|^2 + M (M + 1)``.
 
     ``jplus`` is an operator with ``matvec`` (on the fly, CPU or GPU) or a sparse matrix.
     """
     jp = jplus.matvec(vectors) if hasattr(jplus, "matvec") else (jplus @ vectors.T).T
-    sq = _host(np.einsum("ij,ij->i", jp, jp))  # dispatches to CuPy for device arrays
-    return j_from_squares(sq, _host(np.einsum("ij,ij->i", vectors, vectors)), m2)
+    sq = as_host(np.einsum("ij,ij->i", jp, jp))  # dispatches to CuPy for device arrays
+    return j_from_squares(sq, as_host(np.einsum("ij,ij->i", vectors, vectors)), m2)
 
 
 class TablesOperator:

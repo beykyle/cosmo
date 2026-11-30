@@ -21,6 +21,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 MAX_MORBITS = 64
+L_NAMES = "spdfghiklmno"  # spectroscopic letters: no "j"
 
 # fmt: off
 ELEMENTS = (  # noqa: SIM905 (index = Z; "n" is the neutron)
@@ -29,6 +30,11 @@ ELEMENTS = (  # noqa: SIM905 (index = Z; "n" is the neutron)
     "Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa U"
 ).split()
 # fmt: on
+
+
+def orbit_name(n: int, l: int, j2: int) -> str:
+    """Return the KSHELL-style name of an orbit, e.g. "0d3" for 0d3/2."""
+    return f"{n}{L_NAMES[l]}{j2}"
 
 
 @dataclass(frozen=True)

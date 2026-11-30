@@ -26,7 +26,7 @@ from pathlib import Path
 import numpy as np
 from numpy.typing import NDArray
 
-from cosmo_gpu.backend import Array
+from cosmo_gpu.backend import Array, as_host
 from cosmo_gpu.basis import MBasis
 from cosmo_gpu.distributed import (
     Comm,
@@ -40,12 +40,6 @@ from cosmo_gpu.distributed import (
 )
 from cosmo_gpu.interaction import MSchemeInteraction
 from cosmo_gpu.lanczos import LanczosState, SolverOptions
-
-
-def _host(row: Array) -> NDArray[np.float64]:
-    """Return ``row`` on the host (CuPy arrays have ``.get()``)."""
-    get = getattr(row, "get", None)
-    return np.asarray(get() if callable(get) else row, dtype=np.float64)
 
 
 def _tmp(path: Path) -> Path:
@@ -74,7 +68,7 @@ def write_rows(path: Path, rows: Array) -> None:
     with path.open("xb") as fh:
         np.lib.format.write_array_header_2_0(fh, header)
         for i in range(rows.shape[0]):
-            fh.write(memoryview(np.ascontiguousarray(_host(rows[i]))))
+            fh.write(memoryview(np.ascontiguousarray(as_host(rows[i]))))
 
 
 def run_fingerprint(

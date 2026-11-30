@@ -123,7 +123,7 @@ def rank_shares(h: TableCounts, j: TableCounts, n_gpus: int) -> RankShares:
     solver refuses such a run, and ``option`` marks it as not fitting.
     """
     b = h.dst
-    sizes = (b.protons.sub_dim[b.block_psub] * b.neutrons.sub_dim[b.block_nsub]).astype(np.int64)
+    sizes = np.diff(b.block_offset)
     if n_gpus == 1:
         tables = np.array([float(h.device_bytes() + j.device_bytes())])
         return RankShares(1, tables, np.array([int(sizes.sum())]))
