@@ -37,7 +37,7 @@ def test_counts_equal_the_built_tables(case):
     np.testing.assert_array_equal(c.block_tasks, np.diff(t.task_ptr))
     np.testing.assert_array_equal(c.block_cost, block_costs(t))
     assert c.nbytes() == t.nbytes()
-    tj, cj = jplus_tables(su.basis)[0], jplus_counts(su.basis)
+    tj, cj = jplus_tables(su.basis), jplus_counts(su.basis)
     np.testing.assert_array_equal(cj.block_tasks, np.diff(tj.task_ptr))
     assert cj.nbytes() == tj.nbytes()
 

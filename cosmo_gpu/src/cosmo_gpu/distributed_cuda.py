@@ -194,7 +194,7 @@ def _spins(
     Called after H's tables are freed; J+ is applied a block at a time, so this step needs no
     device memory beyond the solve.
     """
-    tj, _ = guarded(comm, "building the J+ tables", lambda: jplus_tables(basis))
+    tj = guarded(comm, "building the J+ tables", lambda: jplus_tables(basis))
     J, jplus_bytes = distributed_cuda_operator(tj, comm, layout, cost_layout(tj, comm.size))
     del tj
     sq = np.zeros((2, vecs.shape[0]))

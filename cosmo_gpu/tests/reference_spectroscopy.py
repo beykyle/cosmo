@@ -54,7 +54,7 @@ def _j_of(jsq: NDArray[np.float64]) -> NDArray[np.float64]:
 
 def _jplus_csr(basis: MBasis) -> sp.csr_matrix:
     """J+ from ``basis`` to the basis with 2M + 2, as a sparse matrix."""
-    tables, _ = jplus_tables(basis)
+    tables = jplus_tables(basis)
     return expand_to_csr(tables)
 
 

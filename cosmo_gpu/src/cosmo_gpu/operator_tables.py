@@ -846,10 +846,9 @@ def _one_body_parts(
     )
 
 
-def jplus_tables(basis: MBasis) -> tuple[OperatorTables, MBasis]:
-    """Tables of J+ from ``basis`` (2M) to the basis with 2M + 2, which is also returned."""
-    parts = _jplus_parts(basis)
-    return assemble(*parts), parts[0]
+def jplus_tables(basis: MBasis) -> OperatorTables:
+    """Tables of J+ from ``basis`` (2M) to the basis with 2M + 2 (``tables.dst``)."""
+    return assemble(*_jplus_parts(basis))
 
 
 def jplus_counts(basis: MBasis) -> TableCounts:

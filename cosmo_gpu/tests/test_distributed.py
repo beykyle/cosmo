@@ -60,7 +60,7 @@ def test_distributed_matvec_matches_single(al33, n: int):
 
 def test_distributed_jplus_matches_single(al33):
     s, _ = al33
-    tj, _ = jplus_tables(s.basis)
+    tj = jplus_tables(s.basis)
     X = np.random.default_rng(4).standard_normal((2, s.basis.dim))
     Yref = OnTheFlyOperator(tj).matvec(X)
     lock = threading.Lock()

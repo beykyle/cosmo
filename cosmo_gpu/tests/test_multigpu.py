@@ -118,7 +118,7 @@ def test_distributed_solve_matches_single_gpu_and_is_deterministic(comm):
     res = block_lanczos(
         CudaOperator(hamiltonian_tables(basis, inter)).matvec, basis.dim, 10, CupyBackend()
     )
-    single_spins = j_expectation(res.eigenvectors, CudaOperator(jplus_tables(basis)[0]), basis.m2)
+    single_spins = j_expectation(res.eigenvectors, CudaOperator(jplus_tables(basis)), basis.m2)
     a = solve_distributed(basis, inter, 10, comm=comm)
     b = solve_distributed(basis, inter, 10, comm=comm)
     assert a.converged
