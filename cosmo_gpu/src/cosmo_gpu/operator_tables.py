@@ -56,10 +56,8 @@ def _index_terms(
 ) -> IndexedTerms:
     """Group terms into CSR over their annihilator key: ``(ptr, created, values)``."""
     order = np.argsort(keys, kind="stable")
-    ptr = np.zeros(n_keys + 1, dtype=np.int64)
-    np.add.at(ptr, keys + 1, 1)
     return (
-        np.cumsum(ptr),
+        np.concatenate([[0], np.cumsum(np.bincount(keys, minlength=n_keys))]),
         np.ascontiguousarray(created[order], dtype=np.int32),
         np.ascontiguousarray(vals[order], dtype=np.float64),
     )
@@ -71,10 +69,6 @@ def _two_body(rows: NDArray[np.int32], vals: NDArray[np.float64], nm: int) -> In
     return _index_terms(
         rows[:, 2].astype(np.int64) * nm + rows[:, 3], rows[:, [0, 1]], vals, nm * nm
     )
-
-
-def _max_bucket(t: IndexedTerms) -> int:
-    return int(np.diff(t[0]).max(initial=0))
 
 
 #: Most moves per class: labels 0 .. MAX_MOVES - 1 stay below the sign bit of the int16 op.
@@ -149,27 +143,26 @@ def _pair_order(
     dst_local: NDArray[np.int32],
     src_sub: NDArray[np.int32],
     src_local: NDArray[np.int32],
-    extra: NDArray[np.int64],
+    extra: NDArray[np.int32] | None,
     dst_dims: NDArray[np.int64],
 ) -> NDArray[np.int64]:
     """Order entries by (dst_sub, src_sub, dst_local, src_local, extra) in one stable sort.
 
-    Entries come in source-determinant order (``jump_entries``, ``species_entries``), so a
-    stable sort on (dst_sub, src_sub, dst_local) keeps ``src_local`` ascending; entries that
-    also share the source determinant come from one source's moves in generation order, which
-    is then made ``extra``-ascending by a short second pass over those ties only.
+    Entries come in source-determinant order (``jump_entries``, ``species_entries`` and
+    ``jump_tables`` all generate them so), so a stable sort on (dst_sub, src_sub, dst_local)
+    keeps ``src_local`` ascending; entries that also share the source determinant come from
+    one source's moves in generation order, which is then made ``extra``-ascending by a short
+    second pass over those ties only. ``extra`` is None where such ties cannot occur.
     """
     if len(dst_sub) == 0:
         return np.zeros(0, np.int64)
     n_src = int(src_sub.max()) + 1
     width = int(dst_dims.max())
-    src = src_sub.astype(np.int64) * (int(src_local.max()) + 1) + src_local
-    if np.any(src[1:] < src[:-1]):  # the stable sort relies on it (see the entry kernels)
-        msg = "table entries must come in source order (src_sub, src_local)"
-        raise ValueError(msg)
+    # key < n_sub(dst) * n_sub(src) * largest sub-block: far below 2**63 for any basis
     key = (dst_sub.astype(np.int64) * n_src + src_sub) * width + dst_local
     order = np.argsort(key, kind="stable")
-    order_ties(order, key, src_local, extra)
+    if extra is not None:
+        order_ties(order, key, src_local, extra)
     return order
 
 
@@ -178,7 +171,7 @@ def _group_by_pair(
     dst_local: NDArray[np.int32],
     src_sub: NDArray[np.int32],
     src_local: NDArray[np.int32],
-    extra: NDArray[np.int64],
+    extra: NDArray[np.int32] | None,
     dst_dims: NDArray[np.int64],
 ) -> tuple[
     NDArray[np.int64], NDArray[np.int32], NDArray[np.int32], NDArray[np.int64], NDArray[np.int64]
@@ -195,13 +188,10 @@ def _group_by_pair(
     first = np.flatnonzero(new)
     t_dst = ds[first].astype(np.int32)
     t_src = ss[first].astype(np.int32)
-    n_rows = dst_dims[t_dst]
-    row_start = np.concatenate([[0], np.cumsum(n_rows)]).astype(np.int64)
-    tid = np.cumsum(new) - 1
-    g = row_start[tid] + dst_local[order]
-    counts = np.bincount(g, minlength=int(row_start[-1]))
-    row_ptr = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
-    return order, t_dst, t_src, row_start[:-1].copy(), row_ptr
+    row_start = np.concatenate([[0], np.cumsum(dst_dims[t_dst])])
+    g = row_start[np.cumsum(new) - 1] + dst_local[order]
+    row_ptr = np.concatenate([[0], np.cumsum(np.bincount(g, minlength=int(row_start[-1])))])
+    return order, t_dst, t_src, row_start[:-1], row_ptr
 
 
 def _jump_entries(
@@ -215,9 +205,7 @@ def _jump_entries(
     """``jump_entries`` for the moves ``sel`` of ``moves`` (all of kind ``mode``)."""
     a, c, cls, label = moves.a[sel], moves.c[sel], moves.cls[sel], moves.label[sel]
     order_a = np.argsort(a, kind="stable")
-    move_ptr = np.zeros(nm + 1, dtype=np.int64)
-    np.add.at(move_ptr, np.maximum(a, 0).astype(np.int64) + 1, 1)
-    move_ptr = np.cumsum(move_ptr)
+    move_ptr = np.concatenate([[0], np.cumsum(np.bincount(np.maximum(a, 0), minlength=nm))])
     return tuple(
         jump_entries(
             src.dets,
@@ -266,18 +254,16 @@ def jump_tables(
     s_sub = (np.searchsorted(src.sub_start, e_src, side="right") - 1).astype(np.int32)
     s_loc = (e_src - src.sub_start[s_sub]).astype(np.int32)
     order, t_dst, t_src, row_start, row_ptr = _group_by_pair(
-        e_dsub, e_dloc, s_sub, s_loc, e_lab.astype(np.int64), dst.sub_dim
+        e_dsub, e_dloc, s_sub, s_loc, e_lab, dst.sub_dim
     )
-    first = row_ptr[row_start]
-    t_cls = e_cls[order][first] if len(order) else np.zeros(0, np.int32)
-    op = e_lab[order].astype(np.int32) | np.where(e_sgn[order] < 0, SIGN_BIT, 0)
+    op = e_lab[order] | np.where(e_sgn[order] < 0, SIGN_BIT, 0)
     return _JumpTables(
         table_dst_sub=t_dst,
         table_src_sub=t_src,
-        table_class=t_cls.astype(np.int32),
+        table_class=e_cls[order[row_ptr[row_start]]],
         row_start=row_start,
         row_ptr=row_ptr,
-        src=s_loc[order].astype(np.int32),
+        src=s_loc[order],
         op=op.astype(np.uint16).view(np.int16),
     )
 
@@ -305,7 +291,7 @@ def _species_tables(
     nm = space.n_morbits
     ptr, cc, vv = _two_body(tb, tb_v, nm)
     z = sb.n_particles
-    buf = 1 + z * (z - 1) // 2 * _max_bucket((ptr, cc, vv))
+    buf = 1 + z * (z - 1) // 2 * int(np.diff(ptr).max(initial=0))
     col_ptr, rows, vals = species_entries(
         sb.dets,
         nm,
@@ -324,10 +310,11 @@ def _species_tables(
     s_sub = (np.searchsorted(sb.sub_start, cols, side="right") - 1).astype(np.int32)
     d_loc = (rows - sb.sub_start[d_sub]).astype(np.int32)
     s_loc = (cols - sb.sub_start[s_sub]).astype(np.int32)
+    # species_entries merges each column, so no two entries share (row, column): no ties
     order, t_dst, t_src, row_start, row_ptr = _group_by_pair(
-        d_sub, d_loc, s_sub, s_loc, np.zeros(len(rows), np.int64), sb.sub_dim
+        d_sub, d_loc, s_sub, s_loc, None, sb.sub_dim
     )
-    return _SpeciesTables(t_dst, t_src, row_start, row_ptr, s_loc[order], vals[order].copy())
+    return _SpeciesTables(t_dst, t_src, row_start, row_ptr, s_loc[order], vals[order])
 
 
 @dataclass(frozen=True)
@@ -401,11 +388,19 @@ def _by_dst(
 ) -> tuple[NDArray[np.int64], NDArray[np.int32]]:
     """CSR from destination sub-block to table ids (``offset`` added to the ids)."""
     order = np.argsort(table_dst_sub, kind="stable")
-    ptr = np.zeros(n_sub + 1, dtype=np.int64)
-    np.add.at(ptr, table_dst_sub.astype(np.int64) + 1, 1)
-    return np.cumsum(ptr), (order + offset).astype(np.int32)
+    ptr = np.concatenate([[0], np.cumsum(np.bincount(table_dst_sub, minlength=n_sub))])
+    return ptr, (order + offset).astype(np.int32)
 
 
+_EMPTY_J = _JumpTables(
+    np.zeros(0, np.int32),
+    np.zeros(0, np.int32),
+    np.zeros(0, np.int32),
+    np.zeros(0, np.int64),
+    np.zeros(1, np.int64),
+    np.zeros(0, np.int32),
+    np.zeros(0, np.int16),
+)
 _EMPTY_SS = _SpeciesTables(
     np.zeros(0, np.int32),
     np.zeros(0, np.int32),
@@ -414,24 +409,6 @@ _EMPTY_SS = _SpeciesTables(
     np.zeros(0, np.int32),
     np.zeros(0, np.float64),
 )
-
-
-@dataclass(frozen=True)
-class _Flat:
-    """Flattened species tables and the arguments of the task-list kernels."""
-
-    jump_table_start: NDArray[np.int64]
-    jump_row_ptr: NDArray[np.int64]
-    jump_src: NDArray[np.int32]
-    jump_op: NDArray[np.int16]
-    coup_start: NDArray[np.int64]
-    coup_ncol: NDArray[np.int32]
-    coup_data: NDArray[np.float64]
-    ss_start: NDArray[np.int64]
-    ss_row_ptr: NDArray[np.int64]
-    ss_col: NDArray[np.int32]
-    ss_val: NDArray[np.float64]
-    args: tuple[Any, ...]
 
 
 def _flatten(
@@ -444,33 +421,21 @@ def _flatten(
     couplings: dict[tuple[int, int], NDArray[np.float64]],
     ssp: _SpeciesTables | None = None,
     ssn: _SpeciesTables | None = None,
-) -> _Flat:
-    """Concatenate both species' tables and prepare the task kernels' arguments."""
+) -> tuple[dict[str, NDArray[Any]], tuple[Any, ...]]:
+    """Concatenate both species' tables and prepare the task kernels' arguments.
+
+    Returns the ``OperatorTables`` species-table fields by name and the arguments of
+    ``build_tasks`` (and the first ones of ``count_tasks``).
+    """
     if (-1, -1) in couplings:  # build_tasks makes no task for it: it would vanish silently
         msg = "a coupling cannot be the identity on both species; use same-species tables"
         raise ValueError(msg)
-    empty_j = _JumpTables(
-        *(np.zeros(0, np.int32),) * 3,
-        np.zeros(0, np.int64),
-        np.zeros(1, np.int64),
-        np.zeros(0, np.int32),
-        np.zeros(0, np.int16),
-    )
-    jp = jp or empty_j
-    jn = jn or empty_j
+    jp = jp or _EMPTY_J
+    jn = jn or _EMPTY_J
     ssp = ssp or _EMPTY_SS
     ssn = ssn or _EMPTY_SS
     n_jp = len(jp.table_dst_sub)
     n_ssp = len(ssp.table_dst_sub)
-    # jump tables: concatenate, shifting neutron row pointers and row starts
-    jump_row_ptr = np.concatenate([jp.row_ptr[:-1], jn.row_ptr + jp.row_ptr[-1]])
-    jump_table_start = np.concatenate([jp.row_start, jn.row_start + len(jp.row_ptr) - 1])
-    jump_src = np.concatenate([jp.src, jn.src])
-    jump_op = np.concatenate([jp.op, jn.op])
-    ss_row_ptr = np.concatenate([ssp.row_ptr[:-1], ssn.row_ptr + ssp.row_ptr[-1]])
-    ss_start = np.concatenate([ssp.row_start, ssn.row_start + len(ssp.row_ptr) - 1])
-    ss_col = np.concatenate([ssp.col, ssn.col])
-    ss_val = np.concatenate([ssp.val, ssn.val])
     # couplings
     lookup = np.full((n_pclass + 1, n_nclass + 1), -1, dtype=np.int32)
     coup_start = [0]
@@ -482,14 +447,27 @@ def _flatten(
         coup_ncol.append(V.shape[1])
         data.append(V.ravel())
         coup_start.append(coup_start[-1] + V.size)
+    # concatenated families: neutron row pointers and table starts shifted past the protons'
+    arrays = {
+        "jump_table_start": np.concatenate([jp.row_start, jn.row_start + len(jp.row_ptr) - 1]),
+        "jump_row_ptr": np.concatenate([jp.row_ptr[:-1], jn.row_ptr + jp.row_ptr[-1]]),
+        "jump_src": np.concatenate([jp.src, jn.src]),
+        "jump_op": np.concatenate([jp.op, jn.op]),
+        "coup_start": np.array(coup_start, np.int64),
+        "coup_ncol": np.array(coup_ncol, np.int32),
+        "coup_data": np.concatenate(data) if data else np.zeros(0),
+        "ss_start": np.concatenate([ssp.row_start, ssn.row_start + len(ssp.row_ptr) - 1]),
+        "ss_row_ptr": np.concatenate([ssp.row_ptr[:-1], ssn.row_ptr + ssp.row_ptr[-1]]),
+        "ss_col": np.concatenate([ssp.col, ssn.col]),
+        "ss_val": np.concatenate([ssp.val, ssn.val]),
+    }
     P, N = dst.protons, dst.neutrons
     pj_ptr, pj_ids = _by_dst(jp.table_dst_sub, P.n_sub)
-    nj_ptr, nj_ids = _by_dst(jn.table_dst_sub, N.n_sub)
+    nj_ptr, nj_ids = _by_dst(jn.table_dst_sub, N.n_sub, offset=n_jp)
     pss_ptr, pss_ids = _by_dst(ssp.table_dst_sub, P.n_sub)
     nss_ptr, nss_ids = _by_dst(ssn.table_dst_sub, N.n_sub, offset=n_ssp)
     nj_src = np.concatenate([np.zeros(n_jp, np.int32), jn.table_src_sub])  # indexed by global id
     nj_cls = np.concatenate([np.zeros(n_jp, np.int32), jn.table_class])
-    nj_ids = (nj_ids + n_jp).astype(np.int32)
     nss_src = np.concatenate([np.zeros(n_ssp, np.int32), ssn.table_src_sub])
     max_opts = 1 + max(int(np.diff(pj_ptr).max(initial=0)), int(np.diff(nj_ptr).max(initial=0)))
     args = (
@@ -513,20 +491,7 @@ def _flatten(
         nss_src,
         max_opts,
     )
-    return _Flat(
-        jump_table_start=jump_table_start.astype(np.int64),
-        jump_row_ptr=jump_row_ptr.astype(np.int64),
-        jump_src=jump_src.astype(np.int32),
-        jump_op=jump_op.astype(np.int16),
-        coup_start=np.array(coup_start, np.int64),
-        coup_ncol=np.array(coup_ncol, np.int32),
-        coup_data=np.concatenate(data) if data else np.zeros(0),
-        ss_start=ss_start.astype(np.int64),
-        ss_row_ptr=ss_row_ptr.astype(np.int64),
-        ss_col=ss_col.astype(np.int32),
-        ss_val=ss_val.astype(np.float64),
-        args=args,
-    )
+    return arrays, args
 
 
 def assemble(
@@ -545,8 +510,8 @@ def assemble(
     ``couplings`` maps (proton class, neutron class) to a dense ``V[q, r]``; class ``-1`` on
     either side means the identity on that species (a single label 0).
     """
-    f = _flatten(dst, src, jp, jn, n_pclass, n_nclass, couplings, ssp, ssn)
-    t_ptr, t_src, t_pj, t_nj, t_coup, t_kind = build_tasks(*f.args)
+    arrays, args = _flatten(dst, src, jp, jn, n_pclass, n_nclass, couplings, ssp, ssn)
+    t_ptr, t_src, t_pj, t_nj, t_coup, t_kind = build_tasks(*args)
     return OperatorTables(
         dst=dst,
         src=src,
@@ -556,17 +521,7 @@ def assemble(
         task_njump=t_nj,
         task_coupling=t_coup,
         task_kind=t_kind,
-        jump_table_start=f.jump_table_start,
-        jump_row_ptr=f.jump_row_ptr,
-        jump_src=f.jump_src,
-        jump_op=f.jump_op,
-        coup_start=f.coup_start,
-        coup_ncol=f.coup_ncol,
-        coup_data=f.coup_data,
-        ss_start=f.ss_start,
-        ss_row_ptr=f.ss_row_ptr,
-        ss_col=f.ss_col,
-        ss_val=f.ss_val,
+        **arrays,
     )
 
 
@@ -641,16 +596,24 @@ class TableCounts:
         """Number of tasks."""
         return int(self.block_tasks.sum())
 
+    @property
+    def _coupling_bytes(self) -> int:
+        """Bytes of the coupling tables (host and device alike)."""
+        return 8 * (self.n_couplings + 1) + 4 * self.n_couplings + 8 * self.n_coupling_values
+
+    @property
+    def _ss_bytes(self) -> int:
+        """Bytes of the same-species tables (host and device alike)."""
+        return 8 * (self.n_ss_tables + self.n_ss_rows) + 12 * self.n_ss_entries
+
     def nbytes(self) -> dict[str, int]:
         """Host bytes per table family, as ``OperatorTables.nbytes``."""
         nb = self.dst.n_blocks
         return {
             "tasks": 8 * (nb + 1) + 17 * self.n_tasks,
             "jumps": 8 * self.n_jump_tables + 8 * self.n_jump_rows + 6 * self.n_jump_entries,
-            "couplings": 8 * (self.n_couplings + 1)
-            + 4 * self.n_couplings
-            + 8 * self.n_coupling_values,
-            "same_species": 8 * self.n_ss_tables + 8 * self.n_ss_rows + 12 * self.n_ss_entries,
+            "couplings": self._coupling_bytes,
+            "same_species": self._ss_bytes,
         }
 
     def device_bytes(
@@ -673,9 +636,9 @@ class TableCounts:
         per_block = 8 * (nb + 1) + 8 * nb + 8 * (nbs + 1) + 4 * nbs
         sub = 8 * (dst.protons.n_sub + dst.neutrons.n_sub + src.neutrons.n_sub)
         jumps = 8 * (self.n_jump_tables + self.n_jump_rows + self.n_jump_entries)
-        coup = 8 * (self.n_couplings + 1) + 4 * self.n_couplings + 8 * self.n_coupling_values
-        ss = 8 * (self.n_ss_tables + self.n_ss_rows) + 12 * self.n_ss_entries
-        return per_block + sub + task_bytes + jumps + coup + ss + 8 * items
+        return (
+            per_block + sub + task_bytes + jumps + self._coupling_bytes + self._ss_bytes + 8 * items
+        )
 
 
 def count_assembled(
@@ -690,28 +653,28 @@ def count_assembled(
     ssn: _SpeciesTables | None = None,
 ) -> TableCounts:
     """``assemble`` without the task list: task counts and costs per block, table sizes."""
-    f = _flatten(dst, src, jp, jn, n_pclass, n_nclass, couplings, ssp, ssn)
-    extra = (
-        _table_nnz(f.jump_table_start, f.jump_row_ptr),
-        _table_nnz(f.ss_start, f.ss_row_ptr),
-        dst.protons.sub_dim.astype(np.int64),
-        dst.neutrons.sub_dim.astype(np.int64),
+    a, args = _flatten(dst, src, jp, jn, n_pclass, n_nclass, couplings, ssp, ssn)
+    cost_args = (  # table sizes and sub-block dimensions, for the task costs
+        _table_nnz(a["jump_table_start"], a["jump_row_ptr"]),
+        _table_nnz(a["ss_start"], a["ss_row_ptr"]),
+        dst.protons.sub_dim,
+        dst.neutrons.sub_dim,
     )
-    kernel_args = (*f.args, *extra)
+    kernel_args = (*args, *cost_args)
     counts, cost = count_tasks(*kernel_args)
     return TableCounts(
         dst=dst,
         src=src,
         block_tasks=counts,
         block_cost=cost,
-        n_jump_tables=len(f.jump_table_start),
-        n_jump_rows=len(f.jump_row_ptr),
-        n_jump_entries=len(f.jump_src),
-        n_couplings=len(f.coup_ncol),
-        n_coupling_values=len(f.coup_data),
-        n_ss_tables=len(f.ss_start),
-        n_ss_rows=len(f.ss_row_ptr),
-        n_ss_entries=len(f.ss_col),
+        n_jump_tables=len(a["jump_table_start"]),
+        n_jump_rows=len(a["jump_row_ptr"]),
+        n_jump_entries=len(a["jump_src"]),
+        n_couplings=len(a["coup_ncol"]),
+        n_coupling_values=len(a["coup_data"]),
+        n_ss_tables=len(a["ss_start"]),
+        n_ss_rows=len(a["ss_row_ptr"]),
+        n_ss_entries=len(a["ss_col"]),
     )
 
 
