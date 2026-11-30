@@ -470,6 +470,39 @@ def _format_j(j: float) -> str:
     return str(j2 // 2) if j2 % 2 == 0 else f"{j2}/2"
 
 
+def _count(text: str, least: int, what: str) -> int:
+    try:
+        n = int(text)
+    except ValueError:
+        n = least - 1
+    if n < least:
+        msg = f"expected a {what} integer, not {text!r}"
+        raise argparse.ArgumentTypeError(msg)
+    return n
+
+
+def _positive(text: str) -> int:
+    """Return ``text`` as an integer >= 1 (an argparse type)."""
+    return _count(text, 1, "positive")
+
+
+def _nonnegative(text: str) -> int:
+    """Return ``text`` as an integer >= 0 (an argparse type)."""
+    return _count(text, 0, "non-negative")
+
+
+def _gpu_counts(text: str) -> list[int]:
+    """Return ``plan --gpus``'s comma-separated positive counts, sorted, without repeats."""
+    try:
+        gpus = sorted({_positive(x) for x in text.split(",") if x.strip()})
+    except argparse.ArgumentTypeError:
+        gpus = []
+    if not gpus:
+        msg = f"expected comma-separated positive integers, not {text!r}"
+        raise argparse.ArgumentTypeError(msg)
+    return gpus
+
+
 def _system_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("space", nargs="?", help="CoSMo valence space, e.g. sd")
     p.add_argument("hamiltonian", nargs="?", help="CoSMo Hamiltonian name, e.g. usdb")
@@ -507,7 +540,7 @@ def _system_args(p: argparse.ArgumentParser) -> None:
 
 def _nev_arg(p: argparse.ArgumentParser) -> None:
     """``-n``: every subcommand but transfer (which counts with --initial and --resolved)."""
-    p.add_argument("-n", "--nev", type=int, default=10, help="lowest states (default 10)")
+    p.add_argument("-n", "--nev", type=_positive, default=10, help="lowest states (default 10)")
 
 
 def _advanced(p: argparse.ArgumentParser) -> argparse._ArgumentGroup:
@@ -532,11 +565,15 @@ def _solver_args(p: argparse.ArgumentParser) -> None:
         default="auto",
         help="H on the fly from tables on the CPU (auto) or the GPU (gpu)",
     )
-    p.add_argument("--block", type=int, default=4)
+    p.add_argument("--block", type=_positive, default=4)
     p.add_argument("--tol", type=float, default=1e-8)
-    p.add_argument("--ncv", type=int, default=None, help="Lanczos basis size before a restart")
+    p.add_argument(
+        "--ncv", type=_positive, default=None, help="Lanczos basis size before a restart"
+    )
     adv = _advanced(p)
-    adv.add_argument("--n-keep", type=int, default=None, help="Ritz vectors kept at a restart")
+    adv.add_argument(
+        "--n-keep", type=_positive, default=None, help="Ritz vectors kept at a restart"
+    )
     adv.add_argument(
         "--criterion",
         choices=("residual", "eigenvalue"),
@@ -561,7 +598,7 @@ def _solver_args(p: argparse.ArgumentParser) -> None:
     )
     adv.add_argument(
         "--max-restarts",
-        type=int,
+        type=_nonnegative,
         default=1000,
         help="give up (unconverged) after this many restarts; counted across resumes",
     )
@@ -758,7 +795,7 @@ def _cmd_transfer(args: argparse.Namespace) -> int:
         msg = f"the final nucleus {args.final} must differ from {args.nucleus} by one nucleon"
         raise ValueError(msg)
     proton, add = dz != 0, dz + dn > 0
-    li = _levels_for(args, args.nucleus, nev=max(args.initial, 1))
+    li = _levels_for(args, args.nucleus, nev=args.initial)
     si = _states_or_report(li)
     if si is None:
         return 1
@@ -896,9 +933,13 @@ def _transfer_parser(sub: Any) -> None:  # noqa: ANN401 (argparse's private subp
     tr.add_argument(
         "--final-hw", type=parse_hw, default=None, metavar="MIN:MAX", help="default: --hw"
     )
-    tr.add_argument("--initial", type=int, default=1, help="initial states (lowest)")
-    tr.add_argument("--resolved", type=int, default=10, help="lowest final states resolved")
-    tr.add_argument("--steps", type=int, default=0, help="Lanczos steps per strength function")
+    tr.add_argument("--initial", type=_positive, default=1, help="initial states (lowest)")
+    tr.add_argument(
+        "--resolved", type=_nonnegative, default=10, help="lowest final states resolved"
+    )
+    tr.add_argument(
+        "--steps", type=_nonnegative, default=0, help="Lanczos steps per strength function"
+    )
     tr.set_defaults(func=_cmd_transfer)
 
 
@@ -962,7 +1003,7 @@ def main(argv: list[str] | None = None) -> int:
     _solver_args(stp)
     _operator_args(stp)
     stp.set_defaults(func=_cmd_strength)
-    stp.add_argument("--steps", type=int, default=100)
+    stp.add_argument("--steps", type=_nonnegative, default=100)
     args = parser.parse_args(argv)
     if slurm_world()[1] > 1:  # every rank would run the whole command otherwise
         if args.command != "levels":
@@ -988,14 +1029,17 @@ def _plan_parser(
     _nev_arg(pl)
     pl.add_argument("--system", default=None, help="system name in a multi-system CoSMo XML")
     pl.add_argument("--m2", type=int, default=None, help="twice the total M (default lowest)")
-    pl.add_argument("--block", type=int, default=4, help="Lanczos block size (default 4)")
-    pl.add_argument("--ncv", type=int, default=None, help="Lanczos basis size (default: solver's)")
+    pl.add_argument("--block", type=_positive, default=4, help="Lanczos block size (default 4)")
+    pl.add_argument(
+        "--ncv", type=_positive, default=None, help="Lanczos basis size (default: solver's)"
+    )
     _advanced(pl).add_argument(
-        "--n-keep", type=int, default=None, help="Ritz vectors kept at a restart"
+        "--n-keep", type=_positive, default=None, help="Ritz vectors kept at a restart"
     )
     pl.add_argument(
         "--gpus",
-        default="1,2,4,8",
+        type=_gpu_counts,
+        default=[1, 2, 4, 8],
         metavar="N[,N...]",
         help="GPU counts to plan for (default 1,2,4,8)",
     )
@@ -1018,12 +1062,7 @@ def _plan_parser(
 
 def _cmd_plan(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     """Print, per GPU count, the device memory of the requested setting and a recommendation."""
-    try:
-        gpus = sorted({int(x) for x in args.gpus.split(",") if x.strip()})
-    except ValueError:
-        parser.error(f"--gpus takes comma-separated counts, not {args.gpus!r}")
-    if not gpus or min(gpus) < 1:
-        parser.error("--gpus needs positive counts")
+    gpus: list[int] = args.gpus
     total = args.gpu_mem * 1e9 if args.gpu_mem is not None else device_total_bytes(args.device)
     t0 = time.perf_counter()
     su = setup_system(
