@@ -23,17 +23,21 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
+from itertools import product
 from math import sqrt
-from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
 
 from cosmo_gpu.angular import clebsch_gordan
-from cosmo_gpu.modelspace import HamiltonianSpec, ModelSpace, Orbit
+from cosmo_gpu.modelspace import HamiltonianSpec, InteractionFile, ModelSpace, Orbit
 
 ZERO_TOL = 1e-13
 SYMMETRY_TOL = 1e-6
+
+TBMEKey = tuple[int, int, int, int, int]  # a, b, c, d, J
+JTKey = tuple[int, int, int, int, int, int]  # a, b, c, d, J, T
 
 
 # ------------------------------------------------------------------ coupled (JT) interaction
@@ -49,7 +53,7 @@ class CoupledInteraction:
 
     space: ModelSpace
     spe: NDArray[np.float64]
-    tbme: dict[tuple[int, int, int, int, int, int], float]
+    tbme: dict[JTKey, float]
 
     def get(self, a: int, b: int, c: int, d: int, J: int, T: int) -> float:
         """Return ``V_JT(ab, cd)`` for any ordering of the orbits (``J`` not doubled)."""
@@ -65,18 +69,15 @@ class CoupledInteraction:
         orb = self.space.orbits
         norb = len(orb)
         like = {(a, b, c, d, J): v for (a, b, c, d, J, T), v in self.tbme.items() if T == 1}
-        pn: dict[tuple[int, int, int, int, int], float] = {}
-        for a in range(norb):
-            for b in range(norb):
-                for c in range(norb):
-                    for d in range(norb):
-                        if (a, b) > (c, d):
-                            continue
-                        norm = 0.5 * sqrt((1 + (a == b)) * (1 + (c == d)))
-                        for J in _j_range(orb, a, b, c, d):
-                            v = self.get(a, b, c, d, J, 1) + self.get(a, b, c, d, J, 0)
-                            if v != 0.0:
-                                pn[(a, b, c, d, J)] = norm * v
+        pn: dict[TBMEKey, float] = {}
+        for a, b, c, d in product(range(norb), repeat=4):
+            if (a, b) > (c, d):
+                continue
+            norm = 0.5 * sqrt((1 + (a == b)) * (1 + (c == d)))
+            for J in _j_range(orb, a, b, c, d):
+                v = self.get(a, b, c, d, J, 1) + self.get(a, b, c, d, J, 0)
+                if v != 0.0:
+                    pn[(a, b, c, d, J)] = norm * v
         return PNCoupledInteraction(
             space=self.space,
             spe_p=self.spe.copy(),
@@ -149,9 +150,6 @@ def store_once[K](table: dict[K, float], key: K, v: float, where: str) -> None:
     table[key] = v
 
 
-TBMEKey = tuple[int, int, int, int, int]
-
-
 @dataclass
 class PNCoupledInteraction:
     """Single-particle energies and coupled TBMEs in proton-neutron form (as KSHELL ``.snt``).
@@ -186,14 +184,10 @@ class PNCoupledInteraction:
 
 
 def _read_oxbash(
-    path: Path,
-    space: ModelSpace,
-    n_valence: int,
-    spe_scale: float,
-    tbme_scale: float,
-    cosmo_float32: bool = False,
-) -> tuple[NDArray[np.float64], dict[tuple[int, int, int, int, int, int], float]]:
-    num = _parse_float32 if cosmo_float32 else float
+    f: InteractionFile, space: ModelSpace, n_valence: int, num: Callable[[str], float]
+) -> tuple[NDArray[np.float64], dict[JTKey, float]]:
+    """S.p. energies and canonical TBMEs of one file, scaled; ``num`` parses each number."""
+    path = f.path
     numbered = [(n + 1, ln.strip()) for n, ln in enumerate(path.read_text().splitlines())]
     numbered = [(n, ln) for n, ln in numbered if ln and ln[0] not in "!#$%"]
     # the header may continue on further lines, each ending with "-" (OXBASH)
@@ -220,9 +214,9 @@ def _read_oxbash(
                 )
                 raise ValueError(msg)
             continue
-        spe[space.orbit_position(i + 1)] = e * spe_scale
-    tbme: dict[tuple[int, int, int, int, int, int], float] = {}
-    scale = tbme_scale * mass_factor
+        spe[space.orbit_position(i + 1)] = e * f.spe_scale
+    tbme: dict[JTKey, float] = {}
+    scale = f.tbme_scale * mass_factor
     for lineno, ln in numbered[first_tbme:]:
         tok = ln.split()
         if len(tok) < 7:
@@ -262,10 +256,11 @@ def read_interaction(
     CoSMo's ``std::stof`` parser does. This reproduces CoSMo energies to about 1e-7 MeV instead
     of about 1e-6 MeV and is meant for code-code comparisons only.
     """
+    num = _parse_float32 if cosmo_float32 else float
     spe = np.zeros(space.n_orbits)
-    tbme: dict[tuple[int, int, int, int, int, int], float] = {}
+    tbme: dict[JTKey, float] = {}
     for f in spec.files:
-        s, t = _read_oxbash(f.path, space, n_valence, f.spe_scale, f.tbme_scale, cosmo_float32)
+        s, t = _read_oxbash(f, space, n_valence, num)
         spe += s
         for k, v in t.items():
             tbme[k] = tbme.get(k, 0.0) + v
@@ -304,17 +299,18 @@ def _pairs_to_m(space: ModelSpace, get: PairGetter, like: bool) -> NDArray[np.fl
     states are normalized, which brings the factor ``sqrt((1 + d_ab)(1 + d_cd))``; pn product
     states need none.
     """
+    orb = space.orbits
     nm = space.n_morbits
-    starts = np.concatenate([[0], np.cumsum([o.degeneracy for o in space.orbits])])
-    m2s = [np.arange(-o.j2, o.j2 + 1, 2) for o in space.orbits]
+    starts = np.concatenate([[0], np.cumsum([o.degeneracy for o in orb])])
+    cut = [slice(int(starts[a]), int(starts[a + 1])) for a in range(len(orb))]
+    m2s = [np.arange(-o.j2, o.j2 + 1, 2) for o in orb]
     W = np.zeros((nm, nm, nm, nm))
-    norb = space.n_orbits
     cg_cache: dict[tuple[int, int, int], NDArray[np.float64]] = {}
 
     def cg_pair(a: int, b: int, J: int) -> NDArray[np.float64]:
         key = (a, b, J)
         if key not in cg_cache:
-            ja, jb = space.orbits[a].j2, space.orbits[b].j2
+            ja, jb = orb[a].j2, orb[b].j2
             cg_cache[key] = np.array(
                 [
                     [clebsch_gordan(ja, int(ma), jb, int(mb), 2 * J, int(ma + mb)) for mb in m2s[b]]
@@ -323,46 +319,25 @@ def _pairs_to_m(space: ModelSpace, get: PairGetter, like: bool) -> NDArray[np.fl
             )
         return cg_cache[key]
 
-    def m_total(a: int, b: int) -> NDArray[np.int64]:
-        return np.asarray(np.add.outer(m2s[a], m2s[b]), dtype=np.int64)
-
-    orb = space.orbits
-    for a in range(norb):
-        for b in range(norb):
-            for c in range(norb):
-                for d in range(norb):
-                    block = None
-                    for J in _j_range(orb, a, b, c, d):
-                        v = get(a, b, c, d, J)
-                        if v == 0.0:
-                            continue
-                        if block is None:
-                            block = np.zeros((len(m2s[a]), len(m2s[b]), len(m2s[c]), len(m2s[d])))
-                        norm = sqrt((1 + (a == b)) * (1 + (c == d))) if like else 1.0
-                        block += norm * v * np.multiply.outer(cg_pair(a, b, J), cg_pair(c, d, J))
-                    if block is not None:
-                        mask = np.equal.outer(m_total(a, b), m_total(c, d))
-                        W[
-                            starts[a] : starts[a + 1],
-                            starts[b] : starts[b + 1],
-                            starts[c] : starts[c + 1],
-                            starts[d] : starts[d + 1],
-                        ] += block * mask
+    for a, b, c, d in product(range(len(orb)), repeat=4):
+        norm = sqrt((1 + (a == b)) * (1 + (c == d))) if like else 1.0
+        block = None
+        for J in _j_range(orb, a, b, c, d):
+            v = get(a, b, c, d, J)
+            if v == 0.0:
+                continue
+            if block is None:
+                block = np.zeros((len(m2s[a]), len(m2s[b]), len(m2s[c]), len(m2s[d])))
+            block += norm * v * np.multiply.outer(cg_pair(a, b, J), cg_pair(c, d, J))
+        if block is not None:
+            mask = np.equal.outer(np.add.outer(m2s[a], m2s[b]), np.add.outer(m2s[c], m2s[d]))
+            W[cut[a], cut[b], cut[c], cut[d]] += block * mask
     return W
 
 
 def like_to_m(inter: PNCoupledInteraction, proton: bool) -> NDArray[np.float64]:
     """Dense antisymmetric m-scheme matrix elements of the pp (or nn) interaction."""
-
-    def get(a: int, b: int, c: int, d: int, J: int) -> float:
-        return inter.get_like(proton, a, b, c, d, J)
-
-    return _pairs_to_m(inter.space, get, like=True)
-
-
-def _pn_to_m(inter: PNCoupledInteraction) -> NDArray[np.float64]:
-    """Dense m-scheme ``W[pi, nu, pi', nu'] = <pi nu|V|pi' nu'>`` of the pn interaction."""
-    return _pairs_to_m(inter.space, inter.get_pn, like=False)
+    return _pairs_to_m(inter.space, partial(inter.get_like, proton), like=True)
 
 
 def _like_terms(W: NDArray[np.float64]) -> tuple[NDArray[np.int32], NDArray[np.float64]]:
@@ -383,7 +358,7 @@ def to_mscheme(inter: CoupledInteraction | PNCoupledInteraction) -> MSchemeInter
         nn, nn_v = pp.copy(), pp_v.copy()
     else:
         nn, nn_v = _like_terms(like_to_m(pn_inter, proton=False))
-    Wpn = _pn_to_m(pn_inter)
+    Wpn = _pairs_to_m(space, pn_inter.get_pn, like=False)  # W[pi, nu, pi', nu']
     idx = np.argwhere(np.abs(Wpn) > ZERO_TOL)  # (cp, cn, ap, an)
     pn = np.ascontiguousarray(idx[:, [0, 2, 1, 3]], dtype=np.int32)  # -> (cp, ap, cn, an)
     pn_v = Wpn[idx[:, 0], idx[:, 1], idx[:, 2], idx[:, 3]].astype(np.float64)
