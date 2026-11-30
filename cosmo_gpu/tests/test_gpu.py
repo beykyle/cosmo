@@ -132,7 +132,7 @@ def test_cuda_transfer_matches_cpu(kind_name: str):
 def test_one_nucleon_on_the_gpu_equals_cpu():
     """Pivots, J split, strength functions and resolved amplitudes on the device."""
     from cosmo_gpu.backend import NumpyBackend
-    from cosmo_gpu.backend_cupy import CupyBackend
+    from cosmo_gpu.backend_cuda import CupyBackend
     from cosmo_gpu.center_of_mass import j2_interaction
     from cosmo_gpu.one_nucleon import one_nucleon_strength
     from cosmo_gpu.onthefly import OnTheFlyOperator, hamiltonian_operator
@@ -276,12 +276,12 @@ def test_default_kernel_other_block_sizes(nvec: int):
 @pytest.mark.parametrize(("chunk", "span"), [(7, 120), (1 << 26, (1 << 31) - 1)])
 def test_backend_gemms_in_pieces(monkeypatch, chunk: int, span: int):
     """Products split by rows and columns equal NumPy's, on whole blocks and column slices."""
-    from cosmo_gpu import backend_cupy
+    from cosmo_gpu import backend_cuda
     from cosmo_gpu.backend import NumpyBackend
 
-    monkeypatch.setattr(backend_cupy, "COL_CHUNK", chunk)
-    monkeypatch.setattr(backend_cupy, "MAX_SPAN", span)  # 120: groups of 3 rows of 50
-    be, ref = backend_cupy.CupyBackend(), NumpyBackend()
+    monkeypatch.setattr(backend_cuda, "COL_CHUNK", chunk)
+    monkeypatch.setattr(backend_cuda, "MAX_SPAN", span)  # 120: groups of 3 rows of 50
+    be, ref = backend_cuda.CupyBackend(), NumpyBackend()
     rng = np.random.default_rng(3)
     V = rng.standard_normal((9, 50))
     w = rng.standard_normal((4, 50))

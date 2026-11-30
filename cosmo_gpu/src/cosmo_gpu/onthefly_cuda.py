@@ -21,7 +21,7 @@ import cupy as cp
 import numpy as np
 from numpy.typing import NDArray
 
-from cosmo_gpu.backend_cupy import DeviceArray
+from cosmo_gpu.backend_cuda import DeviceArray
 from cosmo_gpu.basis import MBasis
 from cosmo_gpu.interaction import MSchemeInteraction
 from cosmo_gpu.onthefly import TablesOperator

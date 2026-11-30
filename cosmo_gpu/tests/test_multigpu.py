@@ -106,7 +106,7 @@ def test_distributed_matches_single_gpu(comm, spec, nvec: int):
 
 
 def test_distributed_solve_matches_single_gpu_and_is_deterministic(comm):
-    from cosmo_gpu.backend_cupy import CupyBackend
+    from cosmo_gpu.backend_cuda import CupyBackend
     from cosmo_gpu.distributed_cuda import solve_distributed
     from cosmo_gpu.lanczos import block_lanczos
     from cosmo_gpu.onthefly import j_expectation
@@ -287,7 +287,7 @@ def test_distributed_transfer_matches_single_gpu(comm):
 def test_distributed_one_nucleon_matches_single_gpu(comm):
     """24Mg 0hw+ -> 25Mg 1hw- (spsdpf) neutron addition from the 24Mg ground state on all
     ranks: pivots, J split, strength functions; totals and Lanczos energies as on one GPU."""
-    from cosmo_gpu.backend_cupy import CupyBackend
+    from cosmo_gpu.backend_cuda import CupyBackend
     from cosmo_gpu.basis import build_basis
     from cosmo_gpu.center_of_mass import j2_interaction
     from cosmo_gpu.distributed import DistributedBackend, cost_layout

@@ -338,7 +338,7 @@ def _device_ops(
     if gpu:
         import cupy as cp
 
-        from cosmo_gpu.backend_cupy import CupyBackend
+        from cosmo_gpu.backend_cuda import CupyBackend
         from cosmo_gpu.onthefly_cuda import CudaOperator, hamiltonian_cuda
 
         def op(b: MBasis, i: MSchemeInteraction) -> MatVecFn:

@@ -401,7 +401,7 @@ def _solve_levels(
     if gpu:
         import cupy as cp
 
-        from cosmo_gpu.backend_cupy import CupyBackend
+        from cosmo_gpu.backend_cuda import CupyBackend
         from cosmo_gpu.onthefly_cuda import hamiltonian_cuda, jplus_cuda
 
         H, jop, backend = hamiltonian_cuda(basis, inter), jplus_cuda(basis), CupyBackend()
