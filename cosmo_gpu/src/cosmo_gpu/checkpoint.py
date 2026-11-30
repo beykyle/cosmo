@@ -2,9 +2,10 @@
 
 Each rank writes its shard of the kept basis and the small state (``T``, counters, metadata)
 as one generation per save, named after a fingerprint of the run (basis, Hamiltonian, rank
-count, Lanczos sizes), so a run only ever sees its own files. Saves and loads are confirmed
-collectively: an I/O failure, a metadata mismatch or ranks disagreeing on the counters raise
-on every rank together. Resume picks the newest generation that every rank holds complete.
+count, Lanczos sizes and settings), so a run only ever sees its own files. Saves and loads are
+confirmed collectively: an I/O failure, a metadata mismatch or ranks disagreeing on the
+counters raise on every rank together. Resume picks the newest generation that every rank
+holds complete. A run without resume refuses a directory that holds files of its fingerprint.
 
 ``write_vectors`` writes a run's eigenvector shards the same way, for
 ``distributed.read_vectors``.
@@ -15,13 +16,10 @@ and ``numpy.asarray`` otherwise, and any ``distributed.Comm`` works (tests use t
 
 from __future__ import annotations
 
-import atexit
 import hashlib
 import json
 import os
 import secrets
-import socket
-import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -43,7 +41,7 @@ from cosmo_gpu.distributed import (
     vector_paths,
 )
 from cosmo_gpu.interaction import MSchemeInteraction
-from cosmo_gpu.lanczos import LanczosState
+from cosmo_gpu.lanczos import LanczosState, SolverOptions
 
 W = TypeVar("W")
 
@@ -84,18 +82,28 @@ def write_rows(path: Path, rows: Array) -> None:
 
 
 def run_fingerprint(
-    basis: MBasis, inter: MSchemeInteraction, ranks: int, block: int, nev: int, ncv: int
+    basis: MBasis,
+    inter: MSchemeInteraction,
+    ranks: int,
+    block: int,
+    nev: int,
+    ncv: int,
+    opts: SolverOptions | None = None,
 ) -> str:
     """Return a short hash of what a checkpoint belongs to.
 
     It covers the basis (down to the order of the determinants), the Hamiltonian, the rank
-    count and the Lanczos sizes; the shard layout, known only after the tables are built, is
-    checked from the metadata at load. Checkpoint
-    files carry it in their names, so a run only ever sees (and prunes) its own files,
-    whatever else is in the directory.
+    count, the Lanczos sizes and, with ``opts``, the settings that change the solver's path
+    (tolerance, convergence criterion, ``n_keep``, warm start); the shard layout, known only
+    after the tables are built, is checked from the metadata at load. Checkpoint files carry
+    it in their names, so a run only ever sees (and prunes) its own files, whatever else is
+    in the directory, and runs with other settings use other files.
     """
     h = hashlib.sha1()
     h.update(np.array([basis.dim, basis.m2, basis.parity, ranks, block, nev, ncv]).tobytes())
+    if opts is not None:
+        settings = [opts.tol, opts.criterion, opts.n_keep, opts.start_hw, opts.start_rejections]
+        h.update(json.dumps(settings).encode())
     arrays: list[NDArray[np.generic]] = [
         basis.protons.dets,  # determinant order: the coordinates of the saved vectors
         basis.neutrons.dets,
@@ -142,13 +150,13 @@ def _complete_generations(directory: Path, rank: int, fp: str) -> list[int]:
     )
 
 
-def _prune(directory: Path, rank: int, fp: str, below: int | None = None) -> None:
-    """Delete this run's files of every generation older than ``below`` (None: of every one).
+def _prune(directory: Path, rank: int, fp: str, below: int) -> None:
+    """Delete this run's files of every generation older than ``below``.
 
     Orphans and temporary files of those generations go too.
     """
     for g, paths in _run_files(directory, rank, fp).items():
-        if below is None or g < below:
+        if g < below:
             for path in paths:
                 path.unlink(missing_ok=True)
 
@@ -249,127 +257,6 @@ def write_vectors(
     return not failed_ranks(comm, layout_error)
 
 
-def _owner() -> dict[str, object]:
-    """Return this process as the owner of a lock: Slurm job, step and attempt, host, pid."""
-    return {
-        "job": os.environ.get("SLURM_JOB_ID", ""),
-        "step": os.environ.get("SLURM_STEP_ID", ""),
-        "attempt": os.environ.get("SLURM_RESTART_COUNT", "0"),
-        "host": socket.gethostname(),
-        "pid": os.getpid(),
-    }
-
-
-def _pid_alive(pid: int) -> bool:
-    """Whether process ``pid`` exists on this host."""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:  # another user's process
-        return True
-    return True
-
-
-def _slurm_job_alive(job: str) -> bool | None:
-    """Whether Slurm job ``job`` is still running (None: cannot tell, e.g. no ``squeue``)."""
-    try:
-        out = subprocess.run(
-            ["squeue", "-h", "-j", job, "-o", "%T"],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if out.returncode != 0:
-        return False if "invalid job id" in out.stderr.lower() else None
-    states = out.stdout.split()
-    return any(x in {"RUNNING", "COMPLETING", "SUSPENDED", "CONFIGURING"} for x in states)
-
-
-def lock_owner_state(owner: dict[str, object], me: dict[str, object]) -> str:
-    """Return ``"ours"``, ``"stale"`` or ``"live"`` for a lock held by ``owner``.
-
-    Ours: this very process (a solve before this one). Stale: the same Slurm job and step in
-    another attempt (requeued), a process gone from this host, or a Slurm job no longer
-    running. Live otherwise, including when this cannot be told (another host, no Slurm).
-    """
-    if owner.get("host") == me["host"] and owner.get("pid") == me["pid"]:
-        return "ours"
-    job = str(owner.get("job") or "")
-    if job and job == me["job"] and owner.get("step") == me["step"]:
-        return "stale" if owner.get("attempt") != me["attempt"] else "live"
-    if owner.get("host") == me["host"]:
-        pid = owner.get("pid")
-        return "live" if isinstance(pid, int) and _pid_alive(pid) else "stale"
-    if job and job != me["job"]:
-        return "stale" if _slurm_job_alive(job) is False else "live"
-    return "live"
-
-
-class RunLock:
-    """A lock file per fingerprint in the checkpoint directory: one live job per run there.
-
-    ``<fingerprint>.lock`` is created with ``O_EXCL`` and holds its owner (``_owner``). Two
-    jobs that share a fingerprint (they differ only in the tolerance, the convergence
-    criterion, ``n_keep`` or the seed) would write the same checkpoint files; the second one
-    finds the lock and stops with an error instead. A lock left by a job that died without
-    removing it (killed at its time limit, a node failure) is taken over with a warning when
-    its owner is known to be gone (``lock_owner_state``); otherwise the error names the lock
-    file, to be deleted by hand once that job is known to be over. The lock is removed when
-    the solve ends, or at the latest when the process exits.
-    """
-
-    def __init__(self, path: Path, owner: dict[str, object]) -> None:
-        self.path, self.owner = path, owner
-        self.held = True
-        atexit.register(self.release)
-
-    @classmethod
-    def acquire(cls, directory: Path, fp: str) -> RunLock:
-        """Create the lock of run ``fp`` in ``directory`` (taking over a stale one)."""
-        path = directory / f"{fp}.lock"
-        me = _owner()
-        for _ in range(2):  # a second try after removing a stale lock
-            try:
-                with path.open("x") as fh:
-                    fh.write(json.dumps(me))
-                return cls(path, me)
-            except FileExistsError:
-                pass
-            try:
-                owner = json.loads(path.read_text())
-            except FileNotFoundError:  # released meanwhile
-                continue
-            except (OSError, ValueError):
-                owner = {}
-            state = lock_owner_state(owner, me)
-            if state == "live":
-                msg = (
-                    f"the checkpoints of this run in {directory} are in use by another job "
-                    f"({owner}); if that job is over, delete {path}"
-                )
-                raise RuntimeError(msg)
-            if state == "stale":
-                print(f"# WARNING: taking over the stale lock {path} of {owner}", flush=True)
-            path.unlink(missing_ok=True)
-        msg = f"could not create the lock {path}: another job takes it at the same time"
-        raise RuntimeError(msg)
-
-    def release(self) -> None:
-        """Remove the lock file if it is still this owner's."""
-        if not self.held:
-            return
-        self.held = False
-        try:
-            if json.loads(self.path.read_text()) == self.owner:
-                self.path.unlink()
-        except (OSError, ValueError):
-            pass
-
-
 class _Checkpointer:
     """Saves solver states as numbered generations, streaming each rank's basis by rows.
 
@@ -393,18 +280,11 @@ class _Checkpointer:
         comm: Comm,
         every: float,
         confirmed: list[int] | None = None,
-        lock: RunLock | None = None,
     ) -> None:
         self.directory, self.fp, self.meta, self.comm, self.every = directory, fp, meta, comm, every
         self.confirmed = list(confirmed or [])
-        self.lock = lock
         self.last = time.monotonic()
         self.n_saved = 0
-
-    def close(self) -> None:
-        """Release the run's lock (rank 0 holds it)."""
-        if self.lock is not None:
-            self.lock.release()
 
     def __call__(self, st: LanczosState) -> None:
         """Save ``st`` if the interval has passed."""
@@ -487,6 +367,18 @@ def _load_state(
     return LanczosState(host, T, k, cur, n_matvec, restart)
 
 
+def _refuse_existing(directory: Path, rank: int, fp: str) -> None:
+    """Raise if ``directory`` holds files of run ``fp`` on this rank (a run without resume)."""
+    names = sorted(p.name for paths in _run_files(directory, rank, fp).values() for p in paths)
+    if names:
+        shown = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+        msg = (
+            f"{directory} already holds checkpoints of this run ({shown}): use --resume to "
+            "continue from them, or delete them, or choose another --checkpoint directory"
+        )
+        raise FileExistsError(msg)
+
+
 def checkpointing(
     run: RunOptions,
     comm: Comm,
@@ -497,17 +389,13 @@ def checkpointing(
 ) -> tuple[_Checkpointer | None, LanczosState | None]:
     """Return the saver (None without a checkpoint directory) and the state to resume from.
 
-    ``gens`` are the generations common to all ranks, newest first (empty for a cold start).
-    A generation that fails to load on any rank (damaged file, wrong layout, metadata of
-    another block layout or code version) is skipped for the next older one; if none loads,
-    the error is raised on every rank, naming the directory, and no file is deleted, so a
-    resubmission does not silently start over and the user decides what to do with them.
-
-    A resume never deletes anything. A run without ``run.resume`` deletes this fingerprint's
-    earlier files, which would otherwise be resumed later in place of its own; other runs'
-    files are left alone. Rank 0 first takes the run's lock (``RunLock``), so a second live
-    job with the same fingerprint stops here, on every rank, before it touches any file; the
-    saver's ``close`` releases it.
+    The directory is created if needed. Nothing is ever deleted here. A run without
+    ``run.resume`` refuses to start, on every rank, if the directory holds files of its
+    fingerprint (it would write over them). With ``run.resume``, ``gens`` are the
+    generations common to all ranks, newest first (empty: a cold start, which keeps whatever
+    files are there). A generation that fails to load on any rank (damaged file, wrong
+    layout, metadata of another block layout or code version) is skipped for the next older
+    one; if none loads, the error is raised on every rank, naming the directory.
     """
     if run.checkpoint is None:
         return None, None
@@ -517,38 +405,14 @@ def checkpointing(
         f"creating the checkpoint directory {directory}",
         lambda: directory.mkdir(parents=True, exist_ok=True),
     )
-    lock = guarded(
-        comm,
-        f"locking the checkpoints in {directory}",
-        lambda: RunLock.acquire(directory, fp) if comm.rank == 0 else None,
-    )
-    try:
-        return _open_checkpoints(run, directory, comm, fp, meta, gens, width, lock)
-    except BaseException:
-        if lock is not None:
-            lock.release()
-        raise
-
-
-def _open_checkpoints(
-    run: RunOptions,
-    directory: Path,
-    comm: Comm,
-    fp: str,
-    meta: dict[str, object],
-    gens: list[int],
-    width: int,
-    lock: RunLock | None,
-) -> tuple[_Checkpointer, LanczosState | None]:
-    """``checkpointing`` once the lock is held."""
+    if not run.resume:
+        guarded(
+            comm,
+            "checking the checkpoint directory",
+            lambda: _refuse_existing(directory, comm.rank, fp),
+        )
     if not gens:
-        if not run.resume:
-            guarded(
-                comm,
-                f"removing old checkpoints in {directory}",
-                lambda: _prune(directory, comm.rank, fp),
-            )
-        return _Checkpointer(directory, fp, meta, comm, run.checkpoint_every, lock=lock), None
+        return _Checkpointer(directory, fp, meta, comm, run.checkpoint_every), None
     errors = []
     for gen in gens:
         try:
@@ -558,8 +422,7 @@ def _open_checkpoints(
             if comm.rank == 0:
                 print(f"# checkpoint generation {gen} not usable, trying older: {e}", flush=True)
             continue
-        saver = _Checkpointer(directory, fp, meta, comm, run.checkpoint_every, [gen], lock)
-        return saver, state
+        return _Checkpointer(directory, fp, meta, comm, run.checkpoint_every, [gen]), state
     reason = (
         "they were written with another block layout or code version"
         if all("metadata check" in e for e in errors)

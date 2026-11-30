@@ -295,7 +295,7 @@ def _resume_point(
     (rank 0 then says so: a ``--resume`` that finds nothing starts cold).
     """
     ncv = planned_basis(nev, opts.block, basis.dim, opts.ncv, opts.n_keep)[0]
-    fp = run_fingerprint(basis, inter, comm.size, opts.block, nev, ncv)
+    fp = run_fingerprint(basis, inter, comm.size, opts.block, nev, ncv, opts)
     if not (run.resume and run.checkpoint):
         return fp, []
     gens = common_generations(run.checkpoint, comm, fp)
@@ -362,21 +362,17 @@ def solve_distributed(
     _plan_basis(nev, basis.dim, opts, layout, comm)  # the same ncv, checked against the memory
     del hop
     t0 = time.perf_counter()
-    try:
-        res = block_lanczos(
-            H.matvec,
-            basis.dim,
-            nev,
-            backend,
-            replace(opts, ncv=ncv),
-            checkpoint=saver,
-            resume=state,
-            history=ProgressLog(opts.tol, comm.rank == 0),
-            start=_start_shard(window, layout, comm.rank, opts.block),
-        )
-    finally:
-        if saver is not None:
-            saver.close()  # the run's checkpoint lock
+    res = block_lanczos(
+        H.matvec,
+        basis.dim,
+        nev,
+        backend,
+        replace(opts, ncv=ncv),
+        checkpoint=saver,
+        resume=state,
+        history=ProgressLog(opts.tol, comm.rank == 0),
+        start=_start_shard(window, layout, comm.rank, opts.block),
+    )
     cp.cuda.Device().synchronize()
     t["solve"] = time.perf_counter() - t0
     peak_solve = cp.get_default_memory_pool().total_bytes()

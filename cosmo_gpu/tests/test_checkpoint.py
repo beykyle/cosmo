@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import numpy as np
@@ -28,6 +27,11 @@ def _save(directory: Path, comm: ThreadComm, restarts: list[int], fp: str = "A")
     saver = ck._Checkpointer(directory, fp, META, comm, every=0.0)
     for r in restarts:
         saver(_state(comm.rank, r))
+
+
+def _names(directory: Path) -> list[str]:
+    """The files in ``directory``."""
+    return sorted(p.name for p in directory.iterdir())
 
 
 def test_saves_keep_two_generations_and_resume_the_newest(tmp_path: Path):
@@ -67,23 +71,39 @@ def test_kill_mid_save_falls_back_to_the_newest_common(tmp_path: Path):
         assert names == [f"rank{r}.A.g{g}.{x}" for g in (3, 4) for x in ("basis.npy", "npz")]
 
 
-def test_cold_start_clears_own_files_only(tmp_path: Path):
-    run_ranks(2, lambda c: _save(tmp_path, c, [7, 8], fp="A"))
+def test_fresh_run_refuses_existing_files_of_its_fingerprint(tmp_path: Path):
+    """A run without --resume stops on every rank if the directory holds files of its own
+    fingerprint (on any rank), naming them, and deletes nothing; other runs' files do not
+    stop it. The directory is created if needed."""
     run_ranks(2, lambda c: _save(tmp_path, c, [50], fp="B"))
+    run_ranks(1, lambda c: _save(tmp_path, c, [7], fp="A"))  # rank 0's files only
+    before = _names(tmp_path)
+    errors: list[str] = []
 
     def rank(comm: ThreadComm):
-        run = RunOptions(tmp_path, checkpoint_every=0.0)
-        saver, state = ck.checkpointing(run, comm, "A", META, [])
-        assert state is None
-        assert saver is not None
-        saver(_state(comm.rank, 1))  # restart numbers start again from a cold start
-        return ck._complete_generations(tmp_path, comm.rank, "A"), ck._complete_generations(
-            tmp_path, comm.rank, "B"
-        )
+        try:
+            ck.checkpointing(RunOptions(tmp_path, checkpoint_every=0.0), comm, "A", META, [])
+        except RuntimeError as e:
+            errors.append(str(e))
 
-    for own, other in run_ranks(2, rank):
-        assert own == [1]
-        assert other == [50]
+    run_ranks(2, rank)
+    assert len(errors) == 2
+    assert len(set(errors)) == 1
+    assert "rank0.A.g7.basis.npy" in errors[0]
+    assert "use --resume" in errors[0]
+    assert _names(tmp_path) == before
+
+    new = tmp_path / "new" / "dir"
+
+    def fresh(comm: ThreadComm):
+        saver, state = ck.checkpointing(RunOptions(new, checkpoint_every=0.0), comm, "B", META, [])
+        assert saver is not None
+        assert state is None
+        saver(_state(comm.rank, 1))
+        return ck._complete_generations(new, comm.rank, "B")
+
+    assert run_ranks(2, fresh) == [[1], [1]]
+    assert ck._complete_generations(tmp_path, 0, "B") == [50]  # another directory's run
 
 
 def test_save_failure_on_one_rank_raises_everywhere(tmp_path: Path, monkeypatch):
@@ -137,6 +157,34 @@ def test_fingerprint_tracks_the_hamiltonian():
     assert fp != ck.run_fingerprint(b, usdb, 4, 4, 10, 60)
 
 
+def test_fingerprint_tracks_the_solver_settings():
+    """Runs that differ in a setting that changes the solver's path use different files;
+    max_restarts does not change the saved states, so it does not count."""
+    from dataclasses import replace
+
+    from cosmo_gpu.basis import build_basis
+    from cosmo_gpu.interaction import read_interaction, to_mscheme
+    from cosmo_gpu.lanczos import SolverOptions
+    from cosmo_gpu.modelspace import load_hamiltonian_spec, load_model_space
+
+    sd = load_model_space("sd")
+    b = build_basis(sd, 2, 2)
+    h = to_mscheme(read_interaction(load_hamiltonian_spec("usdb", "sd"), sd, 4))
+    base = SolverOptions()
+    fp = ck.run_fingerprint(b, h, 2, 4, 10, 60, base)
+    assert fp == ck.run_fingerprint(b, h, 2, 4, 10, 60, replace(base, max_restarts=5))
+    others = [
+        replace(base, tol=1e-6),
+        replace(base, criterion="eigenvalue"),
+        replace(base, n_keep=20),
+        replace(base, start_hw=(0, 0)),
+        replace(base, start_rejections=("0d5:pn:0:2",)),
+    ]
+    fps = {ck.run_fingerprint(b, h, 2, 4, 10, 60, o) for o in others}
+    assert len(fps) == len(others)
+    assert fp not in fps
+
+
 def test_damaged_newest_generation_falls_back_to_older(tmp_path: Path):
     """A truncated small file on one rank: every rank skips to the older common generation."""
     run_ranks(2, lambda c: _save(tmp_path, c, [1, 2]))
@@ -166,11 +214,6 @@ def test_wrong_shard_layout_is_refused_on_every_rank(tmp_path: Path):
     run_ranks(2, rank)
     assert len(errors) == 2
     assert all("no checkpoint generation could be loaded" in e for e in errors)
-
-
-def _names(directory: Path) -> list[str]:
-    """The checkpoint files in ``directory`` (not the run's lock)."""
-    return sorted(p.name for p in directory.iterdir() if p.suffix != ".lock")
 
 
 def test_checkpoints_of_another_layout_are_refused_and_kept(tmp_path: Path):
@@ -257,75 +300,10 @@ def test_warm_start_whenever_there_is_no_state_to_resume(tmp_path: Path):
     assert run_ranks(2, lambda c: start(c, True, tmp_path / "empty")) == [(None, "window")] * 2
     run_ranks(1, lambda c: _save(tmp_path, c, [3]))  # on rank 0 only: nothing to resume
     assert run_ranks(2, lambda c: start(c, True, tmp_path)) == [(None, "window")] * 2
-    assert run_ranks(2, lambda c: start(c, False, tmp_path)) == [(None, "window")] * 2
     run_ranks(2, lambda c: _save(tmp_path, c, [4]))
     calls.clear()
     assert run_ranks(2, lambda c: start(c, True, tmp_path)) == [(4, None)] * 2
     assert calls == []
-
-
-def test_a_second_live_job_with_the_same_fingerprint_is_refused(tmp_path: Path, capsys):
-    """Two jobs that differ only in the tolerance share a fingerprint: while one holds the lock
-    (a live process: here this test's parent), the other stops on every rank before touching
-    any file; a lock whose process is gone is taken over with a warning."""
-    import os
-    import socket
-    import subprocess
-    import sys
-
-    run_ranks(2, lambda c: _save(tmp_path, c, [1]))
-    names = _names(tmp_path)
-    lock = tmp_path / "A.lock"
-    host = socket.gethostname()
-    lock.write_text(json.dumps({"job": "", "host": host, "pid": os.getppid()}))
-    errors: list[str] = []
-
-    def rank(comm: ThreadComm):
-        try:
-            ck.checkpointing(RunOptions(tmp_path, checkpoint_every=0.0), comm, "A", META, [])
-        except RuntimeError as e:
-            errors.append(str(e))
-
-    run_ranks(2, rank)
-    assert len(errors) == 2
-    assert all("in use by another job" in e and str(lock) in e for e in errors)
-    assert _names(tmp_path) == names  # the cold start did not prune the other job's files
-
-    gone = subprocess.run(
-        [sys.executable, "-c", "import os; print(os.getpid())"],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    lock.write_text(json.dumps({"job": "", "host": host, "pid": int(gone.stdout)}))
-
-    def take(comm: ThreadComm):
-        saver, _ = ck.checkpointing(RunOptions(tmp_path, True, 0.0), comm, "A", META, [1], 10)
-        assert saver is not None
-        held = json.loads(lock.read_text())
-        saver.close()
-        return held["pid"]
-
-    assert run_ranks(2, take) == [os.getpid()] * 2
-    assert "taking over the stale lock" in capsys.readouterr().out
-    assert not lock.exists()  # released by close
-
-
-def test_lock_owner_states(monkeypatch):
-    """Requeued attempt of the same job: stale; another host: live unless Slurm says the job
-    is over; no way to tell: live."""
-    me = {"job": "7", "step": "0", "attempt": "1", "host": "n1", "pid": 10}
-    assert ck.lock_owner_state(dict(me), me) == "ours"
-    assert ck.lock_owner_state({**me, "attempt": "0", "pid": 11, "host": "n2"}, me) == "stale"
-    assert ck.lock_owner_state({**me, "pid": 11, "host": "n2"}, me) == "live"
-    other = {"job": "8", "step": "0", "attempt": "0", "host": "n2", "pid": 11}
-    monkeypatch.setattr(ck, "_slurm_job_alive", lambda job: False)
-    assert ck.lock_owner_state(other, me) == "stale"
-    monkeypatch.setattr(ck, "_slurm_job_alive", lambda job: True)
-    assert ck.lock_owner_state(other, me) == "live"
-    monkeypatch.setattr(ck, "_slurm_job_alive", lambda job: None)
-    assert ck.lock_owner_state(other, me) == "live"
-    assert ck.lock_owner_state({"host": "n2", "pid": 11}, me) == "live"
 
 
 def test_temporary_names_are_unique_per_job_and_never_reused(tmp_path: Path, monkeypatch):
