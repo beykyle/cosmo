@@ -139,12 +139,6 @@ def common_generations(directory: Path, comm: Comm, fp: str, depth: int = 4) -> 
     return sorted(common, reverse=True)
 
 
-def common_generation(directory: Path, comm: Comm, fp: str, depth: int = 4) -> int | None:
-    """Return this run's newest generation complete on every rank, or None (all start cold)."""
-    gens = common_generations(directory, comm, fp, depth)
-    return gens[0] if gens else None
-
-
 class _Checkpointer:
     """Saves solver states as numbered generations, streaming each rank's basis by rows.
 

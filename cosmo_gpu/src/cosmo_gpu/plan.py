@@ -118,11 +118,6 @@ class Option:
     fits: bool
     stall: str  # cliff_warning's message, empty if the restarts make progress
 
-    @property
-    def new_blocks(self) -> int:
-        """Blocks added per thick-restart cycle."""
-        return (self.ncv - self.kept - self.block) // self.block
-
 
 def option(
     lay: Layout,

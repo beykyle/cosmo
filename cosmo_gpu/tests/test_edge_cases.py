@@ -17,10 +17,11 @@ from cosmo_gpu.modelspace import (
     load_model_space,
     parse_hamiltonian,
 )
-from cosmo_gpu.operators import MatrixCache, _basis_at
+from cosmo_gpu.operators import MatrixCache
 from cosmo_gpu.snt import read_snt
 from cosmo_gpu.truncation import make_truncation, min_quanta, parse_hw
 
+from .reference_operators import basis_at
 from .systems import build_system
 
 
@@ -32,7 +33,7 @@ def test_charge_exchange_destination_gets_its_own_truncation():
     want = build_basis(
         space, 8, 9, m2=src.m2, parity=1, truncation=make_truncation(space, 8, 9, hw)
     )
-    got = _basis_at(src, src.m2, 1, want.protons, want.neutrons)
+    got = basis_at(src, src.m2, 1, want.protons, want.neutrons)
     assert got.truncation is not None
     assert got.truncation.min_quanta_p == min_quanta(space, 8)
     assert got.truncation.min_quanta_n == min_quanta(space, 9)

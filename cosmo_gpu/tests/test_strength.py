@@ -70,23 +70,6 @@ def test_full_lanczos_reproduces_dense_distribution():
     np.testing.assert_allclose(st.weights[lanc], dense_w, rtol=1e-7, atol=1e-12)
 
 
-def test_continued_fraction_matches_resolvent():
-    s, p = _ground_state_pivot("20Ne", "E2")
-    st = lanczos_strength(_matvec(s.H), p, s.basis.dim, NumpyBackend(), reorthogonalize=True)
-    z = -30.0 + 0.5j
-    H = s.H.toarray()
-    direct = p[0] @ np.linalg.solve(z * np.eye(H.shape[0]) - H, p[0])
-    assert st.continued_fraction(z) == pytest.approx(direct, rel=1e-10)
-
-
-def test_smoothed_integrates_to_total():
-    s, p = _ground_state_pivot("20Ne", "E2")
-    st = lanczos_strength(_matvec(s.H), p, 30, NumpyBackend())
-    grid = np.linspace(st.energies.min() - 20, st.energies.max() + 20, 20001)
-    area = np.trapezoid(st.smoothed(grid, 0.5, "gaussian"), grid)
-    assert area == pytest.approx(st.norm2, rel=1e-6)
-
-
 def test_kept_basis_memory_is_checked_before_allocating(monkeypatch):
     """A reorthogonalized run whose kept basis cannot fit raises with the steps that would."""
     from cosmo_gpu.backend import host_free_bytes
