@@ -98,7 +98,8 @@ def read_snt(path: Path, n_valence: int) -> tuple[ModelSpace, PNCoupledInteracti
     NotImplementedError
         For off-diagonal one-body terms, or a mass-dependence method other than 0 or 1.
     ValueError
-        For malformed files or inconsistent duplicate matrix elements.
+        For malformed files, impossible or inconsistent duplicate matrix elements, repeated
+        one-body terms, or data beyond the declared number of two-body matrix elements.
     """
     rows = _Rows(path)
     space, where = _read_orbits(rows)
@@ -145,9 +146,14 @@ def _read_one_body(
         raise NotImplementedError(msg)
     spe_p = np.zeros(space.n_orbits)
     spe_n = np.zeros(space.n_orbits)
+    seen: set[tuple[int, int]] = set()
     for _ in range(n_1b):
         tok = rows.take()
         i, j, v = int(tok[0]), int(tok[1]), float(tok[2])
+        if (i, j) in seen:
+            msg = f"{rows.where()}: repeated one-body term ({i}, {j})"
+            raise ValueError(msg)
+        seen.add((i, j))
         if i != j:
             if v != 0.0:
                 msg = f"{rows.path.name}: off-diagonal one-body term ({i}, {j})"
@@ -196,6 +202,10 @@ def _read_two_body(
         else:
             msg = f"{rows.path.name}: TBME {tok[:5]} does not conserve charge"
             raise ValueError(msg)
+    if rows.pos < len(rows.rows):
+        extra = " ".join(rows.take())
+        msg = f"{rows.where()}: data after the {n_2b} two-body matrix elements declared: {extra!r}"
+        raise ValueError(msg)
     return pp, nn, pn
 
 

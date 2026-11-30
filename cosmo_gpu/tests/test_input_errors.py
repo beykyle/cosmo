@@ -147,3 +147,20 @@ def test_lawson_from_first_matrix_as_cosmo(tmp_path, ham, matrices, beta):
     text = path.read_text(encoding="utf-8")
     path.write_text(text.replace('<hamiltonian name="usdb"', f'<hamiltonian {ham} name="usdb"', 1))
     assert read_cosmo_xml(path).hamiltonian.lawson == beta
+
+
+# ------------------------------------------------------------------ .snt counts and duplicates
+
+
+def test_snt_repeated_one_body_line(tmp_path):
+    f = tmp_path / "dup.snt"
+    f.write_text(SND_ORBITS.replace("1 1 1.0\n", "1 1 1.0\n1 1 1.0\n").replace("6 0\n", "7 0\n"))
+    f.write_text(f.read_text() + "1 0\n2 2 2 2 0 -1.0\n")
+    with pytest.raises(ValueError, match=r"dup\.snt, line 10: repeated one-body term \(1, 1\)"):
+        read_snt(f, 2)
+
+
+def test_snt_rows_after_the_declared_two_body_count(tmp_path):
+    f = write_snt(tmp_path / "short.snt", ["2 2 2 2 0 -1.0", "2 2 2 2 2 -0.5"], count=1)
+    with pytest.raises(ValueError, match=r"short\.snt, line 17: .*1 two-body .*2 2 2 2 2 -0\.5"):
+        read_snt(f, 2)
