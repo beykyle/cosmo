@@ -71,25 +71,6 @@ class Channel:
     remainder: float
 
 
-def _transfer_terms(
-    dst: MBasis, src: MBasis, orbit: int, proton: bool
-) -> tuple[int, list[int], list[int], int]:
-    """Operator kind, the (c, a) term, and doubled m of a+ (addition) or a (removal)."""
-    space = src.space
-    add = dst.protons.n_particles + dst.neutrons.n_particles > (
-        src.protons.n_particles + src.neutrons.n_particles
-    )
-    m2 = dst.m2 - src.m2 if add else src.m2 - dst.m2
-    sel = np.flatnonzero((space.morb_orbit == orbit) & (space.morb_m2 == m2))
-    if len(sel) == 0:
-        msg = f"orbit {space.orbits[orbit].name} has no m = {m2}/2 (the two bases' M differ)"
-        raise ValueError(msg)
-    k = int(sel[0])
-    if add:
-        return (CREATE_P if proton else CREATE_N), [k], [0], m2
-    return (ANNIHILATE_P if proton else ANNIHILATE_N), [0], [k], m2
-
-
 def _max_two_m(basis: MBasis) -> int:
     """Largest 2M of any state of the basis's species (an upper bound on its 2J)."""
     return int(basis.protons.sub_m2.max(initial=0) + basis.neutrons.sub_m2.max(initial=0))
@@ -156,27 +137,29 @@ def one_nucleon_strength(
     if (final is None) != (final_j2 is None):
         msg = "final and final_j2 must be given together"
         raise ValueError(msg)
-    m2_abs = abs(dst.m2 - src.m2)
+    m2 = dst.m2 - src.m2 if add else src.m2 - dst.m2  # doubled m of a+ (addition) or a (removal)
     todo = [
         orb
         for orb in (range(space.n_orbits) if orbits is None else orbits)
         if dst.parity == src.parity * space.orbits[orb].parity
     ]
     for orb in todo:
-        if space.orbits[orb].j2 < m2_abs:
+        if space.orbits[orb].j2 < abs(m2):
             msg = (
                 f"orbit {space.orbits[orb].name} (2j = {space.orbits[orb].j2}) cannot change"
-                f" 2M by {m2_abs}: choose final and initial bases with closer M"
+                f" 2M by {abs(m2)}: choose final and initial bases with closer M"
             )
             raise ValueError(msg)
     n_i = int(initial.shape[0])
     initial = _purify(initial, initial_j2, initial_j2_matvec, backend, src)
     rows: list[Array] = []
-    meta: list[tuple[int, int, int]] = []  # (orbit, initial state, doubled m) per pivot
+    meta: list[tuple[int, int]] = []  # (orbit, initial state) per pivot
+    kind = (CREATE_P if proton else CREATE_N) if add else (ANNIHILATE_P if proton else ANNIHILATE_N)
     for orb in todo:
-        kind, c, a, m2 = _transfer_terms(dst, src, orb, proton)
+        k = int(np.flatnonzero((space.morb_orbit == orb) & (space.morb_m2 == m2))[0])
+        c, a = ([k], [0]) if add else ([0], [k])  # a+_k or a_k
         rows.append(apply(transfer_tables(dst, src, kind, c, a, [1.0]))(initial))
-        meta += [(orb, i, m2) for i in range(n_i)]
+        meta += [(orb, i) for i in range(n_i)]
     if not rows:
         return []
     pivots = backend.zeros(len(meta), dst.dim)
@@ -184,7 +167,7 @@ def one_nucleon_strength(
         pivots[r * n_i : (r + 1) * n_i] = block
     jmax2 = _max_two_m(dst)
     n_values = np.array(
-        [_n_final_j(int(initial_j2[i]), space.orbits[o].j2, dst.m2, jmax2) for o, i, _ in meta]
+        [_n_final_j(int(initial_j2[i]), space.orbits[o].j2, dst.m2, jmax2) for o, i in meta]
     )
     split = split_by_j(j2_matvec, pivots, backend, n_values, (abs(dst.m2), jmax2))
     jf2s = split.j2
@@ -196,17 +179,18 @@ def one_nucleon_strength(
     )
     amps = None if final is None else backend.inner(final, split.vectors)  # (K, parts)
     n_final = 0 if final is None else int(final.shape[0])
-    out = _vanishing(meta, split.owner, jf2s, initial_j2, add, dst, src, jmax2, n_final)
+    out = _vanishing(meta, m2, split.owner, jf2s, initial_j2, add, dst, src, jmax2, n_final)
     for c_, (owner, jf2) in enumerate(zip(split.owner, jf2s, strict=True)):
-        orb, i, m2 = meta[int(owner)]
-        j2 = space.orbits[orb].j2
-        w = _factor(add, int(jf2), j2, int(initial_j2[i]), dst.m2, m2, src.m2)
-        scale = 1.0 / w**2 if abs(w) > THREEJ_SAFE else float("nan")
+        orb, i = meta[int(owner)]
+        w = _factor(add, int(jf2), space.orbits[orb].j2, int(initial_j2[i]), dst.m2, m2, src.m2)
+        if abs(w) <= THREEJ_SAFE:
+            w = float("nan")  # scale, resolved and remainder become NaN with it
+        scale = 1.0 / w**2
         resolved = np.zeros(0)
         remainder = float(norm2[c_]) * scale
         if amps is not None and final_j2 is not None:
             col = np.where(np.asarray(final_j2) == jf2, amps[:, c_], 0.0)
-            resolved = col / w if abs(w) > THREEJ_SAFE else np.full(len(col), np.nan)
+            resolved = col / w
             remainder = (float(norm2[c_]) - float(col @ col)) * scale
         out.append(
             Channel(
@@ -248,7 +232,8 @@ def _purify(
 
 
 def _vanishing(
-    meta: list[tuple[int, int, int]],
+    meta: list[tuple[int, int]],
+    m2: int,
     owner: NDArray[np.int64],
     jf2s: NDArray[np.int64],
     initial_j2: NDArray[np.int64],
@@ -268,7 +253,7 @@ def _vanishing(
     found = {(int(o), int(j)) for o, j in zip(owner, jf2s, strict=True)}
     out: list[Channel] = []
     nan = float("nan")
-    for r, (orb, i, m2) in enumerate(meta):
+    for r, (orb, i) in enumerate(meta):
         j2, ji2 = src.space.orbits[orb].j2, int(initial_j2[i])
         for jf2 in range(abs(ji2 - j2), ji2 + j2 + 1, 2):
             if jf2 > jmax2 or (r, jf2) in found:
