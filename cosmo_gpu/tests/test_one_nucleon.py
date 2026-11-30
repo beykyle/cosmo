@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from cosmo_gpu.backend import NumpyBackend
+from cosmo_gpu.basis import build_basis
 from cosmo_gpu.center_of_mass import j2_interaction
 from cosmo_gpu.one_nucleon import Channel, one_nucleon_strength
 from cosmo_gpu.onthefly import OnTheFlyOperator, hamiltonian_operator
@@ -269,3 +270,52 @@ def test_converged_peaks_are_eigenstates_with_their_exact_strength():
             assert w * c.scale == pytest.approx(exact[f], abs=1e-9)
             n_conv += 1
     assert n_conv >= 10  # the low states converge in 60 steps
+
+
+def _add_neutron(low: Spectrum, high: Spectrum, n_i: int, **kw) -> list[Channel]:
+    """Neutron addition from the ``n_i`` lowest states of ``low`` into ``high``'s basis."""
+    s_hi = build_system("21Ne", "sd", "usdb")
+    space = low.basis.space
+    return one_nucleon_strength(
+        low.basis,
+        high.basis,
+        False,
+        low.vectors[:n_i],
+        np.rint(2 * low.spins[:n_i]).astype(np.int64),
+        lambda t: OnTheFlyOperator(t).matvec,
+        hamiltonian_operator(high.basis, s_hi.inter).matvec,
+        hamiltonian_operator(high.basis, j2_interaction(space)).matvec,
+        NumpyBackend(),
+        initial_j2_matvec=hamiltonian_operator(low.basis, j2_interaction(space)).matvec,
+        **kw,
+    )
+
+
+def test_an_orbit_with_too_small_j_for_the_m_change_raises():
+    """20Ne at 2M = 0 -> 21Ne at 2M = 5: s1/2 and d3/2 cannot carry m = 5/2."""
+    low = _spectrum("20Ne")
+    space = low.basis.space
+    b = build_system("21Ne", "sd", "usdb").basis
+    high = Spectrum(
+        energies=np.zeros(0),
+        spins=np.zeros(0),
+        vectors=np.zeros((0, 0)),
+        basis=build_basis(space, b.protons.n_particles, b.neutrons.n_particles, 5, 1),
+    )
+    first = next(o.name for o in space.orbits if o.j2 < 5)  # d3/2 in this space's order
+    with pytest.raises(ValueError, match=f"orbit {first} "):
+        _add_neutron(low, high, 1)
+    s12 = next(k for k, o in enumerate(space.orbits) if o.j2 == 1)
+    with pytest.raises(ValueError, match=space.orbits[s12].name):
+        _add_neutron(low, high, 1, orbits=[s12])
+
+
+@pytest.mark.parametrize("given", ["final", "final_j2"])
+def test_final_without_its_spins_raises(given):
+    low, high = _spectrum("20Ne"), _spectrum("21Ne")
+    kw = {
+        "final": high.vectors[:3],
+        "final_j2": np.rint(2 * high.spins[:3]).astype(np.int64),
+    }
+    with pytest.raises(ValueError, match="final_j2"):
+        _add_neutron(low, high, 1, **{given: kw[given]})
