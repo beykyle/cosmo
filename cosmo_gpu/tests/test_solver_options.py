@@ -35,7 +35,7 @@ def test_cliff_warning_flags_small_basis_only():
 def test_nonzero_rank_exits_zero_when_unconverged(monkeypatch, ti46):
     _, big = ti46
     unconverged = solve.Levels(big, np.zeros(2), np.zeros(2), np.ones(2), False, 10, {})
-    monkeypatch.setattr(cli, "compute_levels", lambda *a, **k: unconverged)
+    monkeypatch.setattr(cli, "solve_system", lambda *a, **k: unconverged)
     argv = ["levels", "46Ti", "fp", "kb3g", "--matvec", "gpu"]  # several tasks: one GPU each
     monkeypatch.setenv("SLURM_STEP_NUM_TASKS", "2")
     monkeypatch.setenv("SLURM_PROCID", "1")

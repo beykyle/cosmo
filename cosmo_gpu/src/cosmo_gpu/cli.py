@@ -11,6 +11,7 @@ from typing import Any
 
 import numpy as np
 import scipy.sparse as sp
+from numpy.typing import NDArray
 
 from cosmo_gpu.angular import doubled_j
 from cosmo_gpu.backend import Array, NumpyBackend, VectorBackend
@@ -20,9 +21,8 @@ from cosmo_gpu.cosmo_xml import CosmoSystem, read_cosmo_xml
 from cosmo_gpu.distributed import RunOptions, slurm_world
 from cosmo_gpu.interaction import MSchemeInteraction
 from cosmo_gpu.lanczos import SolverOptions, planned_basis
-from cosmo_gpu.modelspace import parse_nucleus
+from cosmo_gpu.modelspace import ModelSpace, parse_nucleus
 from cosmo_gpu.one_nucleon import Channel, one_nucleon_strength
-from cosmo_gpu.onthefly import OnTheFlyOperator
 from cosmo_gpu.operator_tables import (
     OperatorTables,
     hamiltonian_counts,
@@ -56,7 +56,6 @@ from cosmo_gpu.solve import (
     Levels,
     MatVecFn,
     SystemSetup,
-    compute_levels,
     device,
     setup_system,
     solve_system,
@@ -222,9 +221,13 @@ def _operator_args(p: argparse.ArgumentParser) -> None:
 
 
 def _system_for(
-    args: argparse.Namespace, nucleus: str, parity: int | None = None, final: bool = False
+    args: argparse.Namespace,
+    nucleus: str,
+    parity: int | None = None,
+    final: bool = False,
+    system: CosmoSystem | None = None,
 ) -> SystemSetup:
-    """Set up ``nucleus`` with the command's options (interaction, Lawson, basis).
+    """Set up ``nucleus`` (or a CoSMo ``system``) with the command's options.
 
     ``final`` marks the A +- 1 nucleus of transfer, whose window is ``--final-hw`` when
     given and whose 2M is whichever of ``--m2`` +- 1 has the smaller |M| (one nucleon connects
@@ -245,25 +248,24 @@ def _system_for(
         hw=hw,
         rejections=tuple(args.rejection),
         snt=args.snt,
+        system=system,
         cosmo_float32=args.cosmo_float32,
         beta_cm=args.lawson,
     )
 
 
-def _levels_for(
-    args: argparse.Namespace,
-    nucleus: str,
-    parity: int | None = None,
-    final: bool = False,
-    nev: int | None = None,
-) -> Levels:
-    """Return the levels of ``nucleus`` with the command's options (see ``_system_for``)."""
-    su = _system_for(args, nucleus, parity, final)
-    return solve_system(su, args.nev if nev is None else nev, args.matvec, _solver_options(args))
+def _cosmo_system(args: argparse.Namespace) -> CosmoSystem | None:
+    """Return the CoSMo system file named as the nucleus (``levels``, ``plan``), if any."""
+    if args.nucleus.endswith(".xml"):
+        return read_cosmo_xml(Path(args.nucleus), args.system, parity=args.parity)
+    if args.system is not None:
+        msg = "--system needs a CoSMo XML file"
+        raise ValueError(msg)
+    return None
 
 
-def _operator(args: argparse.Namespace, lev: Levels) -> tuple[Tensor, float, str]:
-    space = lev.basis.space
+def _operator(args: argparse.Namespace, space: ModelSpace) -> tuple[Tensor, float, str]:
+    """Return ``--op`` with its charges or g factors, the scale of its B and the B unit."""
     if args.op == "E2":
         ep, en = (float(x) for x in args.charges.split(","))
         unit = "e^2 b^4" if args.b == 1.0 else "e^2 fm^4"
@@ -286,12 +288,22 @@ def _states_or_report(lev: Levels) -> list[State] | None:
         return None
 
 
-def _cmd_transitions(args: argparse.Namespace) -> int:
-    lev = _levels_for(args, args.nucleus)
-    op, scale, unit = _operator(args, lev)
+def _levels_and_operator(
+    args: argparse.Namespace,
+) -> tuple[Levels, list[State], tuple[Tensor, float, str]] | None:
+    """Solve the nucleus and build ``--op`` (transitions, strength); None after a report."""
+    su = _system_for(args, args.nucleus)
+    lev = solve_system(su, args.nev, args.matvec, _solver_options(args))
+    op = _operator(args, su.space)
     states = _states_or_report(lev)
-    if states is None:
+    return None if states is None else (lev, states, op)
+
+
+def _cmd_transitions(args: argparse.Namespace) -> int:
+    got = _levels_and_operator(args)
+    if got is None:
         return 1
+    lev, states, (op, scale, unit) = got
     cache = MatrixCache()
     print(f"# {args.nucleus} B({args.op}) in {unit}, i -> f among the lowest {len(states)} levels")
     for a, si in enumerate(states):
@@ -305,11 +317,10 @@ def _cmd_transitions(args: argparse.Namespace) -> int:
 
 
 def _cmd_strength(args: argparse.Namespace) -> int:
-    lev = _levels_for(args, args.nucleus)
-    op, scale, unit = _operator(args, lev)
-    states = _states_or_report(lev)
-    if states is None:
+    got = _levels_and_operator(args)
+    if got is None:
         return 1
+    lev, states, (op, scale, unit) = got
     g = states[0]
     pivot = tensor_operator(op, 0, lev.basis, lev.basis) @ g.vector
     st = lanczos_strength(
@@ -334,30 +345,29 @@ def _cmd_strength(args: argparse.Namespace) -> int:
 
 
 def _device_ops(
-    gpu: bool,
-    dst: MBasis,
-    src: MBasis,
-    inter: MSchemeInteraction,
-    h_op: OnTheFlyOperator | Array | None = None,
+    gpu: bool, dst: MBasis, src: MBasis, inter: MSchemeInteraction, h: MatVecFn | None
 ) -> tuple[
-    VectorBackend, Callable[[OperatorTables], MatVecFn], MatVecFn, MatVecFn, MatVecFn, MatVecFn
+    VectorBackend,
+    Callable[[OperatorTables], MatVecFn],
+    MatVecFn,
+    MatVecFn,
+    MatVecFn,
+    Callable[[NDArray[np.float64]], Array],
 ]:
     """Return the backend, an operator factory, H and J^2 on dst, J^2 on src, a copier.
 
-    ``h_op`` is H on ``dst`` already built (the final solve's operator, same device): reused
-    instead of building its tables a second time.
+    ``h`` is H on ``dst`` from the final solve (same device), reused when given.
     """
     make, backend, to_device = device(gpu)
 
-    def h_on(b: MBasis, i: MSchemeInteraction) -> MatVecFn:
-        return make(hamiltonian_tables(b, i)).matvec  # type: ignore[no-any-return]
-
-    def factory(t: OperatorTables) -> MatVecFn:
+    def apply(t: OperatorTables) -> MatVecFn:
         return make(t).matvec  # type: ignore[no-any-return]
 
     j2i = j2_interaction(dst.space)
-    h = h_op.matvec if h_op is not None else h_on(dst, inter)
-    return backend, factory, h, h_on(dst, j2i), h_on(src, j2i), to_device
+    if h is None:
+        h = apply(hamiltonian_tables(dst, inter))
+    j2_dst, j2_src = apply(hamiltonian_tables(dst, j2i)), apply(hamiltonian_tables(src, j2i))
+    return backend, apply, h, j2_dst, j2_src, to_device
 
 
 def _cmd_transfer(args: argparse.Namespace) -> int:
@@ -371,7 +381,9 @@ def _cmd_transfer(args: argparse.Namespace) -> int:
         msg = f"the final nucleus {args.final} must differ from {args.nucleus} by one nucleon"
         raise ValueError(msg)
     proton, add = dz != 0, dz + dn > 0
-    li = _levels_for(args, args.nucleus, nev=args.initial)
+    li = solve_system(
+        _system_for(args, args.nucleus), args.initial, args.matvec, _solver_options(args)
+    )
     si = _states_or_report(li)
     if si is None:
         return 1
@@ -401,7 +413,8 @@ def _cmd_transfer(args: argparse.Namespace) -> int:
         if sfin is None:
             return 1
         dst = su.basis
-        reuse = lf.H if lf is not None and not isinstance(lf.H, sp.csr_matrix) else None
+        h_final = lf.H if lf is not None else None
+        reuse = None if h_final is None or isinstance(h_final, sp.csr_matrix) else h_final.matvec
         backend, apply, h, j2, j2_src, to_dev = _device_ops(
             args.matvec == "gpu", dst, src, su.inter, reuse
         )
@@ -526,7 +539,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     lv = sub.add_parser("levels", allow_abbrev=False, help="lowest levels of a nucleus")
     lv.add_argument("nucleus", help="e.g. 24Mg, or a CoSMo system file ending in .xml")
-    lv.set_defaults(func=lambda a: _cmd_levels(a, parser))
+    lv.set_defaults(func=_cmd_levels)
     _system_args(lv)
     _nev_arg(lv)
     lv.add_argument("--system", default=None, help="system name in a multi-system CoSMo XML")
@@ -634,27 +647,15 @@ def _plan_parser(
         metavar="GB",
         help="memory per GPU in GB (10^9 bytes; nvidia-smi --query-gpu=memory.total)",
     )
-    pl.set_defaults(func=lambda a: _cmd_plan(a, parser))
+    pl.set_defaults(func=_cmd_plan)
 
 
-def _cmd_plan(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+def _cmd_plan(args: argparse.Namespace) -> int:
     """Print, per GPU count, the device memory of the requested setting and a recommendation."""
     gpus: list[int] = args.gpus
     total = args.gpu_mem * 1e9 if args.gpu_mem is not None else device_total_bytes(args.device)
     t0 = time.perf_counter()
-    su = setup_system(
-        args.nucleus,
-        args.space,
-        args.hamiltonian,
-        m2=args.m2,
-        parity=args.parity,
-        cosmo_float32=args.cosmo_float32,
-        hw=args.hw,
-        rejections=tuple(args.rejection),
-        snt=args.snt,
-        system=_levels_system(args, parser),
-        beta_cm=args.lawson,
-    )
+    su = _system_for(args, args.nucleus, system=_cosmo_system(args))
     dim, nev = su.basis.dim, min(args.nev, su.basis.dim)
     secs = time.perf_counter() - t0
     print(f"# {args.nucleus}: D = {dim:,} in {su.basis.n_blocks:,} blocks ({secs:.1f} s)")
@@ -675,10 +676,7 @@ def _cmd_plan(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         f"# per GPU: {label}, {total / 1e9:.1f} GB, of which {usable_bytes(total) / 1e9:.1f} GB "
         f"usable (CUDA context and the solver's margin of 4 GB + 4% kept free)"
     )
-    try:
-        ncv0, kept0 = planned_basis(nev, args.block, dim, args.ncv, args.n_keep)
-    except ValueError as err:
-        parser.error(str(err))
+    ncv0, kept0 = planned_basis(nev, args.block, dim, args.ncv, args.n_keep)
     print(f"# requested: {nev} states, block {args.block}, ncv {ncv0}, {kept0} kept at restart")
     print("#  GPUs  tables/GPU  vector/GPU  peak/GPU  fits  recommendation")
     for n in gpus:
@@ -711,41 +709,19 @@ def _cmd_plan(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     return 0
 
 
-def _levels_system(args: argparse.Namespace, parser: argparse.ArgumentParser) -> CosmoSystem | None:
-    """Check the option combinations of ``levels``; return the CoSMo system file's contents."""
-    if getattr(args, "resume", False) and args.checkpoint is None:
-        parser.error("--resume needs --checkpoint [DIR]")
-    if args.nucleus.endswith(".xml"):
-        return read_cosmo_xml(Path(args.nucleus), args.system, parity=args.parity)
-    if args.system is not None:
-        parser.error("--system needs a CoSMo XML file")
-    return None
-
-
-def _cmd_levels(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    system = _levels_system(args, parser)
-    lev = compute_levels(
-        args.nucleus,
-        args.space,
-        args.hamiltonian,
-        args.nev,
-        m2=args.m2,
-        parity=args.parity,
-        cosmo_float32=args.cosmo_float32,
-        hw=args.hw,
-        rejections=tuple(args.rejection),
-        snt=args.snt,
-        system=system,
-        matvec=args.matvec,
-        solver=_solver_options(args),
-        beta_cm=args.lawson,
-        run=RunOptions(
-            checkpoint=args.checkpoint,
-            resume=args.resume,
-            checkpoint_every=args.checkpoint_every,
-            vectors=args.vectors,
-        ),
+def _cmd_levels(args: argparse.Namespace) -> int:
+    if args.resume and args.checkpoint is None:
+        msg = "--resume needs --checkpoint [DIR]"
+        raise ValueError(msg)
+    system = _cosmo_system(args)
+    run = RunOptions(
+        checkpoint=args.checkpoint,
+        resume=args.resume,
+        checkpoint_every=args.checkpoint_every,
+        vectors=args.vectors,
     )
+    su = _system_for(args, args.nucleus, system=system)
+    lev = solve_system(su, args.nev, args.matvec, _solver_options(args), run=run)
     rank0 = slurm_world()[0] == 0
     if args.vectors is not None and lev.vectors is not None and rank0:  # not sharded: rank 0
         args.vectors.mkdir(parents=True, exist_ok=True)
@@ -755,6 +731,14 @@ def _cmd_levels(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
         # multi-GPU: rank 0 reports and sets the exit status; another rank exiting nonzero
         # would make srun (--kill-on-bad-exit) kill rank 0 before it prints the levels
         return 0
+    _print_levels(args, system, lev)
+    if not lev.converged:
+        print("# WARNING: not all requested states converged", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _print_levels(args: argparse.Namespace, system: CosmoSystem | None, lev: Levels) -> None:
     b = lev.basis
     sign = "+" if b.parity > 0 else "-"
     trunc = b.truncation.describe() if b.truncation else "none"
@@ -785,7 +769,3 @@ def _cmd_levels(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
         col = f" {cosmo_e[i]:11.3f}" if i < len(cosmo_e) else ""
         col += f" {lev.n_cm[i]:8.4f}" if lev.n_cm is not None else ""
         print(f"  {i + 1:>3} {e:14.6f} {ex:10.4f} {_format_j(j) + sign:>6} {r:10.2e}{col}")
-    if not lev.converged:
-        print("# WARNING: not all requested states converged", file=sys.stderr)
-        return 1
-    return 0
