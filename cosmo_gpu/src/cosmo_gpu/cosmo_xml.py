@@ -87,12 +87,14 @@ def _required(node: ET.Element, attr: str) -> str:
 
 def _valence(sysnode: ET.Element) -> tuple[int, int]:
     """Return valence Z and N: ``Zv``/``Nv``, else from ``Av`` and ``Tz`` as CoSMo does."""
-    if sysnode.get("Zv") is not None and sysnode.get("Nv") is not None:
-        return int(_required(sysnode, "Zv")), int(_required(sysnode, "Nv"))
-    if sysnode.get("Av") is None or sysnode.get("Tz") is None:
+    zv, nv = sysnode.get("Zv"), sysnode.get("Nv")
+    if zv is not None and nv is not None:
+        return int(zv), int(nv)
+    av, tz = sysnode.get("Av"), sysnode.get("Tz")
+    if av is None or tz is None:
         msg = "<system> needs Zv and Nv (or Av and Tz)"
         raise ValueError(msg)
-    a, tz2 = int(_required(sysnode, "Av")), spin2(_required(sysnode, "Tz"))  # Tz = (N - Z)/2
+    a, tz2 = int(av), spin2(tz)  # Tz = (N - Z)/2
     if (a - tz2) % 2:
         msg = f"<system> Av={a} and Tz={tz2}/2 do not give integer Z and N"
         raise ValueError(msg)
