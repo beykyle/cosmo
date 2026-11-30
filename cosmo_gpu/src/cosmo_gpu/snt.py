@@ -28,6 +28,7 @@ from cosmo_gpu.interaction import (
     TBMEKey,
     _exchange_phase,
     canonical,
+    forbidden_reason,
     store_once,
 )
 from cosmo_gpu.modelspace import ModelSpace, Orbit
@@ -35,15 +36,16 @@ from cosmo_gpu.modelspace import ModelSpace, Orbit
 L_NAMES = "spdfghijklmno"
 
 
-def _data_lines(path: Path) -> list[list[str]]:
+def _data_lines(path: Path) -> list[tuple[int, list[str]]]:
+    """Return the non-empty data lines of a file, with their 1-based line numbers."""
     rows = []
-    for raw in path.read_text().splitlines():
+    for n, raw in enumerate(path.read_text().splitlines()):
         line = raw
         for mark in "!#":
             line = line.split(mark, 1)[0]
         tok = line.split()
         if tok:
-            rows.append(tok)
+            rows.append((n + 1, tok))
     return rows
 
 
@@ -58,13 +60,19 @@ class _Rows:
         self.path = path
         self.rows = _data_lines(path)
         self.pos = 0
+        self.lineno = 0  # 1-based file line of the row last taken
 
     def take(self) -> list[str]:
         if self.pos >= len(self.rows):
             msg = f"{self.path.name}: unexpected end of file"
             raise ValueError(msg)
         self.pos += 1
-        return self.rows[self.pos - 1]
+        self.lineno, tok = self.rows[self.pos - 1]
+        return tok
+
+    def where(self) -> str:
+        """``file, line n`` of the row last taken, for error messages."""
+        return f"{self.path.name}, line {self.lineno}"
 
 
 Where = dict[int, tuple[bool, int]]
@@ -172,7 +180,15 @@ def _read_two_body(
         J, v = int(tok[4]), float(tok[5]) * factor
         species = tuple(p for p, _a in idx)
         a, b, c, d = (o for _p, o in idx)
-        if species in ((True,) * 4, (False,) * 4):
+        like = species in ((True,) * 4, (False,) * 4)
+        reason = forbidden_reason(space.orbits, a, b, c, d, J, 1 if like else None)
+        if reason is not None:
+            msg = (
+                f"{rows.where()}: impossible matrix element "
+                f"<{tok[0]} {tok[1]}|V|{tok[2]} {tok[3]}> J={J}: {reason}"
+            )
+            raise ValueError(msg)
+        if like:
             key, phase = canonical(space.orbits, a, b, c, d, J, 1)
             store_once(pp if species[0] else nn, (*key, J), phase * v, rows.path)
         elif species[0] != species[1] and species[2] != species[3]:
