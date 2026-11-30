@@ -49,7 +49,6 @@ from cosmo_gpu.distributed import (
     select_device,
     slurm_world,
 )
-from cosmo_gpu.distribution import block_costs
 from cosmo_gpu.interaction import MSchemeInteraction
 from cosmo_gpu.lanczos import (
     SolverOptions,
@@ -59,7 +58,12 @@ from cosmo_gpu.lanczos import (
 )
 from cosmo_gpu.onthefly import j_from_squares
 from cosmo_gpu.onthefly_cuda import CudaOperator
-from cosmo_gpu.operator_tables import OperatorTables, hamiltonian_tables, jplus_tables
+from cosmo_gpu.operator_tables import (
+    OperatorTables,
+    block_costs,
+    hamiltonian_tables,
+    jplus_tables,
+)
 from cosmo_gpu.plan import (
     MARGIN_BYTES,
     MARGIN_SHARE,

@@ -661,7 +661,7 @@ def count_tasks(
     """Tasks and multiply-adds per destination block, without the global task arrays.
 
     The same per-block pass as ``build_tasks`` (each block's tasks go to a scratch buffer
-    sized by a bound and dropped), with the cost of ``distribution.task_costs``: a pn task costs
+    sized by a bound and dropped), with the cost of ``operator_tables.task_costs``: a pn task costs
     ``nnz(proton jumps) * nnz(neutron jumps)``, a spectator dimension standing in for an
     identity; a pp (nn) task ``nnz(table) * dn`` (``* dp``).
     """
