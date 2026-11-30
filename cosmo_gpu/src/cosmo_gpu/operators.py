@@ -32,7 +32,7 @@ from cosmo_gpu.angular import (
     gaunt,
     jplus_coefficient,
     ls_matrix,
-    threej,
+    wigner_eckart,
 )
 from cosmo_gpu.basis import MBasis
 from cosmo_gpu.modelspace import ModelSpace
@@ -244,7 +244,9 @@ def _raise(state: State, steps: int, cache: MatrixCache | None = None) -> State:
 
 
 def _choose_components(k2: int, i: State, f: State) -> tuple[int, int, int, float]:
-    """Pick ladder steps (i, f) and q2 with the largest 3j symbol; return (di, df, q2, 3j).
+    """Pick ladder steps (i, f) and q2 with the largest 3j symbol; return (di, df, q2, WE).
+
+    ``WE`` is the Wigner-Eckart factor ``<J_f M_f|T^k_q|J_i M_i> / <f||T^k||i>`` there.
 
     Only J+ ladders exist, so each state can be raised by up to (J - M) steps. The fewest
     total steps that reach a non-vanishing component win; among those, the largest 3j.
@@ -259,7 +261,7 @@ def _choose_components(k2: int, i: State, f: State) -> tuple[int, int, int, floa
             q2 = mf - mi
             if abs(q2) > k2 or abs(mi) > i.j2 or abs(mf) > f.j2 or (k2 - q2) % 2:
                 continue
-            w = threej(f.j2, k2, i.j2, -mf, q2, mi)
+            w = wigner_eckart(f.j2, k2, i.j2, mf, q2, mi)
             if abs(w) > THREEJ_MIN and (best is None or abs(w) > abs(best[3])):
                 best = (di, df, q2, w)
         if best is not None:
@@ -350,15 +352,14 @@ def reduced_matrix_element(
     ``component(q2, dst, src)`` returns ``T^k_q`` between two bases as an operator;
     ``cache`` (optional, one per operator) keeps those matrices and the J+ ladders.
     """
-    di, df, q2, w = _choose_components(k2, i, f)
+    di, df, q2, we = _choose_components(k2, i, f)
     ii, ff = _raise(i, di, cache), _raise(f, df, cache)
     if cache is None:
         me = float(ff.vector @ (component(q2, ff.basis, ii.basis) @ ii.vector))
     else:
         mat = cache.operator(q2, ff.basis, ii.basis, component)
         me = float(ff.vector @ cache.applied(q2, ff.basis, ii, mat))
-    phase = -1.0 if ((f.j2 - ff.basis.m2) // 2) % 2 else 1.0
-    return me / (phase * w)
+    return me / we
 
 
 def tensor_rme(op: Tensor, i: State, f: State, cache: MatrixCache | None = None) -> float:

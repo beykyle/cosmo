@@ -663,7 +663,7 @@ class TableCounts:
         dst, src = self.dst, self.src
         nb, nbs = dst.n_blocks, src.n_blocks
         sel = np.arange(nb) if blocks is None else np.asarray(blocks, dtype=np.int64)
-        sizes = dst.protons.sub_dim[dst.block_psub[sel]] * dst.neutrons.sub_dim[dst.block_nsub[sel]]
+        sizes = np.diff(dst.block_offset)[sel]
         items = int(((sizes + 31) // 32).sum())
         tasks = int(self.block_tasks[sel].sum())
         task_bytes = 8 * (nb + 1) * max(n_source_chunks, 1) + 17 * tasks

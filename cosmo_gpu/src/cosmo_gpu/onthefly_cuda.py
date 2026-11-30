@@ -207,10 +207,7 @@ def _work_items(
     ``b1 - b0 + 1``).
     """
     dst = t.dst
-    sl = slice(b0, b1)
-    sizes = (
-        dst.protons.sub_dim[dst.block_psub[sl]] * dst.neutrons.sub_dim[dst.block_nsub[sl]]
-    ).astype(np.int64)
+    sizes = np.diff(dst.block_offset[b0 : b1 + 1])
     n_items = (sizes + WARP - 1) // WARP
     local = np.repeat(np.arange(b1 - b0, dtype=np.int64), n_items)
     first = np.concatenate([[0], np.cumsum(n_items)]).astype(np.int64)
@@ -248,9 +245,7 @@ class CudaOperator(TablesOperator):
             raise ValueError(msg)
         dst, src = t.dst, t.src
         for name, b in (("destination", dst), ("source", src)):
-            sizes = b.protons.sub_dim[b.block_psub].astype(np.int64) * b.neutrons.sub_dim[
-                b.block_nsub
-            ].astype(np.int64)
+            sizes = np.diff(b.block_offset)
             if sizes.size and int(sizes.max()) >= 2**31:  # the kernel's in-block offsets
                 msg = f"a {name} block has {int(sizes.max())} amplitudes, over 2**31 - 1"
                 raise ValueError(msg)
