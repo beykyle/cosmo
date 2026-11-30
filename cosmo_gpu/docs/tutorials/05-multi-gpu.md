@@ -47,10 +47,8 @@ below the 119.6 GB the plan predicted:
 | 3 | −202.099717 | 3.6081 | 0⁺ |
 | 4 | −202.021011 | 3.6868 | 4⁺ |
 
-On eight GPUs the default settings fit (drop `--block` and `--ncv`, and ask for 8 GPUs and 8
-tasks). A measured 8-GPU run, which began from the lowest states of a smaller truncation rather
-than from random vectors, took 11 minutes and at most 98 GB per GPU, with the same energies and
-spins to all six printed decimals.
+On eight GPUs the default settings fit: drop `--block` and `--ncv`, and ask for 8 GPUs and 8
+tasks.
 
 If a run seems stuck, `scancel --signal=USR1 <job>` writes each process's Python stack to the
 job log, `logs/<job-name>-<job-id>.out`.

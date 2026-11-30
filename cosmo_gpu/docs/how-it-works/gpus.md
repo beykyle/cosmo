@@ -71,8 +71,8 @@ memory:
 | 8× H200 | 1128 GB | $3.5\times10^{10}$ |
 
 An eigenvalue solve also holds the Lanczos basis, which limits one 8× H200 node to about 1 to
-$2\times10^9$ states (56Ni, $1.09\times10^9$ states and 10 levels, peaks at 98 GB per GPU on
-8 H200).
+$2\times10^9$ states (56Ni, $1.09\times10^9$ states and 10 levels, already peaks at 104.7 GB per
+GPU on 4 H200 with `--block 2 --ncv 36`).
 
 ## Host memory
 

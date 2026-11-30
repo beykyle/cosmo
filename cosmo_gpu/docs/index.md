@@ -20,7 +20,7 @@ KSHELL to $10^{-8}$ MeV (see {doc}`validation`).
 
 - **8–14× faster on one H200 than KSHELL on a full 192-core node.**
 - **13–17× faster on 4 H200 than a KSHELL node** at $10^8$ states.
-- **$10^9$ states** (56Ni with GXPF1A) in 11 minutes on 8 H200.
+- **$10^9$ states** (56Ni with GXPF1A) solved in 18 minutes on 4 H200.
 - **248× faster than CoSMo** end to end on one H200 for 24Mg in a cross-shell space, with
   3.4× less memory.
 :::
