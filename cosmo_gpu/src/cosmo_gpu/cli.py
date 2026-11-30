@@ -307,10 +307,9 @@ def compute_levels(
 ) -> Levels:
     """Build the basis and H, then diagonalize (dense below ``DENSE_LIMIT``).
 
-    ``matvec`` is "otf" (operator tables and the on-the-fly CPU kernel; H is never stored),
-    "gpu" (the same tables on the GPU, Lanczos on the device; needs the ``gpu`` extra) or
-    "auto" (the CPU kernel). Up to ``DENSE_LIMIT`` states H is built as a matrix and
-    diagonalized densely on every path.
+    ``matvec`` is "auto" (operator tables and the on-the-fly CPU kernel; H is never stored) or
+    "gpu" (the same tables on the GPU, Lanczos on the device; needs the ``gpu`` extra). Up to
+    ``DENSE_LIMIT`` states H is built as a matrix and diagonalized densely on every path.
 
     ``hw`` is the Nħω window above the lowest configuration and ``rejections`` are occupation
     windows in CoSMo's ``ORBS:TYPE:NMIN:NMAX`` form. ``parity`` is required in spaces that mix
@@ -333,8 +332,8 @@ def compute_levels(
     ``Lawson`` attribute) refuses ``beta_cm``; its levels get ``n_cm`` with ``E`` unshifted,
     as CoSMo reports them.
     """
-    if matvec not in ("auto", "otf", "gpu"):
-        msg = f"matvec must be 'auto', 'otf' or 'gpu', not {matvec!r}"
+    if matvec not in ("auto", "gpu"):
+        msg = f"matvec must be 'auto' or 'gpu', not {matvec!r}"
         raise ValueError(msg)
     su = setup_system(
         nucleus,
@@ -501,11 +500,19 @@ def _system_args(p: argparse.ArgumentParser) -> None:
         "beta_cm (= beta hw / A; Gloeckner-Lawson beta = 10 with hw = 41 A^-1/3 is "
         "410 A^-4/3); an inert core is folded in as KSHELL does",
     )
-    p.add_argument(
+    _advanced(p).add_argument(
         "--cosmo-float32",
         action="store_true",
-        help="round interaction-file numbers to single precision, as CoSMo does",
+        help="read interaction files in single precision, as CoSMo does",
     )
+
+
+def _advanced(p: argparse.ArgumentParser) -> argparse._ArgumentGroup:
+    """Return the parser's "advanced" group: rarely needed options (comparisons, restart cap)."""
+    for g in p._action_groups:
+        if g.title == "advanced":
+            return g
+    return p.add_argument_group("advanced", "comparisons with KSHELL or CoSMo, long runs")
 
 
 def _solver_args(p: argparse.ArgumentParser) -> None:
@@ -518,20 +525,21 @@ def _solver_args(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument(
         "--matvec",
-        choices=("auto", "otf", "gpu"),
+        choices=("auto", "gpu"),
         default="auto",
-        help="H on the fly from tables on the CPU (auto, otf) or the GPU (gpu)",
+        help="H on the fly from tables on the CPU (auto) or the GPU (gpu)",
     )
     p.add_argument("--block", type=int, default=4)
     p.add_argument("--tol", type=float, default=1e-8)
     p.add_argument("--ncv", type=int, default=None, help="Lanczos basis size before a restart")
-    p.add_argument("--n-keep", type=int, default=None, help="Ritz vectors kept at a restart")
-    p.add_argument(
+    adv = _advanced(p)
+    adv.add_argument("--n-keep", type=int, default=None, help="Ritz vectors kept at a restart")
+    adv.add_argument(
         "--criterion",
         choices=("residual", "eigenvalue"),
         default="residual",
-        help="residual: |Hy - θy| <= tol max(1,|θ|); eigenvalue: Ritz values change < tol "
-        "between steps (KSHELL's test, for like-for-like comparisons)",
+        help="residual (default): |Hy - θy| <= tol max(1,|θ|); eigenvalue: stop when the "
+        "Ritz values settle, as KSHELL does",
     )
     p.add_argument(
         "--start-hw",
@@ -548,11 +556,11 @@ def _solver_args(p: argparse.ArgumentParser) -> None:
         help="start from the lowest states of this smaller occupation truncation (repeatable; "
         "with or without --start-hw)",
     )
-    p.add_argument(
+    adv.add_argument(
         "--max-restarts",
         type=int,
         default=1000,
-        help="give up (unconverged) after this many thick restarts; counted across resumes",
+        help="give up (unconverged) after this many restarts; counted across resumes",
     )
 
 
@@ -972,7 +980,9 @@ def _plan_parser(
     pl.add_argument("--m2", type=int, default=None, help="twice the total M (default lowest)")
     pl.add_argument("--block", type=int, default=4, help="Lanczos block size (default 4)")
     pl.add_argument("--ncv", type=int, default=None, help="Lanczos basis size (default: solver's)")
-    pl.add_argument("--n-keep", type=int, default=None, help="Ritz vectors kept at a restart")
+    _advanced(pl).add_argument(
+        "--n-keep", type=int, default=None, help="Ritz vectors kept at a restart"
+    )
     pl.add_argument(
         "--gpus",
         default="1,2,4,8",

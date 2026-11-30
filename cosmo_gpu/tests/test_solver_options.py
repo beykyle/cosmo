@@ -89,7 +89,7 @@ def test_cli_warm_start_and_vectors(tmp_path: Path, capsys: pytest.CaptureFixtur
     ``--vectors`` writes the states and levels."""
 
     def run(extra: list[str]) -> tuple[int, str]:
-        assert cli.main(["levels", "46Ti", "fp", "kb3g", "-n", "4", "--matvec", "otf", *extra]) == 0
+        assert cli.main(["levels", "46Ti", "fp", "kb3g", "-n", "4", *extra]) == 0
         out = capsys.readouterr().out
         line = next(x for x in out.splitlines() if "matvecs" in x)
         return int(line.split("matvecs")[1].split()[0]), out

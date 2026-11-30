@@ -66,7 +66,7 @@ def test_compute_levels_otf_equals_stored(nucleus, space, ham, parity, hw):
     from .reference import hamiltonian_csr
 
     b = compute_levels(
-        nucleus, space, ham, 6, parity, hw=hw, matvec="otf", solver=SolverOptions(tol=1e-10)
+        nucleus, space, ham, 6, parity, hw=hw, matvec="auto", solver=SolverOptions(tol=1e-10)
     )
     assert isinstance(b.H, OnTheFlyOperator)
     assert "build_tables" in b.timings

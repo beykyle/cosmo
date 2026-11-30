@@ -75,7 +75,7 @@ def test_usage_errors_exit_2(argv: list[str]):
 def test_several_tasks_need_the_gpu_path(monkeypatch):
     monkeypatch.setenv("SLURM_STEP_NUM_TASKS", "2")
     with pytest.raises(SystemExit) as e:
-        main(["levels", "20Ne", "sd", "usdb", "--matvec", "otf"])
+        main(["levels", "20Ne", "sd", "usdb", "--matvec", "auto"])
     assert e.value.code == 2
 
 

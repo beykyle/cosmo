@@ -190,7 +190,7 @@ def test_compute_levels_gpu_equals_cpu(nucleus, space, ham, parity, hw):
     from cosmo_gpu.cli import compute_levels
 
     kw = {"nev": 6, "parity": parity, "hw": hw, "solver": SolverOptions(tol=1e-10)}
-    a = compute_levels(nucleus, space, ham, matvec="otf", **kw)
+    a = compute_levels(nucleus, space, ham, matvec="auto", **kw)
     b = compute_levels(nucleus, space, ham, matvec="gpu", **kw)
     np.testing.assert_allclose(b.energies, a.energies, atol=1e-10)
     np.testing.assert_allclose(b.spins, a.spins, atol=1e-8)
