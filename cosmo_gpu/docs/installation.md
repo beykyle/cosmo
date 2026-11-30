@@ -63,15 +63,11 @@ that is expected.
 | `UV_PROJECT_ENVIRONMENT` | which environment `uv` uses (`.venv-gpu` in the GPU templates) |
 | `NCCL_DEBUG` | multi-GPU diagnostics (`WARN` by default in the templates, `INFO` for more) |
 | `DIST_TESTS_TIMEOUT` | time limit of the multi-GPU tests, in seconds (default 1800) |
-| `KSHELL_DIR` | KSHELL install (default `~/kshell`), only to regenerate test references |
-| `COSMO_ROOT`, `COSMO_SETUP` | CoSMo binaries for `slurm/cpu_job.sb`, only to regenerate test references |
 
-## Optional
+## Building the documentation
 
-- **Docs.** `uv sync --group docs`, then
-  `uv run --group docs sphinx-build -b html docs docs/_build/html`.
-- **CoSMo and KSHELL.** Needed only to regenerate the committed test references; see
-  {doc}`development/references`.
+To build this site locally, run
+`uv run --group docs sphinx-build -b html docs docs/_build/html` from `cosmo_gpu/`.
 
 ## Troubleshooting
 

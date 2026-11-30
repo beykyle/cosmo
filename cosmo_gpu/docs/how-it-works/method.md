@@ -1,5 +1,8 @@
 # Method
 
+This page explains how cosmo_gpu represents the many-body basis, how it applies the Hamiltonian
+without storing it, and how it finds the lowest states.
+
 ## The M-scheme basis
 
 Each nucleon occupies a single-particle orbit $(n, l, j)$ with projection $m$ from $-j$ to $+j$
@@ -8,8 +11,8 @@ M-scheme basis keeps every determinant with one total projection $M = \sum m$ (b
 for even $A$, 1/2 for odd $A$), one parity, and the chosen truncation
 {cite:p}`caurier2005`.
 
-A determinant of one species is a 64-bit integer, one bit per m-orbit. Two neutrons in
-$d_{5/2}$:
+In the code, a determinant of one species is a 64-bit integer with one bit per m-orbit. For
+example, two neutrons in $d_{5/2}$ with $m = \pm 3/2$:
 
 ```{raw} html
 <div class="cg-bits"><span class="cg-bit"><b>0</b><i>−5/2</i></span><span class="cg-bit on"><b>1</b><i>−3/2</i></span><span class="cg-bit"><b>0</b><i>−1/2</i></span><span class="cg-bit"><b>0</b><i>+1/2</i></span><span class="cg-bit on"><b>1</b><i>+3/2</i></span><span class="cg-bit"><b>0</b><i>+5/2</i></span><span class="cg-note">m = −3/2 and +3/2 → M = 0</span></div>

@@ -30,8 +30,7 @@ uv run cosmo-gpu levels 48Cr fp kb3g --matvec gpu -n 10               # on a GPU
 uv run cosmo-gpu plan 56Ni fp gx1a -n 10 --gpus 4,8 --device h200     # does it fit?
 ```
 
-Slurm templates for GPU runs, tests and tools are in `slurm/`; the benchmark and validation
-scripts are described on the [Tools](https://beykyle.github.io/cosmo/tools.html) page.
+Slurm templates for GPU runs and the test suites are in `slurm/`.
 
 ## Checks
 

@@ -4,14 +4,14 @@
 $ cosmo-gpu {levels,transitions,sf,strength,transfer,plan} ...
 ```
 
-Every subcommand builds the M-scheme basis of one nucleus, finds its lowest states, then does
-its own work. All take the same options for the system and the solver. Options must be typed
-in full.
+Every subcommand builds the M-scheme basis of one nucleus, finds its lowest states, and then
+does its own work with them. They all share the same options for describing the system and for
+running the solver, listed first below. Options must be typed in full.
 
-**Exit status:** 0 on success. 2 for bad input (unknown space or Hamiltonian, bad parity or
-truncation, missing file), with a one-line error. 1 if the requested states did not converge:
-`levels` still prints the levels; the other subcommands print
-`error: not all requested states converged`.
+A command exits with status 0 on success and 2 on bad input, such as an unknown space or
+Hamiltonian, an impossible parity or truncation, or a missing file; it then prints a one-line
+error. If the requested states do not converge, it exits with status 1: `levels` still prints
+the levels, while the other subcommands stop with `error: not all requested states converged`.
 
 ## System options (all subcommands)
 
@@ -55,8 +55,8 @@ eigenvectors (Ritz vectors).
 : Twice the total $M$. Default 0 (even $A$) or 1 (odd $A$), which contains every $J$.
 
 `--matvec {auto,otf,gpu}`
-: Where $H$ is applied: on the CPU from tables built on the fly (`auto`, `otf`) or on the GPU
-  (`gpu`, needs the `gpu` extra). Spaces of at most 2,000 states are diagonalized directly.
+: Where $H$ is applied: on the CPU (`auto`, or `otf` for "on the fly") or on the GPU (`gpu`,
+  needs the `gpu` extra). Spaces of at most 2,000 states are diagonalized directly.
 
 `--block B`
 : Vectors advanced together (default 4).

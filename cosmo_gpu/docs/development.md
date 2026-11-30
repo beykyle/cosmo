@@ -15,8 +15,7 @@ $ uv run pytest                  # CPU tests
 follow the NumPy style; they make up the {doc}`API reference <api/cosmo_gpu/index>`. Angular
 momenta are stored doubled (`j2`, `m2`), so they are integers.
 
-The slow, GPU and multi-GPU test suites and what they check are on {doc}`validation`. How to
-regenerate the committed test references is on {doc}`development/references`.
+The slow, GPU and multi-GPU test suites and what they check are described on {doc}`validation`.
 
 ## Documentation
 
@@ -37,25 +36,5 @@ Two GitHub Actions workflows run on pushes and pull requests that touch `cosmo_g
 
 ## Layout
 
-Everything lives on one branch, `gpu-rewrite`, merged into `main`: `src/`, the tests and the
-small references they read, `tools/`, the Slurm templates in `slurm/`, and this site. Run logs
-and benchmark records are not committed: the tools write them outside the repository with
-`--out` (see {doc}`tools`).
-
-(roadmap)=
-## Roadmap
-
-Done
-: CPU and GPU solvers, several GPUs with checkpoints, every state of small spaces, the Lawson
-  term with inert cores, one-nucleon strength, and `cosmo-gpu plan`.
-
-Next
-: CoSMo feature parity: isospin per state, beta decay with $ft$ values, more electromagnetic
-  multipoles and units, interactions built from formulas (delta, $|r_i - r_j|^k$, pairing,
-  quadrupole-quadrupole).
-
-Then
-: jj model spaces, and `transfer` on several GPUs.
-
-Later, perhaps
-: The continuum shell model {cite:p}`volya2006`.
+`src/` holds the package, `tests/` the test suites and the small references they compare with,
+`slurm/` the job templates, and `docs/` this site.

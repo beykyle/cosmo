@@ -1,5 +1,8 @@
 # Observables
 
+Once the lowest states are known, cosmo_gpu computes transitions, spectroscopic factors and
+strength functions from them, all with the same table machinery as the Hamiltonian.
+
 ## Transitions and spectroscopic factors
 
 `transitions` and `sf` compute reduced matrix elements between converged states:

@@ -3,9 +3,9 @@
 Two steps, so that the documentation build needs neither the run records nor this script:
 
 ``extract``
-    Read the records that ``tools/mg_transfer.py psdpf`` and ``tools/mg_transfer.py fsu9``
-    wrote (``mg_transfer_psdpf.json``, ``mg_transfer_fsu9.json`` in ``--records DIR``, default
-    the current directory) and write the poles to ``docs/_data/mg_spectral.json``.
+    Read the records of the PSDPF and FSU transfer runs (``mg_transfer_psdpf.json`` and
+    ``mg_transfer_fsu9.json`` in ``--records DIR``, default the current directory) and write
+    the poles to ``docs/_data/mg_spectral.json``.
 ``render``
     Read ``docs/_data/mg_spectral.json`` and write ``docs/_static/diagrams/mg-spectral.svg``.
 
@@ -78,8 +78,8 @@ def extract(records: Path) -> None:
     fsu, g_fsu = _ours(records, "fsu9")
     data: dict[str, Any] = {
         "provenance": (
-            "docs/_scripts/mg_spectral.py extract, from the records of tools/mg_transfer.py "
-            "psdpf and fsu9 (one H200 each)"
+            "docs/_scripts/mg_spectral.py extract, from the records of the PSDPF and FSU "
+            "transfer runs (one H200 each)"
         ),
         "definitions": (
             "poles [w (MeV), A^2]: particle w = E(25Mg f) - E(24Mg gs), hole "
