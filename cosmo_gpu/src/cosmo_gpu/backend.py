@@ -101,11 +101,44 @@ class NumpyBackend:
         return host_free_bytes()
 
 
+_PROC_CGROUP = Path("/proc/self/cgroup")
+_CGROUP_ROOT = Path("/sys/fs/cgroup")
+
+
+def _cgroup_free_bytes() -> int | None:
+    """Smallest ``memory.max - memory.current`` from this process's cgroup v2 up to the root.
+
+    Slurm caps the job or step cgroup, not always the leaf the process sits in (whose
+    ``memory.max`` is then "max"), so every level counts. None without cgroup v2 or limits.
+    """
+    try:
+        lines = _PROC_CGROUP.read_text().splitlines()
+    except OSError:
+        return None
+    rel = next((ln.split("::", 1)[1] for ln in lines if ln.startswith("0::")), None)
+    if rel is None:  # cgroup v1
+        return None
+    group = _CGROUP_ROOT / rel.strip().lstrip("/")
+    free: int | None = None
+    while True:
+        try:
+            limit = (group / "memory.max").read_text().strip()
+            if limit != "max":
+                left = int(limit) - int((group / "memory.current").read_text())
+                free = left if free is None else min(free, left)
+        except (OSError, ValueError):
+            pass
+        if group in (_CGROUP_ROOT, group.parent):
+            return free
+        group = group.parent
+
+
 def host_free_bytes() -> int:
-    """Host memory this process can still use: MemAvailable, capped by its cgroup v2 limit.
+    """Host memory this process can still use: MemAvailable, capped by its cgroup v2 limits.
 
     MemAvailable counts reclaimable page cache (free pages alone undercount by far); inside a
-    Slurm job the cgroup limit is the binding one. Unknown limits count as unlimited.
+    Slurm job the cgroup limit is the binding one, checked at every level from the process's
+    cgroup up (see ``_cgroup_free_bytes``). Unknown limits count as unlimited.
     """
     avail = 1 << 62
     try:
@@ -114,13 +147,5 @@ def host_free_bytes() -> int:
                 avail = int(line.split()[1]) * 1024
     except OSError:
         pass
-    try:
-        rel = Path("/proc/self/cgroup").read_text().strip().split("::", 1)[1]
-        group = Path("/sys/fs/cgroup") / rel.lstrip("/")
-        limit = (group / "memory.max").read_text().strip()
-        if limit != "max":
-            used = int((group / "memory.current").read_text())
-            avail = min(avail, int(limit) - used)
-    except (OSError, IndexError, ValueError):
-        pass
-    return avail
+    cgroup = _cgroup_free_bytes()
+    return avail if cgroup is None else min(avail, cgroup)
