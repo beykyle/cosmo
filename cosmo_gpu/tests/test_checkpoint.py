@@ -32,8 +32,8 @@ def test_saves_keep_two_generations_and_resume_the_newest(tmp_path: Path):
     def rank(comm: ThreadComm):
         _save(tmp_path, comm, [1, 2, 3])
         gens = ck._complete_generations(tmp_path, comm.rank, "A")
-        gen = ck.common_generation(tmp_path, comm, "A")
-        st = ck._load_state(tmp_path, "A", gen, comm, META) if gen is not None else None
+        gen = ck.common_generations(tmp_path, comm, "A")[0]
+        st = ck._load_state(tmp_path, "A", gen, comm, META)
         return gens, gen, st
 
     for r, (gens, gen, st) in enumerate(run_ranks(2, rank)):
@@ -54,8 +54,7 @@ def test_kill_mid_save_falls_back_to_the_newest_common(tmp_path: Path):
     raw.write_bytes(b"partial")
 
     def rank(comm: ThreadComm):
-        gen = ck.common_generation(tmp_path, comm, "A")
-        assert gen is not None
+        gen = ck.common_generations(tmp_path, comm, "A")[0]
         st = ck._load_state(tmp_path, "A", gen, comm, META)
         _save(tmp_path, comm, [3, 4])  # a later save rewrites 3 and prunes the orphan
         return gen, st.restart, sorted(p.name for p in tmp_path.glob(f"rank{comm.rank}.*"))

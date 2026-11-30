@@ -22,13 +22,12 @@ from cosmo_gpu.operators import (
     ho_radial,
     m1,
     number,
-    sp_reduced,
     tensor_rme,
-    total_strength,
     transition_strength,
 )
 
 from .reference import hamiltonian_csr, j_expectation, jplus_csr
+from .reference_operators import sp_reduced, total_strength
 from .reference_sf import creation_matrix, spectroscopic_factor
 
 SUM_TOL = 1e-10

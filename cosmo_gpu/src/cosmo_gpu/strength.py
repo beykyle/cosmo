@@ -2,8 +2,8 @@
 
 For a pivot ``p = O psi_0``, N plain Lanczos steps give a tridiagonal ``T`` with eigenvalues
 ``theta_k`` and eigenvectors ``y_k``. The weights ``|p|^2 y_(1k)^2`` reproduce the first 2N
-moments ``<p|H^m|p>`` of the strength distribution exactly in exact arithmetic, and ``T`` gives
-the resolvent ``<p|(z - H)^-1|p>`` as a continued fraction. Only three vectors are needed
+moments ``<p|H^m|p>`` of the strength distribution exactly in exact arithmetic. Only three
+vectors are needed
 without reorthogonalization; with it, all Lanczos vectors are kept and Ritz values do not repeat.
 
 The pivot has good J only if ``psi_0`` has J = 0 or the pivot is projected; otherwise ``S(E)``
@@ -46,26 +46,6 @@ class Strength:
         """
         return np.asarray(self.residuals < tol)
 
-    def vector_errors(self, weight_floor: float = 1e-20) -> NDArray[np.float64]:
-        """Bound on each Ritz vector's error, residual / gap to the nearest other Ritz value.
-
-        The weight of a Ritz value with error e is off by about 2 e of itself, its energy by
-        about residual^2 / gap. The gap counts only Ritz values carrying weight above
-        ``weight_floor`` of ``norm2``: the others are states the pivot does not reach (another
-        J), which do not couple; their own error is inf.
-        """
-        e = self.energies
-        real = self.weights > weight_floor * max(self.norm2, 1e-300)
-        out = np.full(len(e), np.inf)
-        idx = np.flatnonzero(real)
-        if len(idx) == 1:  # one weighted state: no gap to measure; its residual (MeV) stands in
-            out[idx] = self.residuals[idx]
-        elif len(idx) > 1:
-            er = e[idx]
-            d = np.abs(er[:, None] - er[None, :]) + np.diag(np.full(len(er), np.inf))
-            out[idx] = self.residuals[idx] / d.min(axis=1)
-        return out
-
     @property
     def n_steps(self) -> int:
         """Number of Lanczos steps taken (fewer than asked at an invariant subspace)."""
@@ -74,28 +54,6 @@ class Strength:
     def moment(self, m: int) -> float:
         """Return ``sum_k w_k theta_k^m``, which equals ``<p|H^m|p>`` for ``m <= 2N - 1``."""
         return float(np.sum(self.weights * self.energies**m))
-
-    def continued_fraction(self, z: complex) -> complex:
-        """``<p|(z - H)^-1|p>`` from the tridiagonal coefficients."""
-        g: complex = 0.0
-        for k in range(self.n_steps - 1, -1, -1):
-            b2 = self.beta[k] ** 2 if k < self.n_steps - 1 else 0.0
-            g = 1.0 / (z - self.alpha[k] - b2 * g)
-        return self.norm2 * g
-
-    def smoothed(
-        self, grid: NDArray[np.float64], width: float, shape: str = "lorentzian"
-    ) -> NDArray[np.float64]:
-        """``S(E)`` broadened by a Lorentzian (half width) or Gaussian (sigma) of ``width``."""
-        d = grid[:, None] - self.energies[None, :]
-        if shape == "lorentzian":
-            kern = width / np.pi / (d**2 + width**2)
-        elif shape == "gaussian":
-            kern = np.exp(-0.5 * (d / width) ** 2) / (width * np.sqrt(2 * np.pi))
-        else:
-            msg = f"unknown shape {shape!r}"
-            raise ValueError(msg)
-        return np.asarray(kern @ self.weights, dtype=np.float64)
 
 
 def _strength(alpha: list[float], beta: list[float], norm2: float, last: float = 0.0) -> Strength:
