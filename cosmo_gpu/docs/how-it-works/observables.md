@@ -5,9 +5,11 @@ strength functions from them, all with the same table machinery as the Hamiltoni
 
 ## Transitions and spectroscopic factors
 
-`transitions` and `sf` compute reduced matrix elements between converged states:
-$B(k;\,i\to f) = |\langle f\Vert T^k\Vert i\rangle|^2/(2J_i+1)$ for E2 and M1, and
-$S = |\langle f\Vert a^\dagger_j\Vert i\rangle|^2/(2J_f+1)$ for adding a nucleon in orbit $j$.
+`transitions` computes reduced matrix elements between converged states,
+$B(k;\,i\to f) = |\langle f\Vert T^k\Vert i\rangle|^2/(2J_i+1)$ for E2 and M1. `transfer`
+prints the spectroscopic factor
+$S = |\langle f\Vert a^\dagger_j\Vert i\rangle|^2/(2J_f+1)$ of every resolved final state
+for adding a nucleon in orbit $j$ (for removal, $S$ is that of adding it to the final state).
 Conventions: $j = l + s$, oscillator radial functions positive at the origin, Edmonds'
 Wigner-Eckart theorem (as KSHELL).
 

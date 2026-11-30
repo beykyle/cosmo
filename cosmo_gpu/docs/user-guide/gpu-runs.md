@@ -20,7 +20,7 @@ $ cosmo-gpu levels 28Si spsdpf fsu9 --parity -1 --hw 1:1 --matvec gpu -n 10
 ```
 
 The operator tables are built on the CPU and uploaded once; the solve then runs entirely on the
-GPU. `transitions`, `sf`, `strength` and `transfer` accept `--matvec gpu` as well.
+GPU. `transitions`, `strength` and `transfer` accept `--matvec gpu` as well.
 
 ## Several GPUs
 

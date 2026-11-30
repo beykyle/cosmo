@@ -95,11 +95,16 @@ def test_states_require_good_j_and_convergence():
         _levels([0.0, 2.0], converged=False).states()
 
 
-def test_sf_computes_both_final_parities_in_mixed_spaces(capsys: pytest.CaptureFixture[str]):
+def test_transfer_computes_both_final_parities_in_mixed_spaces(
+    capsys: pytest.CaptureFixture[str],
+):
     """16O -> 17O in spsdpf at 0-1hw: 0f and 1p additions need negative-parity 17O."""
-    code = main(["sf", "16O", "17O", "spsdpf", "fsu9", "--parity", "1", "--hw", "0:1", "-n", "2"])
+    argv = ["transfer", "16O", "17O", "spsdpf", "fsu9", "--parity", "1", "--hw", "0:1"]
+    code = main([*argv, "--resolved", "2"])
     out = capsys.readouterr().out
     assert code == 0
+    assert "# final parity +1" in out
+    assert "# final parity -1" in out
     assert " 0d5 " in out  # positive parity final states
     assert "-(1)" in out  # negative-parity final states (p or pf additions)
 

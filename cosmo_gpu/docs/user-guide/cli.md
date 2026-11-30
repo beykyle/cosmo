@@ -1,7 +1,7 @@
 # Command reference
 
 ```console
-$ cosmo-gpu {levels,transitions,sf,strength,transfer,plan} ...
+$ cosmo-gpu {levels,transitions,strength,transfer,plan} ...
 ```
 
 Every subcommand builds the M-scheme basis of one nucleus, finds its lowest states, and then
@@ -128,22 +128,6 @@ $ cosmo-gpu transitions 24Mg sd usdb --op E2 --charges 1.5,0.5 --b 1.708 -n 6
 
 $B(k;\,i\to f) = |\langle f\Vert T^k\Vert i\rangle|^2/(2J_i+1)$.
 
-## `sf`
-
-Spectroscopic factors $S = |\langle f\Vert a^\dagger_j\Vert i\rangle|^2/(2J_f+1)$ for adding one
-nucleon.
-
-```console
-$ cosmo-gpu sf 24Mg 25Mg sd usdb -n 3
-```
-
-`FINAL`
-: The nucleus with one proton or neutron more.
-
-`--final-parity {-1,1}`
-: Default: every parity one added nucleon reaches (both in mixed-parity spaces, the initial
-  parity in sd, the opposite parity in p or fp).
-
 ## `strength`
 
 An E2 or M1 strength function from the ground state: the distribution of $B$ over all final
@@ -161,7 +145,9 @@ $J$ and labelled so.
 
 ## `transfer`
 
-One-nucleon addition or removal strength from the lowest states.
+One-nucleon addition or removal strength from the lowest states, with the spectroscopic
+factor $S = |\langle f\Vert a^\dagger_j\Vert i\rangle|^2/(2J_f+1)$ of every resolved final
+state (for removal, $S$ of adding the nucleon back to the final state).
 
 ```console
 $ cosmo-gpu transfer 24Mg 25Mg sd usdb --resolved 10 --steps 100

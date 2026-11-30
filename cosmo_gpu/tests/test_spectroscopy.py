@@ -59,8 +59,10 @@ def test_batched_amplitudes_satisfy_both_sum_rules_for_every_state(low, mid, hig
     """low -> mid -> high, every state and orbit: sum_f |<f||a+_j||i>|^2 / (2 J_i + 1) =
     (2j + 1) - <n_j>_i over ``high`` (addition) and = <n_j>_i over ``low`` (removal), for every
     ``mid`` state i (21Ne: odd A, J != 0); and the batched amplitudes equal the per-pair ones."""
-    from cosmo_gpu.operators import State, number, spectroscopic_factor, tensor_matrix
+    from cosmo_gpu.operators import State, number, tensor_matrix
     from cosmo_gpu.spectroscopy import addition_amplitudes
+
+    from .reference_sf import spectroscopic_factor
 
     sp = {k: all_states(*_sys(k)) for k in (low, mid, high)}
     m = sp[mid]

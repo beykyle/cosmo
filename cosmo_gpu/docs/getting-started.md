@@ -12,15 +12,14 @@ See {doc}`installation` for requirements, cluster setup and how to check the ins
 
 ## The `cosmo-gpu` command
 
-Installing the package provides one command, `cosmo-gpu`, with six subcommands:
+Installing the package provides one command, `cosmo-gpu`, with five subcommands:
 
 | Command | Computes |
 | --- | --- |
 | `levels` | the lowest levels of a nucleus, with $J$ |
 | `transitions` | B(E2) or B(M1) among the lowest levels |
-| `sf` | spectroscopic factors for adding one nucleon |
 | `strength` | an E2 or M1 strength function from the ground state |
-| `transfer` | one-nucleon addition or removal strength |
+| `transfer` | one-nucleon addition or removal strength, with spectroscopic factors |
 | `plan` | whether a large run fits on a given number of GPUs |
 
 Every option is described in {doc}`user-guide/cli`.

@@ -28,11 +28,11 @@ from cosmo_gpu.operators import (
     expectation,
     m1,
     number,
-    spectroscopic_factor,
     transition_strength,
 )
 
 from .reference import j_expectation, jplus_csr
+from .reference_sf import spectroscopic_factor
 from .systems import build_system
 
 REF = json.loads((Path(__file__).parent / "data" / "cosmo_ops_reference.json").read_text())

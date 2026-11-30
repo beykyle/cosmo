@@ -82,7 +82,7 @@ adding `--lawson` is an error:
 
 ```console
 $ cosmo-gpu levels 20Ne spsdpf fsu9 --parity -1 --hw 1:1 --lawson 10
-usage: cosmo-gpu [-h] {levels,transitions,sf,transfer,plan,strength} ...
+usage: cosmo-gpu [-h] {levels,transitions,transfer,plan,strength} ...
 cosmo-gpu: error: the Hamiltonian already carries a Lawson term (beta_cm = 10 MeV); --lawson would add a second one
 ```
 
