@@ -86,7 +86,7 @@ def test_bare_checkpoint_is_the_current_directory(monkeypatch, tmp_path):
         seen.append(kw["run"])
         raise SystemExit(0)
 
-    monkeypatch.setattr(cli, "compute_levels", fake)
+    monkeypatch.setattr(cli, "solve_system", fake)
     with pytest.raises(SystemExit):
         main(["levels", "24Mg", "sd", "usdb", "--checkpoint", "--resume"])
     with pytest.raises(SystemExit):
