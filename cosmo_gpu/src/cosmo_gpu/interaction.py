@@ -155,6 +155,25 @@ def _j_range(orbits: tuple[Orbit, ...], a: int, b: int, c: int, d: int) -> range
     return range(max(abs(ja - jb), abs(jc - jd)) // 2, min(ja + jb, jc + jd) // 2 + 1)
 
 
+def forbidden_reason(
+    orbits: tuple[Orbit, ...], a: int, b: int, c: int, d: int, J: int, T: int | None
+) -> str | None:
+    """Why the coupled matrix element ``<ab; J T|V|cd; J T>`` cannot exist, or None if it can.
+
+    Orbits are positions in ``orbits``. ``T`` is 0 or 1 for isospin-coupled and like-particle
+    (``T = 1``) pairs, and None for proton-neutron product states, which only need the triangle.
+    """
+    if T is not None and T not in (0, 1):
+        return f"T={T} is neither 0 nor 1"
+    for x, y in ((a, b), (c, d)):
+        jx, jy = orbits[x].j2, orbits[y].j2
+        if not abs(jx - jy) <= 2 * J <= jx + jy:
+            return f"J={J} is not reachable from j={jx}/2 and j={jy}/2"
+        if T is not None and x == y and (J + T) % 2 == 0:
+            return f"two nucleons in one orbit need J+T odd (J={J}, T={T})"
+    return None
+
+
 def store_once[K](table: dict[K, float], key: K, v: float, path: Path) -> None:
     """Store ``table[key] = v``; skip a consistent duplicate and raise on an inconsistent one."""
     if key in table:
@@ -210,13 +229,13 @@ def _read_oxbash(
     cosmo_float32: bool = False,
 ) -> tuple[NDArray[np.float64], dict[tuple[int, int, int, int, int, int], float]]:
     num = _parse_float32 if cosmo_float32 else float
-    lines = [ln.strip() for ln in path.read_text().splitlines()]
-    lines = [ln for ln in lines if ln and ln[0] not in "!#$%"]
+    numbered = [(n + 1, ln.strip()) for n, ln in enumerate(path.read_text().splitlines())]
+    numbered = [(n, ln) for n, ln in numbered if ln and ln[0] not in "!#$%"]
     # the header may continue on further lines, each ending with "-" (OXBASH)
-    header = lines[0].split()
+    header = numbered[0][1].split()
     first_tbme = 1
     while header and header[-1] == "-":
-        header = header[:-1] + lines[first_tbme].split()
+        header = header[:-1] + numbered[first_tbme][1].split()
         first_tbme += 1
     count = int(float(header[0]))
     values = [num(x) for x in header[1:]]
@@ -230,13 +249,20 @@ def _read_oxbash(
         spe[space.orbit_position(i + 1)] = e * spe_scale
     tbme: dict[tuple[int, int, int, int, int, int], float] = {}
     scale = tbme_scale * mass_factor
-    for ln in lines[first_tbme:]:
+    for lineno, ln in numbered[first_tbme:]:
         tok = ln.split()
         if len(tok) < 7:
             msg = f"{path.name}: line {ln!r} has {len(tok)} fields; expected i j k l J T V"
             raise ValueError(msg)
         a, b, c, d = (space.orbit_position(int(x)) for x in tok[:4])
         J, T = int(tok[4]), int(tok[5])
+        reason = forbidden_reason(space.orbits, a, b, c, d, J, T)
+        if reason is not None:
+            msg = (
+                f"{path.name}, line {lineno}: impossible matrix element "
+                f"<{tok[0]} {tok[1]}|V|{tok[2]} {tok[3]}> J={J} T={T}: {reason}"
+            )
+            raise ValueError(msg)
         key, phase = canonical(space.orbits, a, b, c, d, J, T)
         store_once(tbme, (*key, J, T), phase * num(tok[6]) * scale, path)
     return spe, tbme
