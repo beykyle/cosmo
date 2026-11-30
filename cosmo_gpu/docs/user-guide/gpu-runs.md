@@ -29,9 +29,15 @@ GPUs, one GPU per task. The command line does not change, and no MPI library is 
 run can span one node or several:
 
 ```console
-$ srun --ntasks-per-node=4 --gpus-per-node=4 uv run --no-sync \
+$ srun --kill-on-bad-exit=1 --ntasks-per-node=4 --gpus-per-node=4 uv run --no-sync \
     cosmo-gpu levels 52Fe fp kb3g -n 10 --matvec gpu
 ```
+
+Always pass `--kill-on-bad-exit=1`, as the job templates do. A failure the ranks can detect
+together (a table build or upload that runs out of memory on one GPU, an unwritable checkpoint
+directory) stops every rank with the same error, but a task that crashes outright cannot tell
+the others, which would wait for it until the time limit; with this option Slurm ends the
+whole step instead.
 
 Only `levels` runs on several GPUs. If the Lanczos basis does not fit in GPU memory, the run
 stops before the solve and says how many GPUs it needs; you can check this in advance with

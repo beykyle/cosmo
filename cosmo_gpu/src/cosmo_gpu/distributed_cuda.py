@@ -39,9 +39,12 @@ from cosmo_gpu.distributed import (
     DistributedOperator,
     Layout,
     RunOptions,
+    all_ok,
     check_rank_count,
     cost_layout,
     dealt_order,
+    gather_rows,
+    guarded,
     permute_tables,
     restrict_tables,
     slurm_world,
@@ -185,8 +188,12 @@ def distributed_cuda_operator(
 ) -> tuple[DistributedOperator, CudaOperator]:
     """Upload this rank's share of ``tables_full`` and wrap it in the ring operator."""
     d0, d1 = dst.blocks(comm.rank)
-    op = CudaOperator(
-        restrict_tables(tables_full, d0, d1), dst_blocks=(d0, d1), src_bounds=src.bounds
+    op = guarded(  # out of device memory on one rank: every rank raises
+        comm,
+        "uploading the operator tables",
+        lambda: CudaOperator(
+            restrict_tables(tables_full, d0, d1), dst_blocks=(d0, d1), src_bounds=src.bounds
+        ),
     )
     return DistributedOperator(op, comm, src, dst, xp=cp, n_buffers=RING_BUFFERS), op
 
@@ -199,7 +206,7 @@ def _spins(
     Called after H's tables are freed; J+ is applied a block at a time, so this step needs no
     device memory beyond the solve.
     """
-    tj, _ = jplus_tables(basis)
+    tj, _ = guarded(comm, "building the J+ tables", lambda: jplus_tables(basis))
     J, jop = distributed_cuda_operator(tj, comm, layout, cost_layout(tj, comm.size))
     del tj
     sq = np.zeros((2, vecs.shape[0]))
@@ -225,9 +232,7 @@ def _check_memory(ncv: int, block: int, layout: Layout, comm: NcclComm) -> None:
     max_width = max(layout.width(r) for r in range(layout.size))
     vectors = solve_vector_bytes(layout.width(comm.rank), max_width, ncv, block, True)
     room = avail - MARGIN_BYTES - MARGIN_SHARE * total  # cosmo_gpu.plan fits with the same
-    table = np.zeros((comm.size, 2))
-    table[comm.rank] = (vectors, room)
-    table = comm.allreduce(table)
+    table = gather_rows(comm, np.array([vectors, room]))
     short = table[:, 0] > table[:, 1]
     if np.any(short):
         worst = int(np.argmax(table[:, 0] / np.maximum(table[:, 1], 1.0)))
@@ -266,6 +271,24 @@ def _plan_basis(nev: int, dim: int, opts: SolverOptions, layout: Layout, comm: N
         if warn:
             print(f"# WARNING: {warn}", flush=True)
     return ncv
+
+
+def _dealt_tables(
+    basis: MBasis, inter: MSchemeInteraction, n_ranks: int
+) -> tuple[OperatorTables, NDArray[np.int64], NDArray[np.int64]]:
+    """H's tables with the blocks dealt to ``n_ranks`` and renumbered; the order and bounds."""
+    th = hamiltonian_tables(basis, inter)
+    order, bounds = dealt_order(th, n_ranks)  # every ring step balanced (see dealt_order)
+    return permute_tables(th, order), order, bounds
+
+
+def _rank_count_error(cost: NDArray[np.float64], n_ranks: int) -> ValueError | None:
+    """``check_rank_count``'s error, or None if every rank has work."""
+    try:
+        check_rank_count(cost, n_ranks)
+    except ValueError as e:
+        return e
+    return None
 
 
 def _resume_point(
@@ -314,15 +337,21 @@ def solve_distributed(
     t: dict[str, float] = {}
     t0 = time.perf_counter()
     fp, gens = _resume_point(basis, inter, nev, opts, run, comm)
-    th = hamiltonian_tables(basis, inter)
-    check_rank_count(block_costs(th), comm.size)  # the same tables, so every rank refuses
     built_offset = basis.block_offset
-    order, bounds = dealt_order(th, comm.size)  # every ring step balanced (see dealt_order)
-    th = permute_tables(th, order)
+    th, order, bounds = guarded(  # a host build out of memory on one rank: every rank raises
+        comm, "building the H tables", lambda: _dealt_tables(basis, inter, comm.size)
+    )
+    all_ok(comm, _rank_count_error(block_costs(th), comm.size), "checking the GPU count")
     basis = th.dst  # the blocks renumbered rank by rank: vectors live in this order
     layout = Layout(bounds, basis.block_offset)
     window = (  # a resumed run starts from its saved basis instead
-        window_start(basis, inter, opts.start_hw, opts.block, True, opts.start_rejections)
+        guarded(
+            comm,
+            "the warm start",
+            lambda: window_start(
+                basis, inter, opts.start_hw, opts.block, True, opts.start_rejections
+            ),
+        )
         if opts.warm_start and not gens
         else None
     )

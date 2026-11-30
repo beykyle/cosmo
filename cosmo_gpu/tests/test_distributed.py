@@ -479,3 +479,102 @@ def test_distributed_one_nucleon_matches_single():
             np.testing.assert_allclose(
                 got.strength.energies, want.strength.energies, rtol=0, atol=1e-9
             )
+
+
+def _run_ranks_no_abort(n: int, fn: Any, timeout: float = 60.0) -> list[Any]:
+    """Run ``fn(comm)`` on ``n`` thread ranks like separate processes: a rank that raises just
+    leaves (no one breaks the others' barrier, as with NCCL); return each rank's result or
+    exception. A rank still waiting after ``timeout`` seconds fails the test as a hang."""
+    from .threadcomm import ThreadGroup
+
+    group = ThreadGroup(n)
+    out: list[Any] = [None] * n
+
+    def target(r: int) -> None:
+        try:
+            out[r] = fn(group.comm(r))
+        except BaseException as e:
+            out[r] = e
+
+    threads = [threading.Thread(target=target, args=(r,), daemon=True) for r in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout)
+    hung = [r for r, t in enumerate(threads) if t.is_alive()]
+    if hung:
+        group.barrier.abort()  # release the waiting threads
+        pytest.fail(f"rank(s) {hung} hang after a failure on another rank")
+    return out
+
+
+def _fails_on_rank1(comm: ThreadComm) -> int:
+    if comm.rank == 1:
+        raise MemoryError("out of host memory")
+    return comm.rank
+
+
+def test_failure_before_a_collective_raises_on_every_rank():
+    """A step that fails on one rank only raises on every rank under ``guarded``; unguarded,
+    the failed rank leaves and the others wait in the next collective (the hang)."""
+    from cosmo_gpu.distributed import guarded
+
+    def unguarded(comm: ThreadComm):
+        _fails_on_rank1(comm)
+        comm.allreduce(np.zeros(1))
+
+    with pytest.raises(pytest.fail.Exception, match="hang"):
+        _run_ranks_no_abort(3, unguarded, timeout=2.0)
+
+    def rank(comm: ThreadComm):
+        mine = guarded(comm, "building the H tables", lambda: _fails_on_rank1(comm))
+        comm.allreduce(np.zeros(1))
+        return mine
+
+    out = _run_ranks_no_abort(3, rank)
+    assert all(isinstance(e, RuntimeError) for e in out)
+    assert all("building the H tables failed on rank(s) [1]" in str(e) for e in out)
+    assert "out of host memory" in str(out[1])
+    ok = _run_ranks_no_abort(3, lambda c: guarded(c, "nothing", lambda: c.rank))
+    assert ok == [0, 1, 2]
+
+
+def test_checkpoint_steps_failing_on_one_rank_raise_everywhere(tmp_path, monkeypatch):
+    """The checkpoint directory's creation and the prune after a save can fail on one rank
+    (a path that is a file there, a permission error): every rank raises, none waits."""
+    from cosmo_gpu import checkpoint as ck
+    from cosmo_gpu.distributed import RunOptions
+
+    blocker = tmp_path / "file"
+    blocker.write_text("")
+
+    def mkdir_fails(comm: ThreadComm):
+        where = blocker / "ck" if comm.rank == 1 else tmp_path / "ck"
+        ck.checkpointing(RunOptions(where, checkpoint_every=0.0), comm, "A", {}, [])
+        comm.allreduce(np.zeros(1))
+
+    out = _run_ranks_no_abort(2, mkdir_fails)
+    assert all("creating the checkpoint directory" in str(e) for e in out), out
+    assert all("rank(s) [1]" in str(e) for e in out)
+
+    real = ck._prune
+
+    def prune(directory, rank, fp, keep):
+        if rank == 1 and keep:
+            raise PermissionError("read-only file system")
+        real(directory, rank, fp, keep)
+
+    monkeypatch.setattr(ck, "_prune", prune)
+
+    def prune_fails(comm: ThreadComm):
+        saver, _ = ck.checkpointing(
+            RunOptions(tmp_path / "ck2", checkpoint_every=0.0), comm, "A", {}, []
+        )
+        assert saver is not None
+        basis = np.ones((2, 3))
+        saver(LanczosState(basis, np.eye(2), 2, 0, 1, 1))
+        comm.allreduce(np.zeros(1))
+
+    out = _run_ranks_no_abort(2, prune_fails)
+    assert all("removing old checkpoints" in str(e) for e in out), out
+    assert all("rank(s) [1]" in str(e) for e in out)

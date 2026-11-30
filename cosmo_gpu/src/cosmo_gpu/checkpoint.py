@@ -26,7 +26,16 @@ from numpy.typing import NDArray
 
 from cosmo_gpu.backend import Array
 from cosmo_gpu.basis import MBasis
-from cosmo_gpu.distributed import Comm, Layout, RunOptions, vector_paths
+from cosmo_gpu.distributed import (
+    Comm,
+    Layout,
+    RunOptions,
+    all_ok,
+    failed_ranks,
+    gather_rows,
+    guarded,
+    vector_paths,
+)
 from cosmo_gpu.interaction import MSchemeInteraction
 from cosmo_gpu.lanczos import LanczosState
 
@@ -117,28 +126,12 @@ def _prune(directory: Path, rank: int, fp: str, keep: set[int]) -> None:
                 path.unlink(missing_ok=True)
 
 
-def _gather(comm: Comm, values: NDArray[np.float64]) -> NDArray[np.float64]:
-    """Every rank's ``values`` (same length on all ranks), as rows, on every rank."""
-    table = np.zeros((comm.size, len(values)))
-    table[comm.rank] = values
-    return comm.allreduce(table)
-
-
-def _all_ok(comm: Comm, error: BaseException | None, what: str) -> None:
-    """Raise on every rank if any rank failed (no rank is left waiting in a collective)."""
-    flags = _gather(comm, np.array([0.0 if error is None else 1.0]))
-    if np.any(flags):
-        bad = [r for r in range(comm.size) if flags[r, 0]]
-        msg = f"{what} failed on rank(s) {bad}" + (f": {error}" if error is not None else "")
-        raise RuntimeError(msg) from error
-
-
 def common_generations(directory: Path, comm: Comm, fp: str, depth: int = 4) -> list[int]:
     """Return this run's generations complete on every rank, newest first (empty: start cold)."""
     mine = _complete_generations(directory, comm.rank, fp)[-depth:] if directory.exists() else []
     row = np.zeros(depth)
     row[: len(mine)] = np.asarray(mine, dtype=np.float64) + 1  # 0 marks "none"
-    table = _gather(comm, row)
+    table = gather_rows(comm, row)
     common = set.intersection(*({int(g) - 1 for g in r if g > 0} for r in table))
     return sorted(common, reverse=True)
 
@@ -185,10 +178,9 @@ def write_vectors(
         tmp.rename(meta)
     except Exception as e:  # reported below, never fatal
         error = e
-    flags = _gather(comm, np.array([0.0 if error is None else 1.0]))
-    if np.any(flags):
+    bad = failed_ranks(comm, error)
+    if bad:
         if comm.rank == 0:
-            bad = [r for r in range(comm.size) if flags[r, 0]]
             print(
                 f"# WARNING: writing the eigenvectors to {directory} failed on rank(s) {bad}"
                 + (f": {error}" if error is not None else "")
@@ -256,9 +248,13 @@ class _Checkpointer:
             tmp.rename(small)
         except Exception as e:  # any failure (disk, memory) must reach every rank
             error = e
-        _all_ok(self.comm, error, f"checkpoint at restart {st.restart}")  # also the barrier
+        all_ok(self.comm, error, f"checkpoint at restart {st.restart}")  # also the barrier
         keep = set(_complete_generations(self.directory, self.comm.rank, self.fp)[-2:])
-        _prune(self.directory, self.comm.rank, self.fp, keep)
+        guarded(
+            self.comm,
+            f"removing old checkpoints in {self.directory}",
+            lambda: _prune(self.directory, self.comm.rank, self.fp, keep),
+        )
         self.n_saved += 1
         self.last = time.monotonic()
         if self.comm.rank == 0:
@@ -297,13 +293,13 @@ def _load_state(
             raise ValueError(msg)
     except Exception as e:  # np.load raises EOFError, BadZipFile, ... on damaged files
         error = e
-    _all_ok(comm, error, f"reading checkpoint generation {gen}")
-    _all_ok(
+    all_ok(comm, error, f"reading checkpoint generation {gen}")
+    all_ok(
         comm,
         None if saved == meta else ValueError(f"{saved} != {meta}"),
         "checkpoint metadata check",
     )
-    table = _gather(comm, counters)
+    table = gather_rows(comm, counters)
     if not np.all(table == table[0]):
         msg = f"checkpoint generation {gen} differs between ranks: {table.tolist()}"
         raise RuntimeError(msg)
@@ -329,10 +325,19 @@ def checkpointing(
     """
     if run.checkpoint is None:
         return None, None
-    run.checkpoint.mkdir(parents=True, exist_ok=True)
-    saver = _Checkpointer(run.checkpoint, fp, meta, comm, run.checkpoint_every)
+    directory = run.checkpoint
+    guarded(
+        comm,
+        f"creating the checkpoint directory {directory}",
+        lambda: directory.mkdir(parents=True, exist_ok=True),
+    )
+    saver = _Checkpointer(directory, fp, meta, comm, run.checkpoint_every)
     if not gens:
-        _prune(run.checkpoint, comm.rank, fp, set())
+        guarded(
+            comm,
+            f"removing old checkpoints in {directory}",
+            lambda: _prune(directory, comm.rank, fp, set()),
+        )
         return saver, None
     errors = []
     for gen in gens:
