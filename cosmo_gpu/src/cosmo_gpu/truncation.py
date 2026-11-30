@@ -100,14 +100,15 @@ def make_truncation(
 
 
 def parse_hw(text: str) -> tuple[int, int]:
-    """Parse ``MIN:MAX`` (or a single ``N`` meaning ``0:N``)."""
+    """Parse ``MIN:MAX`` (or a single ``N`` meaning ``0:N``) with ``0 <= MIN <= MAX``."""
     lo, sep, hi = text.partition(":")
     if not sep:
-        return (0, int(lo))
-    if not lo.strip() or not hi.strip():
-        msg = f"bad Nhw window {text!r}: give MIN:MAX or a single N"
-        raise ValueError(msg)
-    pair = (int(lo), int(hi))
+        lo, hi = "0", lo
+    try:
+        pair = (int(lo), int(hi))
+    except ValueError:
+        msg = f"bad Nhw window {text!r}: give MIN:MAX or a single N (integers)"
+        raise ValueError(msg) from None
     if not 0 <= pair[0] <= pair[1]:
         msg = f"bad Nhw window {text!r}: need 0 <= MIN <= MAX"
         raise ValueError(msg)
