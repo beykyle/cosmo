@@ -36,13 +36,16 @@ class OccupationRule:
 
 @dataclass(frozen=True)
 class Truncation:
-    """A conjunction of an optional Nħω window and occupation rules."""
+    """A conjunction of an optional Nħω window and occupation rules (see ``make_truncation``).
+
+    ``min_quanta_p`` and ``min_quanta_n`` are ``min_quanta`` of the valence protons and neutrons.
+    """
 
     space: ModelSpace
-    hw: tuple[int, int] | None = None
-    occupation: tuple[OccupationRule, ...] = ()
-    min_quanta_p: int = 0
-    min_quanta_n: int = 0
+    hw: tuple[int, int] | None
+    occupation: tuple[OccupationRule, ...]
+    min_quanta_p: int
+    min_quanta_n: int
 
     def species_quanta_cap(self, proton: bool) -> int | None:
         """Largest quanta one species can carry in any kept block, or None if unbounded."""
