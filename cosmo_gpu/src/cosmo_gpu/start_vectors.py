@@ -14,7 +14,7 @@ import numpy as np
 import scipy.linalg as sla
 from numpy.typing import NDArray
 
-from cosmo_gpu.backend import NumpyBackend
+from cosmo_gpu.backend import NumpyBackend, VectorBackend
 from cosmo_gpu.basis import MBasis, SpeciesBasis, build_basis
 from cosmo_gpu.interaction import MSchemeInteraction
 from cosmo_gpu.lanczos import SolverOptions, block_lanczos
@@ -125,22 +125,20 @@ def window_start(
     if small.dim <= SMALL_DENSE:
         w, v = sla.eigh(expand_to_csr(hamiltonian_tables(small, inter)).toarray())
         vecs = np.ascontiguousarray(v[:, :nvec].T)
-    elif gpu:
-        import cupy as cp
-
-        from cosmo_gpu.backend_cupy import CupyBackend
-        from cosmo_gpu.onthefly_cuda import hamiltonian_cuda
-
-        H = hamiltonian_cuda(small, inter)
-        res = block_lanczos(H.matvec, small.dim, nvec, CupyBackend(), SolverOptions(tol=1e-6))
-        vecs = np.asarray(cp.asnumpy(res.eigenvectors), dtype=np.float64)
-        del H, res
-        cp.get_default_memory_pool().free_all_blocks()
     else:
-        op = hamiltonian_operator(small, inter)
-        vecs = np.asarray(
-            block_lanczos(
-                op.matvec, small.dim, nvec, NumpyBackend(), SolverOptions(tol=1e-6)
-            ).eigenvectors
-        )
+        backend: VectorBackend
+        if gpu:
+            from cosmo_gpu.backend_cupy import CupyBackend
+            from cosmo_gpu.onthefly_cuda import hamiltonian_cuda
+
+            matvec, backend = hamiltonian_cuda(small, inter).matvec, CupyBackend()
+        else:
+            matvec, backend = hamiltonian_operator(small, inter).matvec, NumpyBackend()
+        res = block_lanczos(matvec, small.dim, nvec, backend, SolverOptions(tol=1e-6))
+        vecs = backend.to_host(res.eigenvectors)
+        del matvec, res  # the operator's tables and the basis
+        if gpu:
+            import cupy as cp
+
+            cp.get_default_memory_pool().free_all_blocks()
     return vecs, embed_positions(small, large)
