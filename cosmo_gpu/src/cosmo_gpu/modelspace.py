@@ -224,12 +224,22 @@ def load_model_space(name: str, interactions_dir: Path | None = None) -> ModelSp
     raise ValueError(msg)
 
 
+#: ``<hamiltonian>`` children CoSMo reads besides ``<file>`` (``xsm/xReadSPInt.cxx``).
+UNSUPPORTED_HAMILTONIAN_CHILDREN = ("tagfile", "jispfile", "JISP")
+
+
 def parse_hamiltonian(h: ET.Element, interactions_dir: Path | None = None) -> HamiltonianSpec:
     """Build a ``HamiltonianSpec`` from a ``<hamiltonian>`` element.
 
     ``<scale rank="1|2">`` factors are kept; ``<formulascale>`` is ignored, as CoSMo does.
+    CoSMo's ``<tagfile>`` (extra s.p. energies and particle-hole terms added to the files) and
+    ``<jispfile>`` (JISP-format) inputs raise ``NotImplementedError``.
     """
     name = h.get("name", "")
+    for tag in UNSUPPORTED_HAMILTONIAN_CHILDREN:
+        if h.find(tag) is not None:
+            msg = f"hamiltonian {name}: CoSMo's <{tag}> input is not supported"
+            raise NotImplementedError(msg)
     files = []
     for f in h.findall("file"):
         fname = (f.findtext("name") or "").strip()

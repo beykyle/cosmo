@@ -2,13 +2,23 @@
 
 from __future__ import annotations
 
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
 
+from cosmo_gpu.cosmo_xml import read_cosmo_xml
 from cosmo_gpu.interaction import read_interaction
-from cosmo_gpu.modelspace import HamiltonianSpec, InteractionFile, ModelSpace
+from cosmo_gpu.modelspace import (
+    HamiltonianSpec,
+    InteractionFile,
+    ModelSpace,
+    load_hamiltonian_spec,
+    parse_hamiltonian,
+)
 from cosmo_gpu.snt import read_snt
+
+DATA = Path(__file__).parent / "data"
 
 # sd space labels (int.xml): 1 = 0d3/2, 2 = 0d5/2, 3 = 1s1/2
 SD_HEADER = "3  1.0  2.0  3.0"
@@ -84,3 +94,56 @@ def test_snt_pn_pair_in_one_orbit_with_odd_j_is_allowed(tmp_path):
     f = write_snt(tmp_path / "ok.snt", ["2 5 2 5 1 -1.0"])
     _, inter = read_snt(f, 2)
     assert inter.pn == {(1, 1, 1, 1, 1): -1.0}
+
+
+# ------------------------------------------------------------------ silently ignored constructs
+
+
+@pytest.mark.parametrize("name", ["jispeff18", "jispeff19", "nloeff18", "nloeff19"])
+def test_tagfile_hamiltonian_is_not_implemented(name):
+    with pytest.raises(NotImplementedError, match="tagfile"):
+        load_hamiltonian_spec(name, "sdeff")
+
+
+def test_jisp_hamiltonian_is_not_implemented():
+    h = ET.fromstring(
+        '<hamiltonian name="j" valencespace="sd"><file><name>usdb.int</name></file>'
+        '<jispfile name="x.bin"/></hamiltonian>'
+    )
+    with pytest.raises(NotImplementedError, match="jispfile"):
+        parse_hamiltonian(h)
+
+
+def _xml_variant(tmp_path: Path, old: str, new: str) -> Path:
+    src = DATA / "cosmo_usdb" / "18O_usdb+.xml"
+    text = src.read_text(encoding="utf-8-sig")
+    assert old in text
+    out = tmp_path / src.name
+    out.write_text(text.replace(old, new, 1), encoding="utf-8")
+    return out
+
+
+MATRIX = '<matrix name="18O_usdb_M0T2+.HH" format="pp"/>'
+
+
+def test_tt_shift_is_rejected(tmp_path):
+    path = _xml_variant(tmp_path, MATRIX, '<matrix name="m" format="pp" TT="0.5"/>')
+    with pytest.raises(NotImplementedError, match="TT"):
+        read_cosmo_xml(path)
+
+
+@pytest.mark.parametrize(
+    ("ham", "matrices", "beta"),
+    [
+        ("", '<matrix Lawson="5"/>', 5.0),
+        ('Lawson="7"', '<matrix Lawson="0"/>', 0.0),  # Lawson="0" on <matrix> wins
+        ('Lawson="7"', "<matrix/>", 7.0),
+        ('Lawson="7"', '<matrix/><matrix Lawson="3"/>', 7.0),  # only the first <matrix> counts
+        ("", '<matrix/><matrix Lawson="3"/>', 0.0),
+    ],
+)
+def test_lawson_from_first_matrix_as_cosmo(tmp_path, ham, matrices, beta):
+    path = _xml_variant(tmp_path, MATRIX, matrices)
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace('<hamiltonian name="usdb"', f'<hamiltonian {ham} name="usdb"', 1))
+    assert read_cosmo_xml(path).hamiltonian.lawson == beta
