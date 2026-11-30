@@ -25,11 +25,11 @@ import heapq
 import json
 import os
 import warnings
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeVar
 
 import numpy as np
 from numpy.typing import NDArray
@@ -81,6 +81,54 @@ class LocalOperator(Protocol):
     ) -> None:
         """``y (+)= O x`` on blocks ``dst_range`` from the source blocks ``src_range``."""
         ...
+
+
+T = TypeVar("T")
+
+
+def gather_rows(comm: Comm, row: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Every rank's ``row`` (the same length on all ranks) as rows of a table, on every rank.
+
+    One allreduce of a zero table in which each rank fills its own row.
+    """
+    row = np.asarray(row, dtype=np.float64).ravel()
+    table = np.zeros((comm.size, len(row)))
+    table[comm.rank] = row
+    return comm.allreduce(table)
+
+
+def failed_ranks(comm: Comm, error: BaseException | None) -> list[int]:
+    """Return the ranks whose ``error`` is not None (a collective: every rank must call it)."""
+    flags = gather_rows(comm, np.array([0.0 if error is None else 1.0]))
+    return [r for r in range(comm.size) if flags[r, 0]]
+
+
+def all_ok(comm: Comm, error: BaseException | None, what: str) -> None:
+    """Raise on every rank if any rank failed (no rank is left waiting in a collective).
+
+    ``error`` is this rank's failure (None if it succeeded). The message names the failed
+    ranks, and this rank's own error if it has one.
+    """
+    bad = failed_ranks(comm, error)
+    if bad:
+        msg = f"{what} failed on rank(s) {bad}" + (f": {error}" if error is not None else "")
+        raise RuntimeError(msg) from error
+
+
+def guarded(comm: Comm, what: str, step: Callable[[], T]) -> T:
+    """Run ``step`` on this rank; if it raises on any rank, raise on every rank (``all_ok``).
+
+    For work that can fail on one rank only (a host build out of memory, a device upload, a
+    file operation) before the next collective: without it, the failed rank leaves and the
+    others wait in that collective forever.
+    """
+    try:
+        out = step()
+    except Exception as e:
+        all_ok(comm, e, what)
+        raise  # not reached: all_ok raised
+    all_ok(comm, None, what)
+    return out
 
 
 def slurm_world() -> tuple[int, int]:
