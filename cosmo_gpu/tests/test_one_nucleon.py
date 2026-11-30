@@ -10,7 +10,7 @@ import pytest
 from cosmo_gpu.backend import NumpyBackend
 from cosmo_gpu.basis import build_basis
 from cosmo_gpu.center_of_mass import j2_interaction
-from cosmo_gpu.one_nucleon import Channel, one_nucleon_strength
+from cosmo_gpu.one_nucleon import Channel, _max_two_m, one_nucleon_strength
 from cosmo_gpu.onthefly import OnTheFlyOperator, hamiltonian_operator
 from cosmo_gpu.operators import State, expectation, number
 
@@ -26,24 +26,58 @@ def _spectrum(nucleus: str) -> Spectrum:
     return all_states(s.basis, s.inter)
 
 
-def _run(lo: str, hi: str, proton: bool, add: bool, n_steps: int = 0) -> list[Channel]:
-    a, b = (_spectrum(lo), _spectrum(hi)) if add else (_spectrum(hi), _spectrum(lo))
-    s_dst = build_system(hi if add else lo, "sd", "usdb")
-    dst = b.basis
+def _two_j(spins: np.ndarray) -> np.ndarray:
+    return np.rint(2 * spins).astype(np.int64)
+
+
+def _strength(
+    src: Spectrum,
+    dst: Spectrum,
+    final_nucleus: str,
+    n_i: int,
+    *,
+    proton: bool = False,
+    vectors: np.ndarray | None = None,
+    initial_j2: np.ndarray | None = None,
+    **kw,
+) -> list[Channel]:
+    """Strength from the ``n_i`` lowest states of ``src`` (or ``vectors`` with ``initial_j2``)
+    into ``dst``'s basis, with the usdb Hamiltonian of ``final_nucleus`` there."""
+    inter = build_system(final_nucleus, "sd", "usdb").inter
     return one_nucleon_strength(
-        dst,
-        a.basis,
+        dst.basis,
+        src.basis,
         proton,
-        a.vectors[:N_INITIAL],
-        np.rint(2 * a.spins[:N_INITIAL]).astype(np.int64),
+        src.vectors[:n_i] if vectors is None else vectors,
+        _two_j(src.spins[:n_i]) if initial_j2 is None else initial_j2,
         lambda t: OnTheFlyOperator(t).matvec,
-        hamiltonian_operator(dst, s_dst.inter).matvec,
-        hamiltonian_operator(dst, j2_interaction(dst.space)).matvec,
+        hamiltonian_operator(dst.basis, inter).matvec,
+        hamiltonian_operator(dst.basis, j2_interaction(dst.basis.space)).matvec,
         NumpyBackend(),
-        initial_j2_matvec=hamiltonian_operator(a.basis, j2_interaction(a.basis.space)).matvec,
+        initial_j2_matvec=hamiltonian_operator(src.basis, j2_interaction(src.basis.space)).matvec,
+        **kw,
+    )
+
+
+def _add_neutron(low: Spectrum, high: Spectrum, n_i: int, **kw) -> list[Channel]:
+    """Neutron addition from the ``n_i`` lowest states of ``low`` (20Ne) into ``high``'s basis
+    (21Ne)."""
+    return _strength(low, high, "21Ne", n_i, **kw)
+
+
+def _run(lo: str, hi: str, proton: bool, add: bool, n_steps: int = 0) -> list[Channel]:
+    """Every final state of the dense spectrum resolved, from the N_INITIAL lowest states."""
+    a, b = (_spectrum(lo), _spectrum(hi)) if add else (_spectrum(hi), _spectrum(lo))
+    final = hi if add else lo
+    return _strength(
+        a,
+        b,
+        final,
+        N_INITIAL,
+        proton=proton,
         n_steps=n_steps,
         final=b.vectors,
-        final_j2=np.rint(2 * b.spins).astype(np.int64),
+        final_j2=_two_j(b.spins),
     )
 
 
@@ -125,11 +159,10 @@ def test_j_parts_sum_to_the_pivot_and_are_j_pure():
     t = transfer_tables(high.basis, low.basis, CREATE_N, [k], [0], [1.0])
     p = OnTheFlyOperator(t).matvec(low.vectors[:4])
     j2op = hamiltonian_operator(high.basis, j2_interaction(space))
-    ji2 = np.rint(2 * low.spins[:4]).astype(np.int64)
+    ji2 = _two_j(low.spins[:4])
     n_values = np.array([len(range(abs(x - 5), x + 6, 2)) for x in ji2])
     hb = high.basis
-    jmax = int(hb.protons.sub_m2.max() + hb.neutrons.sub_m2.max())
-    split = split_by_j(j2op.matvec, p, NumpyBackend(), n_values, (abs(hb.m2), jmax))
+    split = split_by_j(j2op.matvec, p, NumpyBackend(), n_values, (abs(hb.m2), _max_two_m(hb)))
     for r in range(4):
         parts = split.vectors[split.owner == r]
         np.testing.assert_allclose(parts.sum(axis=0), p[r], rtol=0, atol=1e-12)
@@ -145,24 +178,12 @@ def test_impure_initial_states_near_band_termination():
     """19O (3 neutrons) to 20O: J_i x j reaches past 20O's largest J. Initial states from
     Lanczos carry J impurity (here 1e-8 added by hand); the parts must still close."""
     low, high = _spectrum("19O"), _spectrum("20O")
-    s_hi = build_system("20O", "sd", "usdb")
     rng = np.random.default_rng(4)
     vecs = low.vectors[:6] + 1e-8 * rng.standard_normal((6, low.basis.dim))
     vecs /= np.linalg.norm(vecs, axis=1)[:, None]
-    ji2 = np.rint(2 * low.spins[:6]).astype(np.int64)
+    ji2 = _two_j(low.spins[:6])
     assert ji2.max() >= 9  # a 9/2+ among them: 9/2 + 5/2 = 7 > J_max(20O)
-    chans = one_nucleon_strength(
-        high.basis,
-        low.basis,
-        False,
-        vecs,
-        ji2,
-        lambda t: OnTheFlyOperator(t).matvec,
-        hamiltonian_operator(high.basis, s_hi.inter).matvec,
-        hamiltonian_operator(high.basis, j2_interaction(high.basis.space)).matvec,
-        NumpyBackend(),
-        initial_j2_matvec=hamiltonian_operator(low.basis, j2_interaction(low.basis.space)).matvec,
-    )
+    chans = _strength(low, high, "20O", 6, vectors=vecs, initial_j2=ji2)
     space = low.basis.space
     for i in range(6):
         st = State(vecs[i], low.basis, int(ji2[i]))
@@ -190,22 +211,8 @@ def test_remainder_equals_the_dense_strength_above_the_resolved_states():
     """With only the 10 lowest final states given, each J_f's remainder is the dense strength
     of all the other final states of that J_f (not just total minus resolved by construction)."""
     low, high = _spectrum("20Ne"), _spectrum("21Ne")
-    s_hi = build_system("21Ne", "sd", "usdb")
-    jf2_all = np.rint(2 * high.spins).astype(np.int64)
-    chans = one_nucleon_strength(
-        high.basis,
-        low.basis,
-        False,
-        low.vectors[:2],
-        np.rint(2 * low.spins[:2]).astype(np.int64),
-        lambda t: OnTheFlyOperator(t).matvec,
-        hamiltonian_operator(high.basis, s_hi.inter).matvec,
-        hamiltonian_operator(high.basis, j2_interaction(high.basis.space)).matvec,
-        NumpyBackend(),
-        initial_j2_matvec=hamiltonian_operator(low.basis, j2_interaction(low.basis.space)).matvec,
-        final=high.vectors[:10],
-        final_j2=jf2_all[:10],
-    )
+    jf2_all = _two_j(high.spins)
+    chans = _add_neutron(low, high, 2, final=high.vectors[:10], final_j2=jf2_all[:10])
     space = low.basis.space
     for orb in range(space.n_orbits):
         ref = addition_amplitudes(space, orb, False, low, high)
@@ -217,45 +224,17 @@ def test_remainder_equals_the_dense_strength_above_the_resolved_states():
 
 def test_a_wrong_initial_j_raises():
     low, high = _spectrum("20Ne"), _spectrum("21Ne")
-    s_hi = build_system("21Ne", "sd", "usdb")
     with pytest.raises(ValueError, match="initial_j2"):
-        one_nucleon_strength(
-            high.basis,
-            low.basis,
-            False,
-            low.vectors[:1],
-            np.array([4]),  # the ground state is 0+, not 2+
-            lambda t: OnTheFlyOperator(t).matvec,
-            hamiltonian_operator(high.basis, s_hi.inter).matvec,
-            hamiltonian_operator(high.basis, j2_interaction(high.basis.space)).matvec,
-            NumpyBackend(),
-            initial_j2_matvec=hamiltonian_operator(
-                low.basis, j2_interaction(low.basis.space)
-            ).matvec,
-        )
+        _add_neutron(low, high, 1, initial_j2=np.array([4]))  # the ground state is 0+, not 2+
 
 
 def test_converged_peaks_are_eigenstates_with_their_exact_strength():
     """Reorthogonalized strength functions: every Ritz value with a small residual is a final
     state of that J, and its weight is that state's exact strength (20Ne -> 21Ne, dense)."""
     low, high = _spectrum("20Ne"), _spectrum("21Ne")
-    s_hi = build_system("21Ne", "sd", "usdb")
-    jf2_all = np.rint(2 * high.spins).astype(np.int64)
-    chans = one_nucleon_strength(
-        high.basis,
-        low.basis,
-        False,
-        low.vectors[:1],
-        np.rint(2 * low.spins[:1]).astype(np.int64),
-        lambda t: OnTheFlyOperator(t).matvec,
-        hamiltonian_operator(high.basis, s_hi.inter).matvec,
-        hamiltonian_operator(high.basis, j2_interaction(high.basis.space)).matvec,
-        NumpyBackend(),
-        initial_j2_matvec=hamiltonian_operator(low.basis, j2_interaction(low.basis.space)).matvec,
-        n_steps=60,
-        reorthogonalize=True,
-        final=high.vectors,
-        final_j2=jf2_all,
+    jf2_all = _two_j(high.spins)
+    chans = _add_neutron(
+        low, high, 1, n_steps=60, reorthogonalize=True, final=high.vectors, final_j2=jf2_all
     )
     n_conv = 0
     for c in chans:
@@ -276,25 +255,6 @@ def _spectrum_at(nucleus: str, m2: int) -> Spectrum:
     b = s.basis
     basis = build_basis(b.space, b.protons.n_particles, b.neutrons.n_particles, m2=m2, parity=1)
     return all_states(basis, s.inter)
-
-
-def _add_neutron(low: Spectrum, high: Spectrum, n_i: int, **kw) -> list[Channel]:
-    """Neutron addition from the ``n_i`` lowest states of ``low`` into ``high``'s basis."""
-    s_hi = build_system("21Ne", "sd", "usdb")
-    space = low.basis.space
-    return one_nucleon_strength(
-        high.basis,
-        low.basis,
-        False,
-        low.vectors[:n_i],
-        np.rint(2 * low.spins[:n_i]).astype(np.int64),
-        lambda t: OnTheFlyOperator(t).matvec,
-        hamiltonian_operator(high.basis, s_hi.inter).matvec,
-        hamiltonian_operator(high.basis, j2_interaction(space)).matvec,
-        NumpyBackend(),
-        initial_j2_matvec=hamiltonian_operator(low.basis, j2_interaction(space)).matvec,
-        **kw,
-    )
 
 
 def test_an_orbit_with_too_small_j_for_the_m_change_raises():
@@ -321,7 +281,7 @@ def test_final_without_its_spins_raises(given):
     low, high = _spectrum("20Ne"), _spectrum("21Ne")
     kw = {
         "final": high.vectors[:3],
-        "final_j2": np.rint(2 * high.spins[:3]).astype(np.int64),
+        "final_j2": _two_j(high.spins[:3]),
     }
     with pytest.raises(ValueError, match="final_j2"):
         _add_neutron(low, high, 1, **{given: kw[given]})
@@ -332,7 +292,7 @@ def test_nan_channels_below_the_final_m_and_equal_totals_across_m():
     measured at both M has the same total reduced strength."""
     low = _spectrum_at("20Ne", 4)
     n_i = 2
-    ji2 = np.rint(2 * low.spins[:n_i]).astype(np.int64)
+    ji2 = _two_j(low.spins[:n_i])
     assert list(ji2) == [4, 8]  # 2+ and 4+
     space = low.basis.space
     by_m: dict[int, dict[tuple[int, int, int], float]] = {}
