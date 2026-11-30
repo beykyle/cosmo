@@ -22,10 +22,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 from cosmo_gpu.backend_cuda import DeviceArray
-from cosmo_gpu.basis import MBasis
-from cosmo_gpu.interaction import MSchemeInteraction
 from cosmo_gpu.onthefly import TablesOperator
-from cosmo_gpu.operator_tables import OperatorTables, hamiltonian_tables, jplus_tables
+from cosmo_gpu.operator_tables import OperatorTables
 
 WARP = 32
 UNCAPPED_THREADS = 128  # launch without a register cap (more than CAP_MAX_NVEC vectors)
@@ -401,14 +399,3 @@ class CudaOperator(TablesOperator):
         Y = (cp.empty if full else cp.zeros)((X.shape[0], self.tables.dst.dim))
         self.apply(X, Y)
         return Y
-
-
-def hamiltonian_cuda(basis: MBasis, inter: MSchemeInteraction) -> CudaOperator:
-    """H on ``basis`` on the GPU."""
-    return CudaOperator(hamiltonian_tables(basis, inter))
-
-
-def jplus_cuda(basis: MBasis) -> CudaOperator:
-    """J+ from ``basis`` (2M) to the basis with 2M + 2, on the GPU."""
-    tables, _ = jplus_tables(basis)
-    return CudaOperator(tables)

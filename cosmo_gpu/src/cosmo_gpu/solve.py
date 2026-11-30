@@ -21,7 +21,7 @@ import scipy.linalg as sla
 import scipy.sparse as sp
 from numpy.typing import NDArray
 
-from cosmo_gpu.backend import NumpyBackend, VectorBackend
+from cosmo_gpu.backend import Array, NumpyBackend, VectorBackend
 from cosmo_gpu.basis import MBasis, build_basis
 from cosmo_gpu.center_of_mass import cm_interaction, with_lawson
 from cosmo_gpu.cosmo_xml import CosmoSystem
@@ -29,8 +29,13 @@ from cosmo_gpu.distributed import RunOptions, slurm_world
 from cosmo_gpu.interaction import MSchemeInteraction, read_interaction, to_mscheme
 from cosmo_gpu.lanczos import SolverOptions, block_lanczos, cliff_warning
 from cosmo_gpu.modelspace import ModelSpace, load_hamiltonian_spec, load_model_space, parse_nucleus
-from cosmo_gpu.onthefly import OnTheFlyOperator, hamiltonian_operator, j_expectation, jplus_operator
-from cosmo_gpu.operator_tables import expand_to_csr, hamiltonian_tables
+from cosmo_gpu.onthefly import OnTheFlyOperator, j_expectation, jplus_operator
+from cosmo_gpu.operator_tables import (
+    OperatorTables,
+    expand_to_csr,
+    hamiltonian_tables,
+    jplus_tables,
+)
 from cosmo_gpu.operators import State
 from cosmo_gpu.snt import read_snt, read_snt_space
 from cosmo_gpu.truncation import OccupationRule, make_truncation, parse_rejection
@@ -346,18 +351,31 @@ def solve_system(
     return lev
 
 
-def _cm_expectation(basis: MBasis, vectors: NDArray[np.float64], gpu: bool) -> NDArray[np.float64]:
-    """``<O>`` of every row of ``vectors`` (on the device when the solve was)."""
+def device(
+    gpu: bool,
+) -> tuple[Callable[[OperatorTables], Any], VectorBackend, Callable[[NDArray[np.float64]], Array]]:
+    """Return the operator of a set of tables, the vector backend and a host-to-backend copy.
+
+    On the GPU (``gpu``, needs the ``gpu`` extra): ``CudaOperator``, ``CupyBackend`` and
+    ``cupy.asarray``; else the CPU kernel's ``OnTheFlyOperator``, ``NumpyBackend`` and
+    ``numpy.asarray``. The operator's type is ``Any`` because ``CudaOperator`` needs CuPy.
+    """
     if gpu:
         import cupy as cp
 
-        from cosmo_gpu.onthefly_cuda import hamiltonian_cuda
+        from cosmo_gpu.backend_cuda import CupyBackend
+        from cosmo_gpu.onthefly_cuda import CudaOperator
 
-        v = cp.asarray(vectors)
-        ov = hamiltonian_cuda(basis, cm_interaction(basis.space)).matvec(v)
-        return np.asarray(cp.asnumpy(cp.einsum("ij,ij->i", v, ov)), dtype=np.float64)
-    o = hamiltonian_operator(basis, cm_interaction(basis.space))
-    return np.asarray(np.einsum("ij,ij->i", vectors, o.matvec(vectors)), dtype=np.float64)
+        return CudaOperator, CupyBackend(), cp.asarray
+    return OnTheFlyOperator, NumpyBackend(), np.asarray
+
+
+def _cm_expectation(basis: MBasis, vectors: NDArray[np.float64], gpu: bool) -> NDArray[np.float64]:
+    """``<O>`` of every row of ``vectors`` (on the device when the solve was)."""
+    make, backend, to_device = device(gpu)
+    v = to_device(vectors)
+    ov = make(hamiltonian_tables(basis, cm_interaction(basis.space))).matvec(v)
+    return backend.to_host(np.einsum("ij,ij->i", v, ov))  # CuPy's einsum for device arrays
 
 
 def _solve_levels(
@@ -395,19 +413,12 @@ def _solve_levels(
     if warn:
         print(f"# WARNING: {warn}", file=sys.stderr)
     t0 = time.perf_counter()
-    H: Any
-    jop: Any
-    backend: VectorBackend
+    make, backend, _ = device(gpu)
+    H, jop = make(hamiltonian_tables(basis, inter)), make(jplus_tables(basis)[0])
     if gpu:
         import cupy as cp
 
-        from cosmo_gpu.backend_cuda import CupyBackend
-        from cosmo_gpu.onthefly_cuda import hamiltonian_cuda, jplus_cuda
-
-        H, jop, backend = hamiltonian_cuda(basis, inter), jplus_cuda(basis), CupyBackend()
         cp.cuda.Device().synchronize()
-    else:
-        H, jop, backend = hamiltonian_operator(basis, inter), jplus_operator(basis), NumpyBackend()
     t["build_tables"] = time.perf_counter() - t0
     t0 = time.perf_counter()
     res = block_lanczos(H.matvec, basis.dim, nev, backend, opts)

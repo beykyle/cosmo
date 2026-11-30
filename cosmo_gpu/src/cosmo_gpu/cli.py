@@ -21,8 +21,13 @@ from cosmo_gpu.interaction import MSchemeInteraction
 from cosmo_gpu.lanczos import SolverOptions, planned_basis
 from cosmo_gpu.modelspace import parse_nucleus
 from cosmo_gpu.one_nucleon import Channel, one_nucleon_strength
-from cosmo_gpu.onthefly import OnTheFlyOperator, hamiltonian_operator
-from cosmo_gpu.operator_tables import OperatorTables, hamiltonian_counts, jplus_counts
+from cosmo_gpu.onthefly import OnTheFlyOperator
+from cosmo_gpu.operator_tables import (
+    OperatorTables,
+    hamiltonian_counts,
+    hamiltonian_tables,
+    jplus_counts,
+)
 from cosmo_gpu.operators import (
     MatrixCache,
     State,
@@ -51,6 +56,7 @@ from cosmo_gpu.solve import (
     MatVecFn,
     SystemSetup,
     compute_levels,
+    device,
     setup_system,
     solve_system,
 )
@@ -335,29 +341,17 @@ def _device_ops(
     ``h_op`` is H on ``dst`` already built (the final solve's operator, same device): reused
     instead of building its tables a second time.
     """
-    if gpu:
-        import cupy as cp
+    make, backend, to_device = device(gpu)
 
-        from cosmo_gpu.backend_cuda import CupyBackend
-        from cosmo_gpu.onthefly_cuda import CudaOperator, hamiltonian_cuda
+    def h_on(b: MBasis, i: MSchemeInteraction) -> MatVecFn:
+        return make(hamiltonian_tables(b, i)).matvec  # type: ignore[no-any-return]
 
-        def op(b: MBasis, i: MSchemeInteraction) -> MatVecFn:
-            return hamiltonian_cuda(b, i).matvec
+    def factory(t: OperatorTables) -> MatVecFn:
+        return make(t).matvec  # type: ignore[no-any-return]
 
-        factory: Callable[[OperatorTables], MatVecFn] = lambda t: CudaOperator(t).matvec  # noqa: E731
-        backend: VectorBackend = CupyBackend()
-        copy: MatVecFn = cp.asarray
-    else:
-
-        def op(b: MBasis, i: MSchemeInteraction) -> MatVecFn:
-            return hamiltonian_operator(b, i).matvec
-
-        factory = lambda t: OnTheFlyOperator(t).matvec  # noqa: E731
-        backend = NumpyBackend()
-        copy = np.asarray
     j2i = j2_interaction(dst.space)
-    h = h_op.matvec if h_op is not None else op(dst, inter)
-    return backend, factory, h, op(dst, j2i), op(src, j2i), copy
+    h = h_op.matvec if h_op is not None else h_on(dst, inter)
+    return backend, factory, h, h_on(dst, j2i), h_on(src, j2i), to_device
 
 
 def _cmd_transfer(args: argparse.Namespace) -> int:
