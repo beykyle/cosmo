@@ -8,8 +8,6 @@ schedules ``prange`` statically.
 
 from __future__ import annotations
 
-import time
-
 import numba
 import numpy as np
 from numpy.typing import NDArray
@@ -51,20 +49,10 @@ def j_expectation(vectors: Array, jplus: Array, m2: int) -> NDArray[np.float64]:
     return j_from_squares(sq, _host(np.einsum("ij,ij->i", vectors, vectors)), m2)
 
 
-class OnTheFlyOperator:
-    """A linear operator from ``tables.src`` to ``tables.dst`` applied from its tables."""
+class TablesOperator:
+    """What the CPU and GPU operators share: ``tables``, the shape and ``apply``'s range rule."""
 
-    def __init__(self, tables: OperatorTables, n_chunks: int | None = None) -> None:
-        self.tables = tables
-        t = tables
-        nb = t.dst.n_blocks
-        if n_chunks is None:
-            n_chunks = CHUNKS_PER_THREAD * numba.get_num_threads()
-        n_chunks = max(1, min(n_chunks, nb))
-        cost = block_costs(t) if nb else np.zeros(0)
-        self.chunk_bounds = partition_blocks(cost, n_chunks) if nb else np.zeros(1, np.int64)
-        self.cost = float(cost.sum())
-        self.setup_seconds = 0.0
+    tables: OperatorTables
 
     @property
     def shape(self) -> tuple[int, int]:
@@ -75,6 +63,48 @@ class OnTheFlyOperator:
     def dim(self) -> int:
         """Destination dimension (equal to the source one for H)."""
         return self.tables.dst.dim
+
+    def _ranges(
+        self,
+        x_shape: tuple[int, ...],
+        y_shape: tuple[int, ...],
+        dst_range: tuple[int, int],
+        src_range: tuple[int, int] | None,
+    ) -> tuple[int, int, int, int, int, int]:
+        """Check ``apply``'s shapes; return ``(d0, d1, s0, s1, width, y0)``.
+
+        ``x`` holds the source blocks ``[s0, s1)`` (``width`` amplitudes); ``y`` holds the full
+        destination dimension (``y0 = 0``) or exactly the blocks ``[d0, d1)``, a shard whose
+        first amplitude is ``y0``.
+        """
+        dst, src = self.tables.dst, self.tables.src
+        d0, d1 = dst_range
+        s0, s1 = src_range if src_range is not None else (0, src.n_blocks)
+        width = int(src.block_offset[s1] - src.block_offset[s0])
+        shard = int(dst.block_offset[d1] - dst.block_offset[d0])
+        y_len = y_shape[1] if len(y_shape) == 2 else -1
+        if (
+            len(x_shape) != 2
+            or x_shape[1] != width
+            or y_shape[0] != x_shape[0]
+            or y_len not in (dst.dim, shard)
+        ):
+            msg = (
+                f"x must be (nvec, {width}) and y (nvec, {dst.dim}) or (nvec, {shard}); "
+                f"got {x_shape}, {y_shape}"
+            )
+            raise ValueError(msg)
+        y0 = int(dst.block_offset[d0]) if y_len == shard and y_len != dst.dim else 0
+        return d0, d1, s0, s1, width, y0
+
+
+class OnTheFlyOperator(TablesOperator):
+    """A linear operator from ``tables.src`` to ``tables.dst`` applied from its tables."""
+
+    def __init__(self, tables: OperatorTables) -> None:
+        self.tables = tables
+        n_chunks = max(1, min(CHUNKS_PER_THREAD * numba.get_num_threads(), tables.dst.n_blocks))
+        self.chunk_bounds = partition_blocks(block_costs(tables), n_chunks)
 
     def apply(
         self,
@@ -92,25 +122,9 @@ class OnTheFlyOperator:
         """
         t = self.tables
         dst, src = t.dst, t.src
-        d0, d1 = dst_range if dst_range is not None else (0, dst.n_blocks)
-        s0, s1 = src_range if src_range is not None else (0, src.n_blocks)
-        width = int(src.block_offset[s1] - src.block_offset[s0])
-        shard = int(dst.block_offset[d1] - dst.block_offset[d0])
-        y_len = y.shape[1] if y.ndim == 2 else -1
-        if (
-            x.ndim != 2
-            or x.shape[1] != width
-            or y.shape[0] != x.shape[0]
-            or y_len not in (dst.dim, shard)
-        ):
-            msg = (
-                f"x must be (nvec, {width}) and y (nvec, {dst.dim}) or (nvec, {shard}); "
-                f"got {x.shape}, {y.shape}"
-            )
-            raise ValueError(msg)
-        dst_offset = dst.block_offset
-        if y_len == shard and y_len != dst.dim:
-            dst_offset = dst.block_offset - dst.block_offset[d0]
+        dst_range = dst_range if dst_range is not None else (0, dst.n_blocks)
+        d0, d1, s0, s1, _, y0 = self._ranges(x.shape, y.shape, dst_range, src_range)
+        dst_offset = dst.block_offset - y0 if y0 else dst.block_offset
         apply_tables(
             self.chunk_bounds,
             dst_offset,
@@ -164,11 +178,8 @@ class OnTheFlyOperator:
 
 
 def hamiltonian_operator(basis: MBasis, inter: MSchemeInteraction) -> OnTheFlyOperator:
-    """H on ``basis`` from its tables (``setup_seconds`` records the table build)."""
-    t0 = time.perf_counter()
-    op = OnTheFlyOperator(hamiltonian_tables(basis, inter))
-    op.setup_seconds = time.perf_counter() - t0
-    return op
+    """H on ``basis`` from its tables."""
+    return OnTheFlyOperator(hamiltonian_tables(basis, inter))
 
 
 def jplus_operator(basis: MBasis) -> OnTheFlyOperator:

@@ -619,10 +619,9 @@ class TableCounts:
         """Bytes ``CudaOperator`` uploads for destination ``blocks`` (default: all).
 
         ``n_source_chunks`` > 0 is a distributed operator whose task list is split by source
-        owner (one task pointer per chunk plus dummies for the full list). Mirrors
-        ``CudaOperator.__init__``: per-block arrays of both bases, the owned tasks, jump
-        entries packed into one u64, couplings, same-species tables and one work item (two
-        int32) per 32 owned amplitudes.
+        owner (one task pointer per chunk). Mirrors ``CudaOperator.__init__``: per-block arrays
+        of both bases, the owned tasks, jump entries packed into one u64, couplings,
+        same-species tables and one work item (two int32) per 32 owned amplitudes.
         """
         dst, src = self.dst, self.src
         nb, nbs = dst.n_blocks, src.n_blocks
@@ -630,9 +629,7 @@ class TableCounts:
         sizes = dst.protons.sub_dim[dst.block_psub[sel]] * dst.neutrons.sub_dim[dst.block_nsub[sel]]
         items = int(((sizes + 31) // 32).sum())
         tasks = int(self.block_tasks[sel].sum())
-        task_bytes = 8 * (nb + 1) + 17 * tasks
-        if n_source_chunks:
-            task_bytes += 4 * 4 + 1 + 8 * (nb + 1) * n_source_chunks
+        task_bytes = 8 * (nb + 1) * max(n_source_chunks, 1) + 17 * tasks
         per_block = 8 * (nb + 1) + 8 * nb + 8 * (nbs + 1) + 4 * nbs
         sub = 8 * (dst.protons.n_sub + dst.neutrons.n_sub + src.neutrons.n_sub)
         jumps = 8 * (self.n_jump_tables + self.n_jump_rows + self.n_jump_entries)

@@ -1,10 +1,11 @@
-"""Numba kernel of the on-the-fly matvec ``y = O x`` from operator tables (design plan ABI).
+"""Numba kernel of the on-the-fly matvec ``y = O x`` from operator tables.
 
-Contract (``docs/design-plan.md``, "Kernel ABI"): gather only, every output amplitude is
-written by one thread; tasks whose source block lies outside ``[src_first, src_last)`` are
-skipped; ``accumulate=False`` overwrites the owned destination range, ``True`` adds to it; ``y``
-outside ``[dst_first, dst_last)`` is untouched. ``x`` holds only the source blocks
-``src_first .. src_last - 1`` (its column 0 is ``src_block_offset[src_first]``).
+The kernel ABI, shared with the CUDA kernel (``onthefly_cuda``): gather only, every output
+amplitude is written by one thread; tasks whose source block lies outside
+``[src_first, src_last)`` are skipped; ``accumulate=False`` overwrites the owned destination
+range, ``True`` adds to it; ``y`` outside ``[dst_first, dst_last)`` is untouched. ``x`` holds
+only the source blocks ``src_first .. src_last - 1`` (its column 0 is
+``src_block_offset[src_first]``).
 """
 
 from __future__ import annotations
