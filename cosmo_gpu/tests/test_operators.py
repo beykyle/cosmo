@@ -16,7 +16,6 @@ from cosmo_gpu.operators import (
     MatrixCache,
     State,
     coupled_density,
-    creation_matrix,
     e2,
     expectation,
     gamow_teller,
@@ -30,7 +29,7 @@ from cosmo_gpu.operators import (
 )
 
 from .reference import hamiltonian_csr, j_expectation, jplus_csr
-from .reference_sf import spectroscopic_factor
+from .reference_sf import creation_matrix, spectroscopic_factor
 
 SUM_TOL = 1e-10
 

@@ -133,10 +133,12 @@ def test_one_nucleon_on_the_gpu_equals_cpu():
     """Pivots, J split, strength functions and resolved amplitudes on the device."""
     from cosmo_gpu.backend import NumpyBackend
     from cosmo_gpu.backend_cupy import CupyBackend
+    from cosmo_gpu.center_of_mass import j2_interaction
     from cosmo_gpu.one_nucleon import one_nucleon_strength
     from cosmo_gpu.onthefly import OnTheFlyOperator, hamiltonian_operator
     from cosmo_gpu.onthefly_cuda import CudaOperator, hamiltonian_cuda
-    from cosmo_gpu.spectroscopy import all_states, j2_interaction
+
+    from .reference_spectroscopy import all_states
 
     lo, hi = build_system("20Ne"), build_system("21Ne")
     a, b = all_states(lo.basis, lo.inter), all_states(hi.basis, hi.inter)

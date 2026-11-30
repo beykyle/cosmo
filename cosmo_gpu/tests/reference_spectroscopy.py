@@ -1,4 +1,4 @@
-"""Every state of a small space: dense diagonalization of H + alpha J^2.
+"""Every state of a small space: dense diagonalization of H + alpha J^2 (a test reference).
 
 For M-scheme dimensions up to a few times 10^4 (two D x D float64 arrays: 31 GB at
 D = 44,133) the whole spectrum is in reach of LAPACK (CPU) or cuSOLVER through CuPy (GPU).
@@ -19,18 +19,14 @@ import scipy.sparse as sp
 from numpy.typing import NDArray
 
 from cosmo_gpu.basis import MBasis
-from cosmo_gpu.center_of_mass import pair_interaction
+from cosmo_gpu.center_of_mass import j2_interaction
 from cosmo_gpu.interaction import MSchemeInteraction
 from cosmo_gpu.modelspace import ModelSpace
 from cosmo_gpu.onthefly import OnTheFlyOperator, hamiltonian_operator
 from cosmo_gpu.operator_tables import expand_to_csr, hamiltonian_tables, jplus_tables
-from cosmo_gpu.operators import (
-    MatrixCache,
-    State,
-    creation_matrix,
-    reduced_matrix_element,
-    wigner_eckart,
-)
+from cosmo_gpu.operators import MatrixCache, State, reduced_matrix_element, wigner_eckart
+
+from .reference_sf import creation_matrix
 
 #: Largest dense solve cuSOLVER takes here: syevd fails with CUSOLVER_STATUS_INVALID_VALUE at
 #: D = 44,133 (25Mg sd, H200; 28,503 runs, in 233 s against 2,592 s on 32 CPU cores).
@@ -59,28 +55,6 @@ def _jplus_csr(basis: MBasis) -> sp.csr_matrix:
     """J+ from ``basis`` to the basis with 2M + 2, as a sparse matrix."""
     tables, _ = jplus_tables(basis)
     return expand_to_csr(tables)
-
-
-def j2_interaction(space: ModelSpace) -> MSchemeInteraction:
-    """``J^2 = sum_i j_i^2 + 2 sum_{i<j} j_i . j_j`` as a pn m-scheme operator.
-
-    ``j_i . j_j = jz jz' + (j+ j-' + j- j+')/2``; applied on the fly (``hamiltonian_operator``)
-    it acts on one basis in one parallel kernel.
-    """
-    nm = space.n_morbits
-    orbit, m2, j2 = space.morb_orbit, space.morb_m2, space.morb_j2
-    jz = np.diag(m2 / 2.0)
-    jp = np.zeros((nm, nm))  # <c| j+ |a>
-    for a in range(nm - 1):
-        if orbit[a] == orbit[a + 1]:
-            jp[a + 1, a] = np.sqrt((j2[a] * (j2[a] + 2) - m2[a] * (m2[a] + 2)) / 4.0)
-    jm = jp.T
-    F = 2.0 * (
-        np.einsum("ca,db->cdab", jz, jz)
-        + 0.5 * (np.einsum("ca,db->cdab", jp, jm) + np.einsum("ca,db->cdab", jm, jp))
-    )
-    spe = (j2 / 2.0) * (j2 / 2.0 + 1.0)
-    return pair_interaction(space, spe.astype(np.float64), F)
 
 
 def _separate_j(

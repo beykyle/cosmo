@@ -107,9 +107,6 @@ eigenvectors.
 Too small a basis makes restarts stall: each restart must leave room for at least two new
 blocks, and the code warns before a run that would not.
 
-For a small space every state can be found by direct diagonalization instead (see
-{doc}`observables`).
-
 ## Prior art
 
 KSHELL {cite:p}`kshell` and BIGSTICK {cite:p}`bigstick` use the same proton × neutron

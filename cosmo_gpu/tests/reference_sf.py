@@ -1,5 +1,7 @@
 """Spectroscopic factors one pair of states at a time: the CoSMo-validated reference.
 
+``creation_matrix`` is ``a+_(j, m)`` between two bases, applied from its transfer tables.
+
 ``spectroscopic_factor`` computes ``S = |<f||a+_j||i>|^2 / (2 J_f + 1)`` from one m-scheme
 matrix element and J+ ladders (``operators.reduced_matrix_element``). It is checked against
 CoSMo's XSHLSF (``test_cosmo_ops.py``) and the ``transfer`` command's S against it
@@ -8,10 +10,22 @@ CoSMo's XSHLSF (``test_cosmo_ops.py``) and the ``transfer`` command's S against 
 
 from __future__ import annotations
 
+import numpy as np
+
 from cosmo_gpu.basis import MBasis
 from cosmo_gpu.modelspace import ModelSpace
 from cosmo_gpu.onthefly import OnTheFlyOperator
-from cosmo_gpu.operators import MatrixCache, State, creation_matrix, reduced_matrix_element
+from cosmo_gpu.operator_tables import CREATE_N, CREATE_P, transfer_tables
+from cosmo_gpu.operators import MatrixCache, State, reduced_matrix_element
+
+
+def creation_matrix(
+    space: ModelSpace, orbit: int, m2: int, proton: bool, dst: MBasis, src: MBasis
+) -> OnTheFlyOperator:
+    """``a+_(orbit, m2)`` for one species from ``src`` to ``dst``, applied from its tables."""
+    k = int(np.flatnonzero((space.morb_orbit == orbit) & (space.morb_m2 == m2))[0])
+    kind = CREATE_P if proton else CREATE_N
+    return OnTheFlyOperator(transfer_tables(dst, src, kind, [k], [0], [1.0]))
 
 
 def spectroscopic_factor(

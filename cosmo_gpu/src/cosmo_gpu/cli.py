@@ -19,7 +19,7 @@ from numpy.typing import NDArray
 
 from cosmo_gpu.backend import Array, NumpyBackend, VectorBackend
 from cosmo_gpu.basis import MBasis, build_basis
-from cosmo_gpu.center_of_mass import cm_interaction, with_lawson
+from cosmo_gpu.center_of_mass import cm_interaction, j2_interaction, with_lawson
 from cosmo_gpu.cosmo_xml import CosmoSystem, read_cosmo_xml
 from cosmo_gpu.distributed import RunOptions, slurm_world
 from cosmo_gpu.interaction import MSchemeInteraction, read_interaction, to_mscheme
@@ -66,7 +66,6 @@ from cosmo_gpu.plan import (
     usable_bytes,
 )
 from cosmo_gpu.snt import read_snt, read_snt_space
-from cosmo_gpu.spectroscopy import j2_interaction
 from cosmo_gpu.strength import lanczos_strength
 from cosmo_gpu.truncation import OccupationRule, make_truncation, parse_hw, parse_rejection
 

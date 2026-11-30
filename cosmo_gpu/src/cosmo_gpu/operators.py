@@ -31,8 +31,6 @@ from cosmo_gpu.interaction import clebsch_gordan
 from cosmo_gpu.modelspace import ModelSpace
 from cosmo_gpu.onthefly import OnTheFlyOperator
 from cosmo_gpu.operator_tables import (
-    CREATE_N,
-    CREATE_P,
     CX_NP,
     CX_PN,
     jplus_tables,
@@ -334,15 +332,6 @@ def tensor_matrix(op: Tensor, q2: int, dst: MBasis, src: MBasis) -> OnTheFlyOper
     return OnTheFlyOperator(
         transfer_tables(dst, src, kind, idx[:, 0], idx[:, 1], mp[idx[:, 0], idx[:, 1]])
     )
-
-
-def creation_matrix(
-    space: ModelSpace, orbit: int, m2: int, proton: bool, dst: MBasis, src: MBasis
-) -> OnTheFlyOperator:
-    """``a+_(orbit, m2)`` for one species from ``src`` to ``dst``, applied from its tables."""
-    k = int(np.flatnonzero((space.morb_orbit == orbit) & (space.morb_m2 == m2))[0])
-    kind = CREATE_P if proton else CREATE_N
-    return OnTheFlyOperator(transfer_tables(dst, src, kind, [k], [0], [1.0]))
 
 
 def ladder_up(state: State, cache: MatrixCache | None = None) -> State:

@@ -8,11 +8,12 @@ import numpy as np
 import pytest
 
 from cosmo_gpu.backend import NumpyBackend
+from cosmo_gpu.center_of_mass import j2_interaction
 from cosmo_gpu.one_nucleon import Channel, one_nucleon_strength
 from cosmo_gpu.onthefly import OnTheFlyOperator, hamiltonian_operator
 from cosmo_gpu.operators import State, expectation, number
-from cosmo_gpu.spectroscopy import Spectrum, addition_amplitudes, all_states, j2_interaction
 
+from .reference_spectroscopy import Spectrum, addition_amplitudes, all_states
 from .systems import build_system
 
 N_INITIAL = 3

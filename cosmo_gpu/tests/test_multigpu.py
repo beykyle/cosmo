@@ -265,6 +265,7 @@ def test_distributed_one_nucleon_matches_single_gpu(comm):
     ranks: pivots, J split, strength functions; totals and Lanczos energies as on one GPU."""
     from cosmo_gpu.backend_cupy import CupyBackend
     from cosmo_gpu.basis import build_basis
+    from cosmo_gpu.center_of_mass import j2_interaction
     from cosmo_gpu.distributed import DistributedBackend, cost_layout
     from cosmo_gpu.distributed_cuda import distributed_cuda_operator
     from cosmo_gpu.lanczos import block_lanczos
@@ -272,7 +273,6 @@ def test_distributed_one_nucleon_matches_single_gpu(comm):
     from cosmo_gpu.one_nucleon import one_nucleon_strength
     from cosmo_gpu.onthefly_cuda import CudaOperator, hamiltonian_cuda
     from cosmo_gpu.operator_tables import hamiltonian_tables
-    from cosmo_gpu.spectroscopy import j2_interaction
     from cosmo_gpu.truncation import make_truncation
 
     space = load_model_space("spsdpf")

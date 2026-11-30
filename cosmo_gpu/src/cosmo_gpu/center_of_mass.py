@@ -1,4 +1,4 @@
-"""Center-of-mass Hamiltonian and the Lawson term.
+"""Center-of-mass Hamiltonian, the Lawson term, and J^2 as an m-scheme interaction.
 
 In oscillator units (lengths in b, momenta in hbar/b, energies in hbar omega)
 
@@ -265,3 +265,25 @@ def with_lawson(inter: MSchemeInteraction, space: ModelSpace, beta_cm: float) ->
     if beta_cm == 0.0:
         return inter
     return add_scaled(inter, cm_interaction(space), beta_cm)
+
+
+def j2_interaction(space: ModelSpace) -> MSchemeInteraction:
+    """``J^2 = sum_i j_i^2 + 2 sum_{i<j} j_i . j_j`` as a pn m-scheme operator.
+
+    ``j_i . j_j = jz jz' + (j+ j-' + j- j+')/2``; applied on the fly (``hamiltonian_operator``)
+    it acts on one basis in one parallel kernel.
+    """
+    nm = space.n_morbits
+    orbit, m2, j2 = space.morb_orbit, space.morb_m2, space.morb_j2
+    jz = np.diag(m2 / 2.0)
+    jp = np.zeros((nm, nm))  # <c| j+ |a>
+    for a in range(nm - 1):
+        if orbit[a] == orbit[a + 1]:
+            jp[a + 1, a] = np.sqrt((j2[a] * (j2[a] + 2) - m2[a] * (m2[a] + 2)) / 4.0)
+    jm = jp.T
+    F = 2.0 * (
+        np.einsum("ca,db->cdab", jz, jz)
+        + 0.5 * (np.einsum("ca,db->cdab", jp, jm) + np.einsum("ca,db->cdab", jm, jp))
+    )
+    spe = (j2 / 2.0) * (j2 / 2.0 + 1.0)
+    return pair_interaction(space, spe.astype(np.float64), F)
