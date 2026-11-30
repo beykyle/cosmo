@@ -115,11 +115,11 @@ def test_cuda_transfer_matches_cpu(kind_name: str):
     kind = getattr(ot, kind_name)
     space = load_model_space("spsdpf")
     z, n = 10, 10  # 20Ne in a coreless space, 0hw+ to 1hw-: the terms must change parity
-    src = build_basis(space, z, n, 0, 1, make_truncation(space, z, n, (0, 0)))
+    src = build_basis(space, z, n, m2=0, parity=1, truncation=make_truncation(space, z, n, (0, 0)))
     dz, dn = ot.TRANSFER_DELTA[kind]
     z2, n2 = z + dz, n + dn
     trunc = make_truncation(space, z2, n2, (1, 1))
-    dst = build_basis(space, z2, n2, 1 if dz + dn else 0, -1, trunc)
+    dst = build_basis(space, z2, n2, m2=1 if dz + dn else 0, parity=-1, truncation=trunc)
     rng = np.random.default_rng(3)
     par = space.orbit_parity[space.morb_orbit]
     odd, even = np.flatnonzero(par < 0), np.flatnonzero(par > 0)

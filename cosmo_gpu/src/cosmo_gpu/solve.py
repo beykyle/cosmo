@@ -191,9 +191,9 @@ def setup_system(
     nucleus: str,
     space_name: str | None,
     hamiltonian: str | None,
-    parity: int | None = None,
-    m2: int | None = None,
     *,
+    m2: int | None = None,
+    parity: int | None = None,
     cosmo_float32: bool = False,
     hw: tuple[int, int] | None = None,
     rejections: tuple[str, ...] = (),
@@ -250,7 +250,7 @@ def setup_system(
     if parity is None and len(set(space.orbit_parity.tolist())) > 1:
         msg = f"valence space {space.name} mixes parities: give parity +1 or -1 (--parity)"
         raise ValueError(msg)
-    basis = build_basis(space, zv, nv, m2, parity, trunc)
+    basis = build_basis(space, zv, nv, m2=m2, parity=parity, truncation=trunc)
     if basis.dim == 0:
         msg = "the basis is empty: this parity/truncation admits no configuration"
         raise ValueError(msg)
@@ -264,9 +264,9 @@ def compute_levels(
     space_name: str | None,
     hamiltonian: str | None,
     nev: int = 10,
-    parity: int | None = None,
-    m2: int | None = None,
     *,
+    m2: int | None = None,
+    parity: int | None = None,
     cosmo_float32: bool = False,
     hw: tuple[int, int] | None = None,
     rejections: tuple[str, ...] = (),
@@ -311,8 +311,8 @@ def compute_levels(
         nucleus,
         space_name,
         hamiltonian,
-        parity,
-        m2,
+        m2=m2,
+        parity=parity,
         cosmo_float32=cosmo_float32,
         hw=hw,
         rejections=rejections,

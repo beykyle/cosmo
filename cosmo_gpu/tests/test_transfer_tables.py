@@ -50,7 +50,7 @@ def _assert_equal(dst: MBasis, src: MBasis, kind: int, seed: int = 0) -> None:
 
 
 def _sd(z: int, n: int, m2: int) -> MBasis:
-    return build_basis(load_model_space("sd"), z, n, m2)
+    return build_basis(load_model_space("sd"), z, n, m2=m2)
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -73,7 +73,7 @@ def test_truncated_parity_changing_bases(kind):
     and the operator changes parity; every kind gives a nonzero operator here."""
     space = load_model_space("spsdpf")
     z, n = 10, 10
-    src = build_basis(space, z, n, None, 1, make_truncation(space, z, n, (0, 0)))
+    src = build_basis(space, z, n, parity=1, truncation=make_truncation(space, z, n, (0, 0)))
     dz, dn = TRANSFER_DELTA[kind]
     z2, n2 = z + dz, n + dn
     par = space.orbit_parity[space.morb_orbit]
@@ -85,7 +85,9 @@ def test_truncated_parity_changing_bases(kind):
     a = a.astype(np.int32)
     v = rng.standard_normal(len(c))
     for m2 in (src.m2 - 1, src.m2 + 1) if dz + dn else (src.m2,):
-        dst = build_basis(space, z2, n2, m2, -1, make_truncation(space, z2, n2, (1, 1)))
+        dst = build_basis(
+            space, z2, n2, m2=m2, parity=-1, truncation=make_truncation(space, z2, n2, (1, 1))
+        )
         assert dst.dim > 0
         ref = transfer_operator(dst, src, TransferTerms(kind, c, a, v))
         got = expand_to_csr(transfer_tables(dst, src, kind, c, a, v))

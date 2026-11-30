@@ -274,7 +274,7 @@ def test_converged_peaks_are_eigenstates_with_their_exact_strength():
 def _spectrum_at(nucleus: str, m2: int) -> Spectrum:
     s = build_system(nucleus, "sd", "usdb")
     b = s.basis
-    basis = build_basis(b.space, b.protons.n_particles, b.neutrons.n_particles, m2, 1)
+    basis = build_basis(b.space, b.protons.n_particles, b.neutrons.n_particles, m2=m2, parity=1)
     return all_states(basis, s.inter)
 
 
@@ -306,7 +306,7 @@ def test_an_orbit_with_too_small_j_for_the_m_change_raises():
         energies=np.zeros(0),
         spins=np.zeros(0),
         vectors=np.zeros((0, 0)),
-        basis=build_basis(space, b.protons.n_particles, b.neutrons.n_particles, 5, 1),
+        basis=build_basis(space, b.protons.n_particles, b.neutrons.n_particles, m2=5, parity=1),
     )
     first = next(o.name for o in space.orbits if o.j2 < 5)  # d3/2 in this space's order
     with pytest.raises(ValueError, match=f"orbit {first} "):
