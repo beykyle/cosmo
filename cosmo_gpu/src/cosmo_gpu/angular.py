@@ -101,6 +101,16 @@ def jplus_coefficient(j2: int, m2: int) -> float:
     return sqrt((j2 * (j2 + 2) - m2 * (m2 + 2)) / 4.0)
 
 
+def jplus_matrix(space: ModelSpace) -> NDArray[np.float64]:
+    """Single-particle m-scheme matrix ``<c| j+ |a>`` (m-orbits of one orbit are consecutive)."""
+    orbit, m2, j2 = space.morb_orbit, space.morb_m2, space.morb_j2
+    jp = np.zeros((space.n_morbits, space.n_morbits))
+    for a in range(space.n_morbits - 1):
+        if orbit[a] == orbit[a + 1]:
+            jp[a + 1, a] = jplus_coefficient(int(j2[a]), int(m2[a]))
+    return jp
+
+
 def same_spin(ms2_a: int, ms2_b: int) -> float:
     """Spin factor of a spin-independent operator in ``ls_matrix``: 1 if the projections agree."""
     return 1.0 if ms2_a == ms2_b else 0.0

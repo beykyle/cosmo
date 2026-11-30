@@ -37,7 +37,7 @@ from math import pi, sqrt
 import numpy as np
 from numpy.typing import NDArray
 
-from cosmo_gpu.angular import gaunt, jplus_coefficient, ls_matrix
+from cosmo_gpu.angular import gaunt, jplus_matrix, ls_matrix, same_spin
 from cosmo_gpu.interaction import ZERO_TOL, MSchemeInteraction
 from cosmo_gpu.modelspace import ModelSpace, Orbit, orbit_name
 
@@ -64,9 +64,6 @@ def position_matrices(space: ModelSpace) -> list[NDArray[np.float64]]:
     def radial(a: int, b: int) -> float:
         return radial_r1(orb[a].n, orb[a].l, orb[b].n, orb[b].l)
 
-    def same_spin(sa: int, sb: int) -> float:
-        return 1.0 if sa == sb else 0.0
-
     def component(q: int) -> NDArray[np.float64]:
         def orbital(la: int, ma: int, lb: int, mb: int) -> float:
             return gaunt(la, ma, 1, q, lb, mb)
@@ -88,9 +85,12 @@ def _pair_operator(space: ModelSpace) -> NDArray[np.float64]:
     return F * (1.0 - de[:, None, :, None] * de[None, :, None, :])
 
 
-def _missing_orbits(space: ModelSpace) -> list[str]:
-    """Return the orbits of occupied oscillator shells (up to the highest) the space lacks."""
-    have = {(o.n, o.l, o.j2) for o in space.orbits}
+def _missing_orbits(space: ModelSpace, core: set[tuple[int, int, int]]) -> list[str]:
+    """Return the orbits of occupied oscillator shells (up to the highest) the space lacks.
+
+    Orbits of the ``core`` ((n, l, 2j) keys) are not missing.
+    """
+    have = {(o.n, o.l, o.j2) for o in space.orbits} | core
     top = max(2 * o.n + o.l for o in space.orbits)
     return [
         f"{orbit_name((big_n - l) // 2, l, j2)}/2"
@@ -136,8 +136,13 @@ def core_orbits(space: ModelSpace, proton: bool) -> list[Orbit]:
     return out
 
 
-def _core_fold(space: ModelSpace) -> NDArray[np.float64]:
-    """One-body diagonal of O per valence m-orbit, core-valence pairs folded over the core.
+def _core_fold(
+    space: ModelSpace, cores: dict[bool, list[Orbit]]
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """One-body diagonal of O per valence m-orbit (core folded in) and the valence pair operator.
+
+    Both come from one ``_pair_operator`` build on core + valence orbits: the core-valence pairs
+    are folded over the filled ``cores``, and the valence block is the valence pair operator.
 
     Raises
     ------
@@ -145,18 +150,17 @@ def _core_fold(space: ModelSpace) -> NDArray[np.float64]:
         If the fold has an off-diagonal part (a core shape this code does not expect).
     """
     e = np.array([2 * o.n + o.l for o in space.orbits])[space.morb_orbit].astype(np.float64)
-    cores = {True: core_orbits(space, True), False: core_orbits(space, False)}
     union = {(o.n, o.l, o.j2): o for c in cores.values() for o in c}
     ext = ModelSpace(f"{space.name}+core", (*union.values(), *space.orbits), 0, 0)
     n_core = ext.n_morbits - space.n_morbits
     F = _pair_operator(ext)
     v = np.arange(n_core, ext.n_morbits)
+    core_keys = [(o.n, o.l, o.j2) for o in (ext.orbits[k] for k in ext.morb_orbit[:n_core])]
     fold = np.zeros((2, space.n_morbits, space.n_morbits))  # species of the valence nucleon
     for s, proton in enumerate((True, False)):
         for other in (True, False):
-            names = {(o.n, o.l, o.j2) for o in cores[other]}
-            sel = [k for k in range(n_core) if _key(ext, k) in names]
-            for c in sel:
+            keys = {(o.n, o.l, o.j2) for o in cores[other]}
+            for c in (k for k in range(n_core) if core_keys[k] in keys):
                 fold[s] += F[c, v][:, c, v]  # direct <c v|f|c v'>
                 if other == proton:
                     fold[s] -= F[c, v][:, v, c]  # exchange
@@ -168,13 +172,8 @@ def _core_fold(space: ModelSpace) -> NDArray[np.float64]:
     if np.abs(diag[0] - diag[1]).max() > 1e-12:
         msg = f"{space.name}: proton and neutron cores differ; O would differ by species"
         raise NotImplementedError(msg)
-    out: NDArray[np.float64] = e + diag[0]
-    return out
-
-
-def _key(space: ModelSpace, k: int) -> tuple[int, int, int]:
-    o = space.orbits[space.morb_orbit[k]]
-    return (o.n, o.l, o.j2)
+    valence = F[n_core:, n_core:, n_core:, n_core:]  # the core orbits come first
+    return e + diag[0], valence
 
 
 def cm_interaction(space: ModelSpace) -> MSchemeInteraction:
@@ -187,23 +186,15 @@ def cm_interaction(space: ModelSpace) -> MSchemeInteraction:
                 "and O is off by a constant",
                 stacklevel=2,
             )
-    missing = [m for m in _missing_orbits(space) if not _in_core(space, m)]
+    cores = {p: core_orbits(space, p) for p in (True, False)}
+    missing = _missing_orbits(space, {(o.n, o.l, o.j2) for c in cores.values() for o in c})
     if missing:
         warnings.warn(
             f"{space.name} lacks {', '.join(missing)} of its oscillator shells: the "
             "center-of-mass motion is not separable there, and N_cm is only approximate",
             stacklevel=2,
         )
-    spe = _core_fold(space)
-    return _pair_interaction(space, spe, _pair_operator(space))
-
-
-def _in_core(space: ModelSpace, name: str) -> bool:
-    """Whether an orbit named like ``_missing_orbits`` output ("0s1/2") is a core orbit."""
-    if not (space.core_z or space.core_n):
-        return False
-    core = {f"{orbit_name(o.n, o.l, o.j2)}/2" for p in (True, False) for o in core_orbits(space, p)}
-    return name in core
+    return _pair_interaction(space, *_core_fold(space, cores))
 
 
 def _pair_interaction(
@@ -215,7 +206,6 @@ def _pair_interaction(
     pair operator for distinguishable particles (a, c: particle 1).
     """
     nm = space.n_morbits
-    e = spe
     W = F - F.transpose(0, 1, 3, 2)  # antisymmetrized like-particle <c1 c2|O|a1 a2>
     upper = np.triu(np.ones((nm, nm), dtype=bool), k=1)
     keep = (np.abs(W) > ZERO_TOL) & upper[:, :, None, None] & upper[None, None, :, :]
@@ -224,7 +214,7 @@ def _pair_interaction(
     idx = np.argwhere(np.abs(F) > ZERO_TOL)  # (cp, cn, ap, an)
     pn = np.ascontiguousarray(idx[:, [0, 2, 1, 3]], dtype=np.int32)  # -> (cp, ap, cn, an)
     pn_v = F[idx[:, 0], idx[:, 1], idx[:, 2], idx[:, 3]].astype(np.float64)
-    return MSchemeInteraction(e, e.copy(), like, like_v, like.copy(), like_v.copy(), pn, pn_v)
+    return MSchemeInteraction(spe, spe.copy(), like, like_v, like.copy(), like_v.copy(), pn, pn_v)
 
 
 def _merge(
@@ -273,13 +263,9 @@ def j2_interaction(space: ModelSpace) -> MSchemeInteraction:
     ``j_i . j_j = jz jz' + (j+ j-' + j- j+')/2``; applied on the fly (``hamiltonian_operator``)
     it acts on one basis in one parallel kernel.
     """
-    nm = space.n_morbits
-    orbit, m2, j2 = space.morb_orbit, space.morb_m2, space.morb_j2
+    m2, j2 = space.morb_m2, space.morb_j2
     jz = np.diag(m2 / 2.0)
-    jp = np.zeros((nm, nm))  # <c| j+ |a>
-    for a in range(nm - 1):
-        if orbit[a] == orbit[a + 1]:
-            jp[a + 1, a] = jplus_coefficient(int(j2[a]), int(m2[a]))
+    jp = jplus_matrix(space)  # <c| j+ |a>
     jm = jp.T
     F = 2.0 * (
         np.einsum("ca,db->cdab", jz, jz)
