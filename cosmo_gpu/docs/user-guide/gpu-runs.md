@@ -1,7 +1,7 @@
 # Large runs on GPUs
 
 Spaces beyond a few million states are best run on GPUs. This page covers one GPU, several GPUs
-under Slurm, checkpoints and warm starts, and how to check beforehand with `cosmo-gpu plan`
+under Slurm, checkpoints, and how to check beforehand with `cosmo-gpu plan`
 whether a run fits.
 
 GPU runs need the `gpu` extra. On a cluster, create a separate environment for it once, on the
@@ -74,7 +74,7 @@ in the marked block of each, and submit from `cosmo_gpu/`:
 
 ```console
 $ sbatch --gpus-per-node=8 --ntasks-per-node=8 slurm/levels.sb CKPT_DIR \
-    56Ni fp gx1a -n 10 --start-rejection 0f5,1p3,1p1:pn:0:5 --max-restarts 20000
+    56Ni fp gx1a -n 10 --max-restarts 20000
 ```
 
 ## Checkpoints
@@ -91,19 +91,6 @@ cannot be loaded (damaged, or written by another code version) it stops with the
 remove them or choose another directory. Checkpoints are
 large, about one vector's share per kept Lanczos vector on each GPU, so keep the hourly default
 unless the job is short of time.
-
-## Warm starts
-
-A random start spends many matvecs just finding the low-lying states. A warm start instead
-begins from the lowest states of a smaller truncation of the same space, given with
-`--start-hw` or `--start-rejection`:
-
-```console
-$ cosmo-gpu levels 24Mg spsdpf fsu9 --parity -1 --hw 1:3 --start-hw 1:1 --matvec gpu
-```
-
-The start vectors get a 10% random admixture so that states of every $J$ remain reachable.
-When warm-starting a new kind of problem, compare with a random start on a small case first.
 
 ## Planning a run: `cosmo-gpu plan`
 

@@ -21,9 +21,7 @@ import json
 import os
 import secrets
 import time
-from collections.abc import Callable
 from pathlib import Path
-from typing import TypeVar
 
 import numpy as np
 from numpy.typing import NDArray
@@ -42,8 +40,6 @@ from cosmo_gpu.distributed import (
 )
 from cosmo_gpu.interaction import MSchemeInteraction
 from cosmo_gpu.lanczos import LanczosState, SolverOptions
-
-W = TypeVar("W")
 
 
 def _host(row: Array) -> NDArray[np.float64]:
@@ -94,7 +90,7 @@ def run_fingerprint(
 
     It covers the basis (down to the order of the determinants), the Hamiltonian, the rank
     count, the Lanczos sizes and, with ``opts``, the settings that change the solver's path
-    (tolerance, convergence criterion, ``n_keep``, warm start); the shard layout, known only
+    (tolerance, convergence criterion, ``n_keep``); the shard layout, known only
     after the tables are built, is checked from the metadata at load. Checkpoint files carry
     it in their names, so a run only ever sees (and prunes) its own files, whatever else is
     in the directory, and runs with other settings use other files.
@@ -102,7 +98,9 @@ def run_fingerprint(
     h = hashlib.sha1()
     h.update(np.array([basis.dim, basis.m2, basis.parity, ranks, block, nev, ncv]).tobytes())
     if opts is not None:
-        settings = [opts.tol, opts.criterion, opts.n_keep, opts.start_hw, opts.start_rejections]
+        # None and [] stand where the removed warm-start settings were, so the fingerprints
+        # (and the checkpoint file names) of earlier runs stay the same
+        settings = [opts.tol, opts.criterion, opts.n_keep, None, []]
         h.update(json.dumps(settings).encode())
     arrays: list[NDArray[np.generic]] = [
         basis.protons.dets,  # determinant order: the coordinates of the saved vectors
@@ -425,27 +423,3 @@ def checkpointing(
         "start over"
     )
     raise RuntimeError(msg)
-
-
-def start_point(
-    run: RunOptions,
-    comm: Comm,
-    fp: str,
-    meta: dict[str, object],
-    gens: list[int],
-    width: int,
-    warm_start: Callable[[], W] | None,
-) -> tuple[_Checkpointer | None, LanczosState | None, W | None]:
-    """Return the saver, the state to resume from and the warm-start window.
-
-    The checkpoints are read first (``checkpointing``), and ``warm_start`` (None: a random
-    start) runs on every rank (``guarded``) whenever there is no state to resume, whatever
-    the directory held.
-    """
-    saver, state = checkpointing(run, comm, fp, meta, gens, width)
-    window = (
-        guarded(comm, "the warm start", warm_start)
-        if warm_start is not None and state is None
-        else None
-    )
-    return saver, state, window

@@ -199,20 +199,6 @@ def _levels_multi_gpu(
     return Levels(basis, r.energies, r.spins, r.residuals, r.converged, r.n_matvec, t, info=r.info)
 
 
-def _window_start(
-    basis: MBasis, inter: MSchemeInteraction, opts: SolverOptions, gpu: bool
-) -> NDArray[np.float64] | None:
-    """Return the start block embedded from ``opts.start_hw`` (None without one)."""
-    if not opts.warm_start or basis.dim <= DENSE_LIMIT:  # dense solves need no start
-        return None
-    from cosmo_gpu.start_vectors import window_start
-
-    vecs, pos = window_start(basis, inter, opts.start_hw, opts.block, gpu, opts.start_rejections)
-    start = np.zeros((opts.block, basis.dim))
-    start[: vecs.shape[0], pos] = vecs
-    return start
-
-
 @dataclass
 class SystemSetup:
     """A system ready to solve: basis, interaction (Lawson terms in), valence numbers, timings."""
@@ -441,10 +427,6 @@ def _solve_levels(
     if warn:
         print(f"# WARNING: {warn}", file=sys.stderr)
     t0 = time.perf_counter()
-    start = _window_start(basis, inter, opts, gpu)  # before H's tables take device memory
-    if start is not None:
-        t["start"] = time.perf_counter() - t0
-    t0 = time.perf_counter()
     H: Any
     jop: Any
     backend: VectorBackend
@@ -460,14 +442,7 @@ def _solve_levels(
         H, jop, backend = hamiltonian_operator(basis, inter), jplus_operator(basis), NumpyBackend()
     t["build_tables"] = time.perf_counter() - t0
     t0 = time.perf_counter()
-    res = block_lanczos(
-        H.matvec,
-        basis.dim,
-        nev,
-        backend,
-        opts,
-        start=None if start is None else backend.from_host(start),
-    )
+    res = block_lanczos(H.matvec, basis.dim, nev, backend, opts)
     spins = j_expectation(res.eigenvectors, jop, basis.m2)
     vectors = backend.to_host(res.eigenvectors)
     t["solve"] = time.perf_counter() - t0
@@ -594,21 +569,6 @@ def _solver_args(p: argparse.ArgumentParser) -> None:
         help="residual (default): |Hy - θy| <= tol max(1,|θ|); eigenvalue: stop when the "
         "Ritz values settle, as KSHELL does",
     )
-    p.add_argument(
-        "--start-hw",
-        type=parse_hw,
-        default=None,
-        metavar="MIN:MAX",
-        help="start Lanczos from the lowest states of this smaller ħω window (e.g. 1:1)",
-    )
-    p.add_argument(
-        "--start-rejection",
-        action="append",
-        default=[],
-        metavar="ORBS:TYPE:NMIN:NMAX",
-        help="start from the lowest states of this smaller occupation truncation (repeatable; "
-        "with or without --start-hw)",
-    )
     adv.add_argument(
         "--max-restarts",
         type=_nonnegative,
@@ -624,8 +584,6 @@ def _solver_options(args: argparse.Namespace) -> SolverOptions:
         ncv=args.ncv,
         n_keep=args.n_keep,
         criterion=args.criterion,
-        start_hw=args.start_hw,
-        start_rejections=tuple(args.start_rejection),
         max_restarts=args.max_restarts,
     )
 

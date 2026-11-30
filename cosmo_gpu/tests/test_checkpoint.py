@@ -177,12 +177,27 @@ def test_fingerprint_tracks_the_solver_settings():
         replace(base, tol=1e-6),
         replace(base, criterion="eigenvalue"),
         replace(base, n_keep=20),
-        replace(base, start_hw=(0, 0)),
-        replace(base, start_rejections=("0d5:pn:0:2",)),
     ]
     fps = {ck.run_fingerprint(b, h, 2, 4, 10, 60, o) for o in others}
     assert len(fps) == len(others)
     assert fp not in fps
+
+
+def test_fingerprint_values_are_stable():
+    """Fingerprints computed before the warm start was removed: checkpoints written then keep
+    their file names, so their resumes still find them."""
+    from cosmo_gpu.basis import build_basis
+    from cosmo_gpu.interaction import read_interaction, to_mscheme
+    from cosmo_gpu.lanczos import SolverOptions
+    from cosmo_gpu.modelspace import load_hamiltonian_spec, load_model_space
+
+    sd = load_model_space("sd")
+    b = build_basis(sd, 2, 2)
+    h = to_mscheme(read_interaction(load_hamiltonian_spec("usdb", "sd"), sd, 4))
+    other = SolverOptions(tol=1e-6, criterion="eigenvalue", n_keep=20)
+    assert ck.run_fingerprint(b, h, 2, 4, 10, 60, SolverOptions()) == "0ed5ea27fcb0"
+    assert ck.run_fingerprint(b, h, 2, 4, 10, 60, other) == "21643c65cb78"
+    assert ck.run_fingerprint(b, h, 2, 4, 10, 60) == "4ab495beb530"
 
 
 def test_damaged_newest_generation_falls_back_to_older(tmp_path: Path):
@@ -280,30 +295,6 @@ def test_resume_without_a_common_generation_starts_cold_and_keeps_the_files(tmp_
     assert all(o[1] == names for o in out)
     assert out[0][2] == [2, 3, 4]  # rank 0's g3 was not saved by this run: left until passed
     assert out[1][2] == [2, 4]
-
-
-def test_warm_start_whenever_there_is_no_state_to_resume(tmp_path: Path):
-    """The warm start is decided after the checkpoints are read: it runs on a cold start, even
-    under --resume with files present, and only a resumed state replaces it."""
-    calls: list[int] = []
-
-    def warm() -> str:
-        calls.append(1)
-        return "window"
-
-    def start(comm: ThreadComm, resume: bool, directory: Path):
-        gens = ck.common_generations(directory, comm, "A") if resume else []
-        run = RunOptions(directory, resume, 0.0)
-        _, st, window = ck.start_point(run, comm, "A", META, gens, 10, warm)
-        return (st.restart if st is not None else None), window
-
-    assert run_ranks(2, lambda c: start(c, True, tmp_path / "empty")) == [(None, "window")] * 2
-    run_ranks(1, lambda c: _save(tmp_path, c, [3]))  # on rank 0 only: nothing to resume
-    assert run_ranks(2, lambda c: start(c, True, tmp_path)) == [(None, "window")] * 2
-    run_ranks(2, lambda c: _save(tmp_path, c, [4]))
-    calls.clear()
-    assert run_ranks(2, lambda c: start(c, True, tmp_path)) == [(4, None)] * 2
-    assert calls == []
 
 
 def test_temporary_names_are_unique_per_job_and_never_reused(tmp_path: Path, monkeypatch):

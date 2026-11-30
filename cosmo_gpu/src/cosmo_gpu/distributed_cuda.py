@@ -29,9 +29,9 @@ from numpy.typing import NDArray
 from cosmo_gpu.backend_cupy import CupyBackend, DeviceArray
 from cosmo_gpu.basis import MBasis
 from cosmo_gpu.checkpoint import (
+    checkpointing,
     common_generations,
     run_fingerprint,
-    start_point,
     write_vectors,
 )
 from cosmo_gpu.distributed import (
@@ -67,7 +67,6 @@ from cosmo_gpu.plan import (
     solve_vector_bytes,
 )
 from cosmo_gpu.progress import ProgressLog
-from cosmo_gpu.start_vectors import embed_rows, window_start
 
 
 class NcclComm:
@@ -235,21 +234,6 @@ def _check_memory(ncv: int, block: int, layout: Layout, comm: NcclComm) -> None:
         raise RuntimeError(msg)
 
 
-def _start_shard(
-    window: tuple[NDArray[np.float64], NDArray[np.int64]] | None,
-    layout: Layout,
-    rank: int,
-    block: int,
-) -> DeviceArray | None:
-    """Return this rank's shard of the start block embedded from a smaller truncation."""
-    if window is None:
-        return None
-    vecs, pos = window
-    shard = np.zeros((block, layout.width(rank)))
-    shard[: vecs.shape[0]] = embed_rows(vecs, pos, layout.start(rank), layout.width(rank))
-    return cp.asarray(shard)
-
-
 def _dealt_tables(
     basis: MBasis, inter: MSchemeInteraction, comm: NcclComm
 ) -> tuple[OperatorTables, Layout, NDArray[np.int64]]:
@@ -332,12 +316,7 @@ def solve_distributed(
         "bounds": [int(x) for x in layout.bounds],  # the shard layout of the saved vectors
         "order": hashlib.sha1(order.tobytes()).hexdigest()[:12],  # and their block order
     }
-    warm = (  # used only if there is no saved state to resume (read first)
-        (lambda: window_start(basis, inter, opts.start_hw, opts.block, True, opts.start_rejections))
-        if opts.warm_start
-        else None
-    )
-    saver, state, window = start_point(run, comm, fp, meta, gens, layout.width(comm.rank), warm)
+    saver, state = checkpointing(run, comm, fp, meta, gens, layout.width(comm.rank))
     t["start"] = time.perf_counter() - t0
 
     t0 = time.perf_counter()
@@ -364,7 +343,6 @@ def solve_distributed(
         checkpoint=saver,
         resume=state,
         history=ProgressLog(opts.tol, comm.rank == 0),
-        start=_start_shard(window, layout, comm.rank, opts.block),
     )
     cp.cuda.Device().synchronize()
     t["solve"] = time.perf_counter() - t0

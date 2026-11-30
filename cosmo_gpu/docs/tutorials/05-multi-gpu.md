@@ -27,20 +27,18 @@ $ uv run cosmo-gpu plan 56Ni --snt <path>/gxpf1a.snt -n 10 --gpus 4,8 --device h
 At the default settings the run fits on 8 H200. On 4 H200 the plan suggests a smaller Lanczos
 basis at block size 2; `--block 2 --ncv 36` also fits, at 119.6 GB per GPU.
 
-## Run on eight GPUs
+## Run on four GPUs
 
 ```console
-$ sbatch --gpus-per-node=8 --ntasks-per-node=8 slurm/levels.sb ckpt-56ni \
-    56Ni --snt <path>/gxpf1a.snt -n 10 \
-    --start-rejection 0f5,1p3,1p1:pn:0:5 --max-restarts 20000
+$ sbatch --gpus-per-node=4 --ntasks-per-node=4 slurm/levels.sb ckpt-56ni \
+    56Ni --snt <path>/gxpf1a.snt -n 10 --block 2 --ncv 36 --max-restarts 20000
 ```
 
-`--start-rejection` makes this a warm start: the solve begins from the lowest states of a
-smaller space with at most five nucleons outside 0f7/2, which saves the early iterations. The
-template saves a checkpoint every hour; if the job hits its time limit, submit the same command
-again and it resumes.
+The template saves a checkpoint every hour; if the job hits its time limit, submit the same
+command again and it resumes.
 
-The run takes 11 minutes and uses at most 98 GB per GPU:
+The solve takes 516 matvecs and 1,096 s (about 18 minutes), with a peak of 104.7 GB per GPU,
+below the 119.6 GB the plan predicted:
 
 | k | E (MeV) | $E_x$ (MeV) | $J^\pi$ |
 | --- | --- | --- | --- |
@@ -49,16 +47,10 @@ The run takes 11 minutes and uses at most 98 GB per GPU:
 | 3 | −202.099717 | 3.6081 | 0⁺ |
 | 4 | −202.021011 | 3.6868 | 4⁺ |
 
-## Or on four GPUs
-
-```console
-$ sbatch --gpus-per-node=4 --ntasks-per-node=4 slurm/levels.sb ckpt-56ni-4 \
-    56Ni --snt <path>/gxpf1a.snt -n 10 --block 2 --ncv 36 --max-restarts 20000
-```
-
-This run starts from random vectors and takes longer (about 18 minutes of solve), but it
-reaches the same energies and spins to all six printed decimals, with a peak of 104.7 GB per
-GPU, below the 119.6 GB the plan predicted.
+On eight GPUs the default settings fit (drop `--block` and `--ncv`, and ask for 8 GPUs and 8
+tasks). A measured 8-GPU run, which began from the lowest states of a smaller truncation rather
+than from random vectors, took 11 minutes and at most 98 GB per GPU, with the same energies and
+spins to all six printed decimals.
 
 If a run seems stuck, `scancel --signal=USR1 <job>` writes each process's Python stack to the
 job log, `logs/<job-name>-<job-id>.out`.

@@ -44,9 +44,7 @@ $ cosmo-gpu levels 24Mg sd usdb --rejection 1s1,0d3:pn:0:2
 $ cosmo-gpu levels 46Ti fp kb3g --rejection 0f5,1p3,1p1:pn:0:4
 ```
 
-`--rejection` may be repeated, in which case every rule must hold. The same kinds of window can
-also define the smaller space of a warm start (`--start-hw`, `--start-rejection`; see
-{doc}`gpu-runs`).
+`--rejection` may be repeated, in which case every rule must hold.
 
 ## The Lawson term
 

@@ -24,7 +24,9 @@ from cosmo_gpu.distributed import RING_BUFFERS, deal_blocks, idle_ranks
 from cosmo_gpu.lanczos import cliff_warning, planned_basis
 from cosmo_gpu.operator_tables import TableCounts
 
-WORK_BLOCKS = 6  # matvec output, scratch, the warm-start block, orthonormalization temporaries
+# matvec output, scratch, orthonormalization temporaries; 6 kept from when a warm-start block
+# was counted too, so plans and the memory check stay as they were
+WORK_BLOCKS = 6
 MARGIN_BYTES = 4e9  # kept free on every device, plus MARGIN_SHARE of it (cuBLAS, CuPy pool)
 MARGIN_SHARE = 0.04
 CONTEXT_BYTES = 0.6e9  # CUDA context and kernels, not visible to the solver's own check

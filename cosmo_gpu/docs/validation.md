@@ -77,8 +77,7 @@ several GPU tasks.
   `test_onthefly.py`: tables and the CPU kernel against the stored $H$ and frozen references.
 - `test_gpu.py`, `test_multigpu.py`, `test_distributed.py`, `test_checkpoint.py`: the GPU kernel,
   distributed solves (also with threads standing in for GPUs) and checkpoints.
-- `test_lanczos.py`, `test_solver_options.py`, `test_start_vectors.py`, `test_progress.py`: the
-  solver, its options and warm starts.
+- `test_lanczos.py`, `test_solver_options.py`, `test_progress.py`: the solver and its options.
 - `test_operators.py`, `test_strength.py`, `test_one_nucleon.py`, `test_spectroscopy.py`,
   `test_center_of_mass.py`: sum rules, strength functions, the dense all-states reference, the
   Lawson term.
