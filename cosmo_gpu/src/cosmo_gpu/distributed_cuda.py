@@ -29,9 +29,9 @@ from numpy.typing import NDArray
 from cosmo_gpu.backend_cupy import CupyBackend, DeviceArray
 from cosmo_gpu.basis import MBasis
 from cosmo_gpu.checkpoint import (
-    checkpointing,
     common_generations,
     run_fingerprint,
+    start_point,
     write_vectors,
 )
 from cosmo_gpu.distributed import (
@@ -335,26 +335,7 @@ def solve_distributed(
     all_ok(comm, _rank_count_error(block_costs(th), comm.size), "checking the GPU count")
     basis = th.dst  # the blocks renumbered rank by rank: vectors live in this order
     layout = Layout(bounds, basis.block_offset)
-    window = (  # a resumed run starts from its saved basis instead
-        guarded(
-            comm,
-            "the warm start",
-            lambda: window_start(
-                basis, inter, opts.start_hw, opts.block, True, opts.start_rejections
-            ),
-        )
-        if opts.warm_start and not gens
-        else None
-    )
-    H, hop = distributed_cuda_operator(th, comm, layout, layout)
-    del th
-    h_table_bytes = hop.device_bytes
-    cp.cuda.Device().synchronize()
-    comm.barrier()
-    t["build_tables"] = time.perf_counter() - t0
-
-    backend = DistributedBackend(CupyBackend(), comm, layout, built_offset, order)
-    ncv = _plan_basis(nev, basis.dim, opts, layout, comm)
+    ncv = planned_basis(nev, opts.block, basis.dim, opts.ncv, opts.n_keep)[0]
     meta: dict[str, object] = {
         "dim": basis.dim,
         "ranks": comm.size,
@@ -365,7 +346,21 @@ def solve_distributed(
         "bounds": [int(x) for x in layout.bounds],  # the shard layout of the saved vectors
         "order": hashlib.sha1(order.tobytes()).hexdigest()[:12],  # and their block order
     }
-    saver, state = checkpointing(run, comm, fp, meta, gens, layout.width(comm.rank))
+    warm = (  # used only if there is no saved state to resume (read first)
+        (lambda: window_start(basis, inter, opts.start_hw, opts.block, True, opts.start_rejections))
+        if opts.warm_start
+        else None
+    )
+    saver, state, window = start_point(run, comm, fp, meta, gens, layout.width(comm.rank), warm)
+    H, hop = distributed_cuda_operator(th, comm, layout, layout)
+    del th
+    h_table_bytes = hop.device_bytes
+    cp.cuda.Device().synchronize()
+    comm.barrier()
+    t["build_tables"] = time.perf_counter() - t0
+
+    backend = DistributedBackend(CupyBackend(), comm, layout, built_offset, order)
+    _plan_basis(nev, basis.dim, opts, layout, comm)  # the same ncv, checked against the memory
     del hop
     t0 = time.perf_counter()
     res = block_lanczos(
