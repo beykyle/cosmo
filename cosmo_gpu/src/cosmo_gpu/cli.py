@@ -89,6 +89,7 @@ class Levels:
     info: dict[str, float] = field(default_factory=dict)
     n_cm: NDArray[np.float64] | None = None  # <O>/A per level with the Lawson term (N_cm)
     inter: MSchemeInteraction | None = None  # the m-scheme interaction H was built from
+    cm_shift: NDArray[np.float64] | None = None  # beta_cm <O> taken off each energy (--lawson)
 
     def matvec(self, X: NDArray[np.float64]) -> NDArray[np.float64]:
         """``X H^T`` for a block of row vectors, with whichever H was used."""
@@ -102,6 +103,15 @@ class Levels:
 
             return np.asarray(cp.asnumpy(self.H.matvec(cp.asarray(np.atleast_2d(X)))))
         return np.ascontiguousarray((self.H @ np.atleast_2d(X).T).T)
+
+    def ground_of_h(self) -> float:
+        """Lowest eigenvalue of the operator diagonalized (``energies[0]`` before ``cm_shift``).
+
+        Strength functions are eigenvalues of that operator (with ``--lawson``, of
+        ``H + beta_cm O``), so their Ex count from here.
+        """
+        shift = 0.0 if self.cm_shift is None else float(self.cm_shift[0])
+        return float(self.energies[0]) + shift
 
     def states(self) -> list[State]:
         """Return the eigenvectors as ``operators.State`` objects.
@@ -374,7 +384,8 @@ def solve_system(
                 raise
             print(f"# WARNING: N_cm not computed ({err})", file=sys.stderr)
             return lev
-        lev.energies = lev.energies - beta_cm * expect  # a built-in term stays in E, as CoSMo
+        lev.cm_shift = beta_cm * expect  # a built-in term stays in E, as CoSMo
+        lev.energies = lev.energies - lev.cm_shift
         lev.n_cm = expect / (zv + nv + space.core_z + space.core_n)  # <O>/A, A with the core
     return lev
 
@@ -737,8 +748,9 @@ def _cmd_strength(args: argparse.Namespace) -> int:
     print(f"# {args.nucleus} {args.op} strength from the ground state: {note}, {unit}")
     print(f"# total {st.norm2 * scale:.6f} over {st.n_steps} Lanczos steps")
     print(f"# {'E (MeV)':>12} {'Ex':>10} {'weight':>14}")
+    e0 = lev.ground_of_h()  # with --lawson the peaks are eigenvalues of H + beta_cm O
     for e, w in zip(st.energies, st.weights, strict=True):
-        print(f"  {e:12.4f} {e - lev.energies[0]:10.4f} {w * scale:14.6f}")
+        print(f"  {e:12.4f} {e - e0:10.4f} {w * scale:14.6f}")
     return 0
 
 
@@ -893,6 +905,7 @@ def _print_channel(
     c: Channel, st: State, sfin: list[State], lf: Levels | None, parity_f: int, add: bool
 ) -> None:
     e0 = float(lf.energies[0]) if lf is not None else 0.0  # Ex from the final ground state
+    e0_h = lf.ground_of_h() if lf is not None else 0.0  # the same, for the peaks (of H + beta O)
     j = f"{c.jf2 // 2}" if c.jf2 % 2 == 0 else f"{c.jf2}/2"
     if np.isnan(c.scale):
         print(
@@ -914,7 +927,7 @@ def _print_channel(
     if c.strength is not None:
         for e, w in zip(c.strength.energies, c.strength.weights, strict=True):
             if w * c.scale > 1e-8:
-                ex = e - e0  # with --lawson: of H + beta_cm O
+                ex = e - e0_h
                 tag = "Ex" if lf is not None else "E "
                 print(f"             {tag} {ex:11.4f}  G {w * c.scale / (st.j2 + 1):12.8f}")
 
