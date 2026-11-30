@@ -64,7 +64,6 @@ from cosmo_gpu.operator_tables import OperatorTables, hamiltonian_tables, jplus_
 from cosmo_gpu.plan import (
     MARGIN_BYTES,
     MARGIN_SHARE,
-    RING_BUFFERS,
     memory_shortfall,
     solve_vector_bytes,
 )
@@ -99,15 +98,14 @@ class NcclComm:
         ev.record()
         return ev
 
-    def shift_start(self, send: DeviceArray, recv: DeviceArray, after: object = None) -> object:
+    def shift_start(self, send: DeviceArray, recv: DeviceArray, after: object) -> object:
         """Send to ``rank + 1`` and receive from ``rank - 1`` on the communication stream.
 
-        The stream first waits for ``after`` (default: all work queued so far on the compute
-        stream), so ``recv`` is not overwritten while an earlier kernel still reads it.
+        The stream first waits for ``after`` (from ``mark``), so ``recv`` is not overwritten
+        while an earlier kernel still reads it.
         """
-        ready = after if after is not None else self.mark()
-        assert isinstance(ready, cp.cuda.Event)
-        self.stream.wait_event(ready)
+        assert isinstance(after, cp.cuda.Event)
+        self.stream.wait_event(after)
         nxt, prv = (self.rank + 1) % self.size, (self.rank - 1) % self.size
         nccl.groupStart()
         self.comm.send(send.data.ptr, send.size, nccl.NCCL_FLOAT64, nxt, self.stream.ptr)
@@ -192,7 +190,7 @@ def distributed_cuda_operator(
             restrict_tables(tables_full, d0, d1), dst_blocks=(d0, d1), src_bounds=src.bounds
         ),
     )
-    return DistributedOperator(op, comm, src, dst, xp=cp, n_buffers=RING_BUFFERS), op
+    return DistributedOperator(op, comm, src, dst, xp=cp), op
 
 
 def _spins(
@@ -227,8 +225,7 @@ def _check_memory(ncv: int, block: int, layout: Layout, comm: NcclComm) -> None:
     pool = cp.get_default_memory_pool()
     free, total = cp.cuda.runtime.memGetInfo()
     avail = free + pool.total_bytes() - pool.used_bytes()
-    max_width = max(layout.width(r) for r in range(layout.size))
-    vectors = solve_vector_bytes(layout.width(comm.rank), max_width, ncv, block, True)
+    vectors = solve_vector_bytes(layout.width(comm.rank), layout.max_width, ncv, block, True)
     room = avail - MARGIN_BYTES - MARGIN_SHARE * total  # cosmo_gpu.plan fits with the same
     table = gather_rows(comm, np.array([vectors, room]))
     msg = memory_shortfall(table, ncv)  # the same table, so every rank raises

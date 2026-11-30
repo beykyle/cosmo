@@ -1,4 +1,4 @@
-"""cosmo-gpu plan: table counts without task lists, layouts, and fitting a solve to GPUs."""
+"""cosmo-gpu plan: table counts without task lists, rank shares, and fitting a solve to GPUs."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from cosmo_gpu.operator_tables import (
     jplus_counts,
     jplus_tables,
 )
-from cosmo_gpu.plan import DEVICES_MIB, layout, min_gpus, option, recommend, usable_bytes
+from cosmo_gpu.plan import DEVICES_MIB, min_gpus, option, rank_shares, recommend, usable_bytes
 
 CASES = [
     ("20Ne", "sd", "usdb", None, None),
@@ -42,13 +42,13 @@ def test_counts_equal_the_built_tables(case):
 
 
 @pytest.mark.parametrize("n_gpus", [2, 4])
-def test_layout_is_the_solvers_deal(n_gpus: int):
+def test_rank_shares_are_the_solvers_deal(n_gpus: int):
     """Per-rank basis shares equal those of dealt_order on the real tables."""
     su = _setup(CASES[1])
     t = hamiltonian_tables(su.basis, su.inter)
     order, bounds = dealt_order(t, n_gpus)
     real = Layout(bounds, permute_tables(t, order).dst.block_offset)
-    lay = layout(hamiltonian_counts(su.basis, su.inter), jplus_counts(su.basis), n_gpus)
+    lay = rank_shares(hamiltonian_counts(su.basis, su.inter), jplus_counts(su.basis), n_gpus)
     np.testing.assert_array_equal(lay.width, [real.width(r) for r in range(n_gpus)])
     assert lay.width.sum() == su.basis.dim
 
@@ -59,7 +59,7 @@ def test_fit_recommendation_and_minimum_gpus():
     su = _setup(CASES[1])
     h, j = hamiltonian_counts(su.basis, su.inter), jplus_counts(su.basis)
     dim = su.basis.dim
-    one = layout(h, j, 1)
+    one = rank_shares(h, j, 1)
     full = option(one, 1e12, 10, dim, 4)
     assert full.fits
     assert not full.stall
@@ -76,8 +76,8 @@ def test_fit_recommendation_and_minimum_gpus():
     n = min_gpus(h, j, total, 10, 4, None, None)
     assert n is not None
     assert n > 1
-    assert option(layout(h, j, n), total, 10, dim, 4).fits
-    assert not option(layout(h, j, n - 1), total, 10, dim, 4).fits
+    assert option(rank_shares(h, j, n), total, 10, dim, 4).fits
+    assert not option(rank_shares(h, j, n - 1), total, 10, dim, 4).fits
 
 
 def test_plan_command(capsys: pytest.CaptureFixture[str]):
@@ -105,11 +105,11 @@ def test_more_gpus_than_blocks_with_work_do_not_fit(capsys):
     su = _setup(CASES[2])
     h, j = hamiltonian_counts(su.basis, su.inter), jplus_counts(su.basis)
     n_work = int(np.count_nonzero(h.block_cost))
-    assert layout(h, j, n_work).idle == 0
-    lay = layout(h, j, n_work + 2)
+    assert rank_shares(h, j, n_work).idle == 0
+    lay = rank_shares(h, j, n_work + 2)
     assert lay.idle == 2
     assert not option(lay, 1e12, 4, su.basis.dim, 2).fits
-    assert option(layout(h, j, n_work), 1e12, 4, su.basis.dim, 2).fits
+    assert option(rank_shares(h, j, n_work), 1e12, 4, su.basis.dim, 2).fits
     main(["plan", "44Ti", "fp", "kb3g", "-n", "4", "--block", "2", "--gpus", f"{n_work + 2}"])
     assert f"2 GPU(s) would own no work: use at most {n_work}" in capsys.readouterr().out
 

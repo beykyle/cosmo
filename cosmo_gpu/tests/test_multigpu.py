@@ -390,10 +390,10 @@ def test_plan_predicts_tables_and_peak(comm):
 
     from cosmo_gpu.distributed_cuda import solve_distributed
     from cosmo_gpu.operator_tables import hamiltonian_counts, jplus_counts
-    from cosmo_gpu.plan import CONTEXT_BYTES, layout, option
+    from cosmo_gpu.plan import CONTEXT_BYTES, option, rank_shares
 
     basis, inter = _system(MG24)
-    lay = layout(hamiltonian_counts(basis, inter), jplus_counts(basis), comm.size)
+    lay = rank_shares(hamiltonian_counts(basis, inter), jplus_counts(basis), comm.size)
     cp.get_default_memory_pool().free_all_blocks()  # earlier tests' cached blocks
     res = solve_distributed(basis, inter, 10, comm=comm)
     assert round(res.info["device_table_mb"] * 1e6) == round(lay.table_bytes[comm.rank])

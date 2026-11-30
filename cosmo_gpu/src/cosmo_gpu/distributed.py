@@ -53,13 +53,13 @@ class Comm(Protocol):
         """Mark the work queued so far on this rank (an event; None if synchronous)."""
         ...
 
-    def shift_start(self, send: Array, recv: Array, after: object = None) -> object:
+    def shift_start(self, send: Array, recv: Array, after: object) -> object:
         """Start sending ``send`` to rank ``rank + 1`` and receiving ``recv`` from ``rank - 1``.
 
-        The transfer starts once the work marked by ``after`` (from ``mark``) is done, so
-        ``recv`` is not overwritten while a kernel still reads it. ``recv`` must not be read
-        before ``shift_wait`` on the returned handle; ``send`` may be read (not written)
-        meanwhile.
+        Both must be C-contiguous. The transfer starts once the work marked by ``after`` (from
+        ``mark``) is done, so ``recv`` is not overwritten while a kernel still reads it.
+        ``recv`` must not be read before ``shift_wait`` on the returned handle; ``send`` may be
+        read (not written) meanwhile.
         """
         ...
 
@@ -84,6 +84,8 @@ class LocalOperator(Protocol):
 
 
 T = TypeVar("T")
+
+RING_BUFFERS = 3  # a rank can run one ring step ahead of a slower neighbour (~7% on 4 H200)
 
 
 def gather_rows(comm: Comm, row: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -210,7 +212,6 @@ def restrict_tables(t: OperatorTables, d0: int, d1: int) -> OperatorTables:
     """
     lo, hi = int(t.task_ptr[d0]), int(t.task_ptr[d1])
     ptr = np.clip(t.task_ptr - lo, 0, hi - lo).astype(np.int64)
-    ptr[d1:] = hi - lo
     return replace(
         t,
         task_ptr=ptr,
@@ -265,6 +266,11 @@ class Layout:
     def width(self, r: int) -> int:
         """Basis states owned by rank ``r``."""
         return int(self.block_offset[self.bounds[r + 1]] - self.block_offset[self.bounds[r]])
+
+    @property
+    def max_width(self) -> int:
+        """Basis states of the widest rank."""
+        return max(self.width(r) for r in range(self.size))
 
 
 def cost_layout(t: OperatorTables, n_ranks: int) -> Layout:
@@ -355,9 +361,8 @@ def vector_paths(directory: Path, rank: int) -> tuple[Path, Path]:
 def built_block_offset(layout: Mapping[str, NDArray[Any]]) -> NDArray[np.int64]:
     """Return the ``block_offset`` of the basis as built, from a run's ``layout.npz``."""
     offset = np.asarray(layout["block_offset"], dtype=np.int64)
-    order = layout["block_order"] if "block_order" in layout else np.arange(len(offset) - 1)
     sizes = np.empty(len(offset) - 1, np.int64)
-    sizes[order] = np.diff(offset)
+    sizes[layout["block_order"]] = np.diff(offset)
     return np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64)
 
 
@@ -398,8 +403,7 @@ def read_vectors(
     """
     with np.load(directory / "layout.npz") as npz:
         lay = dict(npz)
-    bounds, offset = lay["bounds"], lay["block_offset"]
-    order = lay["block_order"] if "block_order" in lay else np.arange(len(offset) - 1)
+    bounds, offset, order = lay["bounds"], lay["block_offset"], lay["block_order"]
     built = built_block_offset(lay)
     if block_offset is not None and not np.array_equal(block_offset, built):
         msg = f"block_offset is not that of the basis the vectors in {directory} belong to"
@@ -412,7 +416,7 @@ def read_vectors(
             stacklevel=2,
         )
     layout = Layout(bounds, offset)
-    nvec = len(lay["energies"]) if "energies" in lay else None
+    nvec = len(lay["energies"])
     shards = []
     for r in range(layout.size):
         path, meta_path = vector_paths(directory, r)
@@ -428,14 +432,11 @@ def read_vectors(
                 )
                 raise ValueError(msg)
         shard = np.load(path, mmap_mode="r")
-        want = (nvec if nvec is not None else shard.shape[0], layout.width(r))
+        want = (nvec, layout.width(r))
         if shard.shape != want or (run_id is not None and list(shard.shape) != meta["shape"]):
             msg = f"{path.name} has shape {shard.shape}, layout.npz expects {want}"
             raise ValueError(msg)
         shards.append(np.asarray(shard))
-    if len({x.shape[0] for x in shards}) > 1:
-        msg = f"the shards in {directory} hold different numbers of vectors"
-        raise ValueError(msg)
     permuted = np.concatenate(shards, axis=1)
     sizes = np.diff(built)[order]
     idx = np.repeat(built[order] - offset[:-1], sizes) + np.arange(int(offset[-1]))
@@ -459,7 +460,7 @@ class DistributedOperator:
         src: Layout,
         dst: Layout,
         xp: ModuleType = np,
-        n_buffers: int = 3,
+        n_buffers: int = RING_BUFFERS,
     ) -> None:
         if src.size != comm.size or dst.size != comm.size:
             msg = f"layouts have {src.size}/{dst.size} ranks, communicator {comm.size}"
@@ -469,8 +470,7 @@ class DistributedOperator:
             raise ValueError(msg)
         self.op, self.comm, self.src, self.dst, self.xp = op, comm, src, dst, xp
         self.n_buffers = n_buffers
-        self._bufs: list[Array] = []
-        self.max_width = max(src.width(r) for r in range(src.size))
+        self._bufs: list[Array] = [xp.empty(0) for _ in range(n_buffers)]
 
     @property
     def local_dim(self) -> int:
@@ -479,9 +479,7 @@ class DistributedOperator:
 
     def _buffer(self, i: int, nvec: int, width: int) -> Array:
         """Receive buffer ``i`` (``n_buffers`` of them, reused) viewed as ``(nvec, width)``."""
-        need = nvec * self.max_width
-        while len(self._bufs) <= i:
-            self._bufs.append(self.xp.empty(0))
+        need = nvec * self.src.max_width
         if self._bufs[i].size < need:
             self._bufs[i] = self.xp.empty(need)
         return self._bufs[i][: nvec * width].reshape(nvec, width)
