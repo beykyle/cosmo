@@ -5,9 +5,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from cosmo_gpu.cli import compute_levels
 from cosmo_gpu.interaction import PNCoupledInteraction, _exchange_phase, to_mscheme
 from cosmo_gpu.snt import read_snt
+from cosmo_gpu.solve import compute_levels
 
 from .systems import build_system
 

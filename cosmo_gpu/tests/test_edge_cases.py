@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from cosmo_gpu.basis import build_basis
-from cosmo_gpu.cli import Levels, load_interaction, main
+from cosmo_gpu.cli import main
 from cosmo_gpu.interaction import read_interaction, to_mscheme
 from cosmo_gpu.modelspace import (
     HamiltonianSpec,
@@ -19,6 +19,7 @@ from cosmo_gpu.modelspace import (
 )
 from cosmo_gpu.operators import MatrixCache
 from cosmo_gpu.snt import read_snt
+from cosmo_gpu.solve import Levels, load_interaction
 from cosmo_gpu.truncation import make_truncation, min_quanta, parse_hw
 
 from .reference_operators import basis_at

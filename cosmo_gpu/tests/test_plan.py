@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from cosmo_gpu.cli import main, setup_system
+from cosmo_gpu.cli import main
 from cosmo_gpu.distributed import Layout, dealt_order, permute_tables
 from cosmo_gpu.operator_tables import (
     block_costs,
@@ -15,6 +15,7 @@ from cosmo_gpu.operator_tables import (
     jplus_tables,
 )
 from cosmo_gpu.plan import DEVICES_MIB, min_gpus, option, rank_shares, recommend, usable_bytes
+from cosmo_gpu.solve import setup_system
 
 CASES = [
     ("20Ne", "sd", "usdb", None, None),

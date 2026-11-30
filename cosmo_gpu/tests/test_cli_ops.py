@@ -4,7 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from cosmo_gpu.cli import compute_levels, main
+from cosmo_gpu.cli import main
+from cosmo_gpu.solve import compute_levels
 
 from .reference_sf import spectroscopic_factor
 
@@ -185,6 +186,7 @@ def test_transfer_builds_the_final_h_once(monkeypatch, capsys: pytest.CaptureFix
         return real(basis, inter)
 
     monkeypatch.setattr("cosmo_gpu.cli.hamiltonian_operator", counting)
+    monkeypatch.setattr("cosmo_gpu.solve.hamiltonian_operator", counting)
     argv = ["transfer", "21Ne", "22Ne", "sd", "usdb", "--resolved", "2", "--steps", "4"]
     assert main(argv) == 0
     out_resolved = capsys.readouterr().out
@@ -304,7 +306,7 @@ def test_lawson_levels_survive_a_failed_n_cm(monkeypatch, capsys: pytest.Capture
     def oom(*args, **kw):
         raise MemoryError("out of device memory")
 
-    monkeypatch.setattr("cosmo_gpu.cli._cm_expectation", oom)
+    monkeypatch.setattr("cosmo_gpu.solve._cm_expectation", oom)
     assert main(["levels", "20Ne", "sd", "usdb", "--lawson", "1", "-n", "3"]) == 0
     out, err = capsys.readouterr()
     assert "N_cm not computed (out of device memory)" in err

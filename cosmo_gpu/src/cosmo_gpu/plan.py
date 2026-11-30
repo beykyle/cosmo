@@ -116,7 +116,7 @@ class RankShares:
 def rank_shares(h: TableCounts, j: TableCounts, n_gpus: int) -> RankShares:
     """Per-rank device table bytes and basis share on ``n_gpus``, as the solver deals them.
 
-    One GPU holds H and J+ together during the solve (``cli._solve_levels``). Several GPUs deal
+    One GPU holds H and J+ together during the solve (``solve._solve_levels``). Several GPUs deal
     H's blocks by cost (``deal_blocks``), each rank uploading its blocks' tasks split by
     source owner; J+ comes after H is freed and is far smaller, so it does not set the peak.
     ``idle`` counts the GPUs beyond the blocks with work (``distributed.idle_ranks``); the

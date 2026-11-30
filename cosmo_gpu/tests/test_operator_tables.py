@@ -5,7 +5,6 @@ import pytest
 import scipy.sparse as sp
 
 from cosmo_gpu.basis import build_basis
-from cosmo_gpu.cli import load_interaction
 from cosmo_gpu.operator_tables import (
     expand_to_csr,
     hamiltonian_tables,
@@ -13,6 +12,7 @@ from cosmo_gpu.operator_tables import (
     make_moves,
     one_body_tables,
 )
+from cosmo_gpu.solve import load_interaction
 
 from .reference import hamiltonian_csr, jplus_csr
 from .systems import SNT, build_system, system

@@ -59,9 +59,9 @@ def test_otf_shape_errors():
 def test_compute_levels_otf_equals_stored(nucleus, space, ham, parity, hw):
     """The on-the-fly path gives the levels of the stored reference H, solved directly."""
     from cosmo_gpu.backend import NumpyBackend
-    from cosmo_gpu.cli import compute_levels, load_interaction
     from cosmo_gpu.lanczos import block_lanczos
     from cosmo_gpu.onthefly import OnTheFlyOperator
+    from cosmo_gpu.solve import compute_levels, load_interaction
 
     from .reference import hamiltonian_csr
 

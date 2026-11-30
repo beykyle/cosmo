@@ -6,8 +6,9 @@ import numpy as np
 import pytest
 
 from cosmo_gpu.basis import build_basis
-from cosmo_gpu.cli import compute_levels, main
+from cosmo_gpu.cli import main
 from cosmo_gpu.cosmo_xml import read_cosmo_xml
+from cosmo_gpu.solve import compute_levels
 from cosmo_gpu.truncation import make_truncation
 
 DATA = Path(__file__).parent / "data"

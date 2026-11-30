@@ -5,44 +5,24 @@ from __future__ import annotations
 import argparse
 import sys
 import time
-import warnings
 from collections.abc import Callable
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-import scipy.linalg as sla
 import scipy.sparse as sp
-from numpy.typing import NDArray
 
 from cosmo_gpu.backend import Array, NumpyBackend, VectorBackend
-from cosmo_gpu.basis import MBasis, build_basis
-from cosmo_gpu.center_of_mass import cm_interaction, j2_interaction, with_lawson
+from cosmo_gpu.basis import MBasis
+from cosmo_gpu.center_of_mass import j2_interaction
 from cosmo_gpu.cosmo_xml import CosmoSystem, read_cosmo_xml
 from cosmo_gpu.distributed import RunOptions, slurm_world
-from cosmo_gpu.interaction import MSchemeInteraction, read_interaction, to_mscheme
-from cosmo_gpu.lanczos import SolverOptions, block_lanczos, cliff_warning, planned_basis
-from cosmo_gpu.modelspace import (
-    ModelSpace,
-    load_hamiltonian_spec,
-    load_model_space,
-    parse_nucleus,
-)
+from cosmo_gpu.interaction import MSchemeInteraction
+from cosmo_gpu.lanczos import SolverOptions, planned_basis
+from cosmo_gpu.modelspace import parse_nucleus
 from cosmo_gpu.one_nucleon import Channel, one_nucleon_strength
-from cosmo_gpu.onthefly import (
-    OnTheFlyOperator,
-    hamiltonian_operator,
-    j_expectation,
-    jplus_operator,
-)
-from cosmo_gpu.operator_tables import (
-    OperatorTables,
-    expand_to_csr,
-    hamiltonian_counts,
-    hamiltonian_tables,
-    jplus_counts,
-)
+from cosmo_gpu.onthefly import OnTheFlyOperator, hamiltonian_operator
+from cosmo_gpu.operator_tables import OperatorTables, hamiltonian_counts, jplus_counts
 from cosmo_gpu.operators import (
     MatrixCache,
     State,
@@ -64,391 +44,18 @@ from cosmo_gpu.plan import (
     recommend,
     usable_bytes,
 )
-from cosmo_gpu.snt import read_snt, read_snt_space
+from cosmo_gpu.solve import (
+    BAD_SPIN_TOL,
+    DENSE_LIMIT,
+    Levels,
+    MatVecFn,
+    SystemSetup,
+    compute_levels,
+    setup_system,
+    solve_system,
+)
 from cosmo_gpu.strength import lanczos_strength
-from cosmo_gpu.truncation import OccupationRule, make_truncation, parse_hw, parse_rejection
-
-DENSE_LIMIT = 2000
-BAD_SPIN_TOL = 1e-4
-
-
-@dataclass
-class Levels:
-    """Lowest eigenvalues of one system with their J and residuals."""
-
-    basis: MBasis
-    energies: NDArray[np.float64]
-    spins: NDArray[np.float64]
-    residuals: NDArray[np.float64]
-    converged: bool
-    n_matvec: int
-    timings: dict[str, float]
-    vectors: NDArray[np.float64] | None = None
-    H: sp.csr_matrix | OnTheFlyOperator | Any | None = None  # Any: CudaOperator (needs CuPy)
-    info: dict[str, float] = field(default_factory=dict)
-    n_cm: NDArray[np.float64] | None = None  # <O>/A per level with the Lawson term (N_cm)
-    inter: MSchemeInteraction | None = None  # the m-scheme interaction H was built from
-    cm_shift: NDArray[np.float64] | None = None  # beta_cm <O> taken off each energy (--lawson)
-
-    def matvec(self, X: NDArray[np.float64]) -> NDArray[np.float64]:
-        """``X H^T`` for a block of row vectors, with whichever H was used."""
-        if self.H is None:
-            msg = "no Hamiltonian stored"
-            raise ValueError(msg)
-        if isinstance(self.H, OnTheFlyOperator):
-            return self.H.matvec(X)
-        if not isinstance(self.H, sp.csr_matrix):  # CudaOperator: device round trip
-            import cupy as cp
-
-            return np.asarray(cp.asnumpy(self.H.matvec(cp.asarray(np.atleast_2d(X)))))
-        return np.ascontiguousarray((self.H @ np.atleast_2d(X).T).T)
-
-    def ground_of_h(self) -> float:
-        """Lowest eigenvalue of the operator diagonalized (``energies[0]`` before ``cm_shift``).
-
-        Strength functions are eigenvalues of that operator (with ``--lawson``, of
-        ``H + beta_cm O``), so their Ex count from here.
-        """
-        shift = 0.0 if self.cm_shift is None else float(self.cm_shift[0])
-        return float(self.energies[0]) + shift
-
-    def states(self) -> list[State]:
-        """Return the eigenvectors as ``operators.State`` objects.
-
-        Raises
-        ------
-        ValueError
-            If the solver did not converge or a level's <J> is not a half-integer (within
-            ``BAD_SPIN_TOL``): reduced matrix elements need good J.
-        """
-        if self.vectors is None:
-            msg = "no eigenvectors stored"
-            raise ValueError(msg)
-        if not self.converged:
-            msg = "not all requested states converged; raise --nev or check the residuals"
-            raise ValueError(msg)
-        j2 = np.rint(2 * self.spins).astype(int)
-        bad = np.flatnonzero(np.abs(2 * self.spins - j2) > 2 * BAD_SPIN_TOL)
-        if bad.size:
-            js = ", ".join(f"level {k + 1}: <J> = {self.spins[k]:.4f}" for k in bad)
-            msg = f"levels without good J ({js}); near-degenerate states of different J?"
-            raise ValueError(msg)
-        return [State(self.vectors[k], self.basis, int(j2[k])) for k in range(len(j2))]
-
-
-def load_interaction(
-    nucleus: str,
-    space_name: str | None,
-    hamiltonian: str | None,
-    snt: Path | None = None,
-    cosmo_float32: bool = False,
-) -> tuple[ModelSpace, int, int, MSchemeInteraction]:
-    """Return the space, valence (Z, N) and m-scheme interaction, from CoSMo names or a .snt."""
-    Z, N = parse_nucleus(nucleus)
-    if snt is not None:
-        if space_name is not None or hamiltonian is not None:
-            msg = "give either a CoSMo space and Hamiltonian or a .snt file, not both"
-            raise ValueError(msg)
-        space = read_snt_space(snt)
-        zv, nv = Z - space.core_z, N - space.core_n
-        space, from_core = read_snt(snt, zv + nv)
-        return space, zv, nv, to_mscheme(from_core)
-    if space_name is None or hamiltonian is None:
-        msg = "give a CoSMo space and Hamiltonian, or a .snt file"
-        raise ValueError(msg)
-    space = load_model_space(space_name)
-    spec = load_hamiltonian_spec(hamiltonian, space_name)
-    zv, nv = Z - space.core_z, N - space.core_n
-    inter = to_mscheme(read_interaction(spec, space, zv + nv, cosmo_float32))
-    return space, zv, nv, _attribute_lawson(inter, space, spec.lawson)
-
-
-def _attribute_lawson(
-    inter: MSchemeInteraction, space: ModelSpace, beta: float
-) -> MSchemeInteraction:
-    """Apply CoSMo's ``Lawson`` attribute (``beta_cm`` MeV) as CoSMo does on reading.
-
-    CoSMo's operator (``GenerateCMINT``) has no core fold, this code's does (KSHELL's
-    convention): they agree in spaces without a core, which is where the catalogue uses it.
-    """
-    if beta and (space.core_z or space.core_n):
-        warnings.warn(
-            f"{space.name} has a core: CoSMo applies its Lawson attribute without folding the "
-            "core, this code folds it, so the levels will differ from CoSMo's",
-            stacklevel=3,
-        )
-    return with_lawson(inter, space, beta)
-
-
-def _levels_multi_gpu(
-    basis: MBasis,
-    inter: MSchemeInteraction,
-    nev: int,
-    opts: SolverOptions,
-    t: dict[str, float],
-    run: RunOptions,
-) -> Levels:
-    """One GPU per Slurm task; eigenvectors stay sharded on the ranks (``vectors`` is None).
-
-    With ``run.vectors`` each rank writes its shard there (``distributed_cuda``).
-    """
-    from cosmo_gpu.distributed_cuda import solve_distributed
-
-    r = solve_distributed(basis, inter, nev, opts, run)
-    t |= r.timings
-    return Levels(basis, r.energies, r.spins, r.residuals, r.converged, r.n_matvec, t, info=r.info)
-
-
-@dataclass
-class SystemSetup:
-    """A system ready to solve: basis, interaction (Lawson terms in), valence numbers, timings."""
-
-    space: ModelSpace
-    z_val: int
-    n_val: int
-    inter: MSchemeInteraction
-    basis: MBasis
-    builtin_lawson: float
-    beta_cm: float
-    timings: dict[str, float]
-
-
-def setup_system(
-    nucleus: str,
-    space_name: str | None,
-    hamiltonian: str | None,
-    parity: int | None = None,
-    m2: int | None = None,
-    *,
-    cosmo_float32: bool = False,
-    hw: tuple[int, int] | None = None,
-    rejections: tuple[str, ...] = (),
-    snt: Path | None = None,
-    system: CosmoSystem | None = None,
-    beta_cm: float = 0.0,
-) -> SystemSetup:
-    """Interaction, Lawson terms, truncation and basis of one system (``compute_levels``).
-
-    Raises
-    ------
-    ValueError
-        For conflicting inputs, a 2M of the wrong parity for A, a second Lawson term, a
-        mixed-parity space without a parity, or an empty basis.
-    """
-    t: dict[str, float] = {}
-    t0 = time.perf_counter()
-    rules: tuple[OccupationRule, ...]
-    if system is not None:
-        if space_name or hamiltonian or snt or hw or rejections:
-            msg = "a CoSMo system file sets the space, Hamiltonian and truncations itself"
-            raise ValueError(msg)
-        space, zv, nv = system.space, system.z_val, system.n_val
-        coupled = read_interaction(system.hamiltonian, space, zv + nv, cosmo_float32)
-        inter = _attribute_lawson(to_mscheme(coupled), space, system.hamiltonian.lawson)
-        builtin = system.hamiltonian.builtin_lawson
-        parity = system.parity if parity is None else parity
-        m2 = system.m2 if m2 is None else m2
-        hw, rules = system.hw, system.occupation
-    else:
-        space, zv, nv, inter = load_interaction(
-            nucleus, space_name, hamiltonian, snt, cosmo_float32
-        )
-        rules = tuple(parse_rejection(r, space) for r in rejections)
-        builtin = 0.0
-        if snt is None and hamiltonian is not None and space_name is not None:
-            builtin = load_hamiltonian_spec(hamiltonian, space_name).builtin_lawson
-    if m2 is not None and m2 % 2 != (zv + nv) % 2:
-        kind = "odd" if (zv + nv) % 2 else "even"
-        msg = f"2M = {m2} is not {kind}, as {zv + nv} valence nucleons need"
-        raise ValueError(msg)
-    if beta_cm and builtin:
-        msg = (
-            f"the Hamiltonian already carries a Lawson term (beta_cm = {builtin:g} MeV); "
-            "--lawson would add a second one"
-        )
-        raise ValueError(msg)
-    if beta_cm:
-        inter = with_lawson(inter, space, beta_cm)
-    t["interaction"] = time.perf_counter() - t0
-
-    t0 = time.perf_counter()
-    trunc = make_truncation(space, zv, nv, hw, rules) if (hw or rules) else None
-    if parity is None and len(set(space.orbit_parity.tolist())) > 1:
-        msg = f"valence space {space.name} mixes parities: give parity +1 or -1 (--parity)"
-        raise ValueError(msg)
-    basis = build_basis(space, zv, nv, m2, parity, trunc)
-    if basis.dim == 0:
-        msg = "the basis is empty: this parity/truncation admits no configuration"
-        raise ValueError(msg)
-    t["basis"] = time.perf_counter() - t0
-
-    return SystemSetup(space, zv, nv, inter, basis, builtin, beta_cm, t)
-
-
-def compute_levels(
-    nucleus: str,
-    space_name: str | None,
-    hamiltonian: str | None,
-    nev: int = 10,
-    parity: int | None = None,
-    m2: int | None = None,
-    *,
-    cosmo_float32: bool = False,
-    hw: tuple[int, int] | None = None,
-    rejections: tuple[str, ...] = (),
-    snt: Path | None = None,
-    system: CosmoSystem | None = None,
-    matvec: str = "auto",
-    solver: SolverOptions | None = None,
-    run: RunOptions | None = None,
-    beta_cm: float = 0.0,
-) -> Levels:
-    """Build the basis and H, then diagonalize (dense below ``DENSE_LIMIT``).
-
-    ``matvec`` is "auto" (operator tables and the on-the-fly CPU kernel; H is never stored) or
-    "gpu" (the same tables on the GPU, Lanczos on the device; needs the ``gpu`` extra). Up to
-    ``DENSE_LIMIT`` states H is built as a matrix and diagonalized densely on every path.
-
-    ``hw`` is the Nħω window above the lowest configuration and ``rejections`` are occupation
-    windows in CoSMo's ``ORBS:TYPE:NMIN:NMAX`` form. ``parity`` is required in spaces that mix
-    parities. With ``snt`` the space and interaction come from a KSHELL file instead of the CoSMo
-    catalogue (``space_name`` and ``hamiltonian`` must then be None). With ``system`` (from
-    ``read_cosmo_xml``) the space, Hamiltonian, valence numbers, truncations and, unless given,
-    parity and M come from a CoSMo system file; ``nucleus`` is then ignored.
-
-    With "gpu" inside an ``srun`` step of several tasks, the solve is distributed over one
-    GPU per task (``distributed_cuda``); eigenvectors then stay sharded on the ranks
-    (``Levels.vectors`` is None; ``run.vectors`` writes the shards). ``solver`` sets the
-    Lanczos options (``SolverOptions``); ``run`` sets checkpoints and resume, which only the
-    distributed path uses, and the eigenvector output.
-
-    ``beta_cm`` (MeV) adds the Lawson term ``beta_cm O`` with ``O = A H_cm / hbar omega -
-    3A/2`` (``center_of_mass``; KSHELL's ``beta_cm``, ``beta hbar omega / A``). The energies are
-    then ``<H> = E - beta_cm <O>`` and ``Levels.n_cm = <O>/A``, as KSHELL reports them, where
-    the eigenvectors are at hand and ``<O>`` fits in memory (otherwise the raw ``E``). A
-    Hamiltonian that already carries a Lawson term (CoSMo's psdpf with ``com.int``, or a
-    ``Lawson`` attribute) refuses ``beta_cm``; its levels get ``n_cm`` with ``E`` unshifted,
-    as CoSMo reports them.
-    """
-    if matvec not in ("auto", "gpu"):
-        msg = f"matvec must be 'auto' or 'gpu', not {matvec!r}"
-        raise ValueError(msg)
-    su = setup_system(
-        nucleus,
-        space_name,
-        hamiltonian,
-        parity,
-        m2,
-        cosmo_float32=cosmo_float32,
-        hw=hw,
-        rejections=rejections,
-        snt=snt,
-        system=system,
-        beta_cm=beta_cm,
-    )
-    return solve_system(su, nev, matvec, solver, run)
-
-
-def solve_system(
-    su: SystemSetup,
-    nev: int,
-    matvec: str = "auto",
-    solver: SolverOptions | None = None,
-    run: RunOptions | None = None,
-) -> Levels:
-    """Diagonalize a ``setup_system`` result; Lawson-shifted energies and N_cm as KSHELL."""
-    basis, t = su.basis, dict(su.timings)
-    lev = _solve_levels(
-        basis, su.inter, nev, matvec, solver or SolverOptions(), run or RunOptions(), t
-    )
-    beta_cm, zv, nv, space = su.beta_cm, su.z_val, su.n_val, su.space
-    lev.inter = su.inter
-    if (beta_cm or su.builtin_lawson) and lev.vectors is not None:
-        try:
-            expect = _cm_expectation(
-                basis, lev.vectors, matvec == "gpu" and basis.dim > DENSE_LIMIT
-            )
-        except MemoryError as err:  # cupy's OutOfMemoryError is one: keep the solve
-            unshifted = "; the energies are of H + beta_cm O, unshifted" if beta_cm else ""
-            print(f"# WARNING: N_cm not computed ({err}){unshifted}", file=sys.stderr)
-            return lev
-        lev.cm_shift = beta_cm * expect  # a built-in term stays in E, as CoSMo
-        lev.energies = lev.energies - lev.cm_shift
-        lev.n_cm = expect / (zv + nv + space.core_z + space.core_n)  # <O>/A, A with the core
-    return lev
-
-
-def _cm_expectation(basis: MBasis, vectors: NDArray[np.float64], gpu: bool) -> NDArray[np.float64]:
-    """``<O>`` of every row of ``vectors`` (on the device when the solve was)."""
-    if gpu:
-        import cupy as cp
-
-        from cosmo_gpu.onthefly_cuda import hamiltonian_cuda
-
-        v = cp.asarray(vectors)
-        ov = hamiltonian_cuda(basis, cm_interaction(basis.space)).matvec(v)
-        return np.asarray(cp.asnumpy(cp.einsum("ij,ij->i", v, ov)), dtype=np.float64)
-    o = hamiltonian_operator(basis, cm_interaction(basis.space))
-    return np.asarray(np.einsum("ij,ij->i", vectors, o.matvec(vectors)), dtype=np.float64)
-
-
-def _solve_levels(
-    basis: MBasis,
-    inter: MSchemeInteraction,
-    nev: int,
-    matvec: str,
-    opts: SolverOptions,
-    run: RunOptions,
-    t: dict[str, float],
-) -> Levels:
-    """Diagonalize on the chosen path: dense (small), multi-GPU, one GPU or on the fly (CPU)."""
-    nev = min(nev, basis.dim)
-    gpu = matvec == "gpu"
-    multi = gpu and basis.dim > DENSE_LIMIT and slurm_world()[1] > 1  # srun, several tasks
-    if not multi and (run.checkpoint is not None or run.resume):
-        print(
-            "# WARNING: --checkpoint and --resume apply to "
-            "multi-GPU runs only (inside an srun step of several tasks); ignored here",
-            file=sys.stderr,
-        )
-    t0 = time.perf_counter()
-    if basis.dim <= DENSE_LIMIT:  # every path: H from the tables, diagonalized densely
-        Hs = expand_to_csr(hamiltonian_tables(basis, inter))
-        t["build_H"] = time.perf_counter() - t0
-        t0 = time.perf_counter()
-        w, v = sla.eigh(Hs.toarray())
-        vecs = np.ascontiguousarray(v[:, :nev].T)
-        spins = j_expectation(vecs, jplus_operator(basis), basis.m2)
-        t["solve"] = time.perf_counter() - t0
-        return Levels(basis, w[:nev], spins, np.zeros(nev), True, 0, t, vecs, Hs)
-    if multi:
-        return _levels_multi_gpu(basis, inter, nev, opts, t, run)
-    warn = cliff_warning(nev, opts.block, basis.dim, opts.ncv, opts.n_keep)
-    if warn:
-        print(f"# WARNING: {warn}", file=sys.stderr)
-    t0 = time.perf_counter()
-    H: Any
-    jop: Any
-    backend: VectorBackend
-    if gpu:
-        import cupy as cp
-
-        from cosmo_gpu.backend_cupy import CupyBackend
-        from cosmo_gpu.onthefly_cuda import hamiltonian_cuda, jplus_cuda
-
-        H, jop, backend = hamiltonian_cuda(basis, inter), jplus_cuda(basis), CupyBackend()
-        cp.cuda.Device().synchronize()
-    else:
-        H, jop, backend = hamiltonian_operator(basis, inter), jplus_operator(basis), NumpyBackend()
-    t["build_tables"] = time.perf_counter() - t0
-    t0 = time.perf_counter()
-    res = block_lanczos(H.matvec, basis.dim, nev, backend, opts)
-    spins = j_expectation(res.eigenvectors, jop, basis.m2)
-    vectors = backend.to_host(res.eigenvectors)
-    t["solve"] = time.perf_counter() - t0
-    return Levels(
-        basis, res.eigenvalues, spins, res.residuals, res.converged, res.n_matvec, t, vectors, H
-    )
+from cosmo_gpu.truncation import parse_hw
 
 
 def _format_j(j: float) -> str:
@@ -712,9 +319,6 @@ def _cmd_strength(args: argparse.Namespace) -> int:
     for e, w in zip(st.energies, st.weights, strict=True):
         print(f"  {e:12.4f} {e - e0:10.4f} {w * scale:14.6f}")
     return 0
-
-
-MatVecFn = Callable[[Any], Any]
 
 
 def _device_ops(
