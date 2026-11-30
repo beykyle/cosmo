@@ -247,8 +247,8 @@ def setup_system(
     Raises
     ------
     ValueError
-        For conflicting inputs, a second Lawson term, a mixed-parity space without a parity,
-        or an empty basis.
+        For conflicting inputs, a 2M of the wrong parity for A, a second Lawson term, a
+        mixed-parity space without a parity, or an empty basis.
     """
     t: dict[str, float] = {}
     t0 = time.perf_counter()
@@ -272,6 +272,10 @@ def setup_system(
         builtin = 0.0
         if snt is None and hamiltonian is not None and space_name is not None:
             builtin = load_hamiltonian_spec(hamiltonian, space_name).builtin_lawson
+    if m2 is not None and m2 % 2 != (zv + nv) % 2:
+        kind = "odd" if (zv + nv) % 2 else "even"
+        msg = f"2M = {m2} is not {kind}, as {zv + nv} valence nucleons need"
+        raise ValueError(msg)
     if beta_cm and builtin:
         msg = (
             f"the Hamiltonian already carries a Lawson term (beta_cm = {builtin:g} MeV); "
