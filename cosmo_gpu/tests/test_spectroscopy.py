@@ -9,8 +9,9 @@ from cosmo_gpu.backend import NumpyBackend
 from cosmo_gpu.lanczos import SolverOptions, block_lanczos
 from cosmo_gpu.onthefly import hamiltonian_operator
 from cosmo_gpu.operator_tables import expand_to_csr, hamiltonian_tables
-from cosmo_gpu.spectroscopy import all_states
 
+from . import reference_spectroscopy
+from .reference_spectroscopy import all_states
 from .systems import build_system
 
 
@@ -33,7 +34,7 @@ def test_all_states_have_good_j_and_match_lanczos(nucleus: str):
 def test_every_vector_is_j_pure():
     """alpha J^2 can bring states of different J close (22Ne: J=1 and J=7 within 1.3e-7 MeV)
     and LAPACK then mixes them; the residual |(J^2 - J(J+1)) psi| catches what <J^2> cannot."""
-    from cosmo_gpu.spectroscopy import j_purity
+    from .reference_spectroscopy import j_purity
 
     for nucleus in ("21Ne", "22Ne"):
         s = build_system(nucleus, "sd", "usdb")
@@ -42,12 +43,10 @@ def test_every_vector_is_j_pure():
 
 
 def test_dimension_limit(monkeypatch):
-    from cosmo_gpu import spectroscopy
-
     s = build_system("20Ne", "sd", "usdb")
-    monkeypatch.setattr(spectroscopy, "DENSE_MAX", 100)
+    monkeypatch.setattr(reference_spectroscopy, "DENSE_MAX", 100)
     with pytest.raises(ValueError, match="DENSE_MAX"):
-        spectroscopy.all_states(s.basis, s.inter)
+        all_states(s.basis, s.inter)
 
 
 @pytest.mark.parametrize(
@@ -60,9 +59,9 @@ def test_batched_amplitudes_satisfy_both_sum_rules_for_every_state(low, mid, hig
     (2j + 1) - <n_j>_i over ``high`` (addition) and = <n_j>_i over ``low`` (removal), for every
     ``mid`` state i (21Ne: odd A, J != 0); and the batched amplitudes equal the per-pair ones."""
     from cosmo_gpu.operators import State, number, tensor_matrix
-    from cosmo_gpu.spectroscopy import addition_amplitudes
 
     from .reference_sf import spectroscopic_factor
+    from .reference_spectroscopy import addition_amplitudes
 
     sp = {k: all_states(*_sys(k)) for k in (low, mid, high)}
     m = sp[mid]
@@ -90,10 +89,8 @@ def _sys(nucleus: str):
 
 def test_gpu_dense_above_the_cusolver_limit_falls_back_to_lapack(monkeypatch):
     """Above DENSE_MAX_GPU the solve runs on the CPU (no CuPy needed) and warns."""
-    from cosmo_gpu import spectroscopy
-
     s = build_system("20Ne", "sd", "usdb")
-    monkeypatch.setattr(spectroscopy, "DENSE_MAX_GPU", 100)
+    monkeypatch.setattr(reference_spectroscopy, "DENSE_MAX_GPU", 100)
     with pytest.warns(UserWarning, match="DENSE_MAX_GPU"):
         sp = all_states(s.basis, s.inter, gpu=True)
     assert sp.energies.shape == (s.basis.dim,)

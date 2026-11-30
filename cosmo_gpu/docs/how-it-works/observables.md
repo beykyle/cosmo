@@ -63,15 +63,11 @@ the `com.int` file of PSDPF do; excitations out of the core are not in the space
 separation is then approximate. In general the separation is exact only in a complete Nħω
 space; otherwise read $N_\mathrm{cm}$ per level (see {doc}`../user-guide/cross-shell`).
 
-## Every state of a small space
+## Every state of a small space: the test reference
 
-For a basis of up to about 60,000 states, every eigenstate can be found by direct (dense)
-diagonalization. The code diagonalizes $H + \alpha J^2$, which has the same eigenvectors as
-$H$ but splits states of different $J$ that happen to be degenerate. Each $J$ sector is
-projected, so every state has good $J$ to $10^{-11}$. Spectroscopic amplitudes between all
-states are then computed in a few large matrix products. Above $D = 40{,}000$ the GPU path
-falls back to the CPU dense solver.
-
-For example, all 85,665 states of 23Mg, 24Mg and 25Mg (sd, USDB), with every neutron
-spectroscopic amplitude between them, take 2.1 h on one CPU node; both sum rules close to
-$10^{-11}$ for every 24Mg state.
+The tests check strength functions and transfer amplitudes against every eigenstate of small
+spaces, found by direct (dense) diagonalization. It diagonalizes $H + \alpha J^2$, which has the
+same eigenvectors as $H$ but splits states of different $J$ that happen to be degenerate; each
+$J$ sector is then projected, so every state has good $J$ to $10^{-11}$, and the spectroscopic
+amplitudes between all states come from a few large matrix products. This solver is part of the
+test suite (`tests/reference_spectroscopy.py`), not of the package or the command line.

@@ -80,7 +80,8 @@ several GPU tasks.
 - `test_lanczos.py`, `test_solver_options.py`, `test_start_vectors.py`, `test_progress.py`: the
   solver, its options and warm starts.
 - `test_operators.py`, `test_strength.py`, `test_one_nucleon.py`, `test_spectroscopy.py`,
-  `test_center_of_mass.py`: sum rules, strength functions, dense solves, the Lawson term.
+  `test_center_of_mass.py`: sum rules, strength functions, the dense all-states reference, the
+  Lawson term.
 - `test_basis.py`, `test_truncation.py`, `test_interaction.py`, `test_snt.py`,
   `test_modelspace.py`, `test_edge_cases.py`: inputs, basis and truncations.
 - `test_cli_ops.py`, `test_docs_examples.py`, `test_plan.py`: the commands, including every CPU

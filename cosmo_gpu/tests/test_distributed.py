@@ -330,8 +330,10 @@ def test_distributed_block_strength_functions_match_single(n_steps):
 def test_distributed_one_nucleon_matches_single():
     """Pivots, J split (with its reorthogonalized J^2 runs), strength functions and resolved
     amplitudes on thread ranks: 20Ne -> 21Ne (sd), both bases split by cost."""
+    from cosmo_gpu.center_of_mass import j2_interaction
     from cosmo_gpu.one_nucleon import one_nucleon_strength
-    from cosmo_gpu.spectroscopy import all_states, j2_interaction
+
+    from .reference_spectroscopy import all_states
 
     lo, hi = build_system("20Ne"), build_system("21Ne")
     a, b = all_states(lo.basis, lo.inter), all_states(hi.basis, hi.inter)

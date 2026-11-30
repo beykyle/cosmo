@@ -271,7 +271,7 @@ def split_by_j(
     hold: past them the run would only normalize rounding (a part of tiny weight leaves a
     residual of 1e-9 instead of 1e-16) and return ghost copies of parts already found. Parts
     below ``J_SPLIT_DROP`` of ``|p|^2`` are rounding-level Krylov directions and are dropped.
-    ``j2_matvec`` applies J^2 (``spectroscopy.j2_interaction``).
+    ``j2_matvec`` applies J^2 (``center_of_mass.j2_interaction``).
 
     The Krylov parts are accurate to about 1e-10 (22Ne: rounding in each J^2 application is
     amplified across its spectrum, up to J(J+1) = 156), so each is then filtered with
