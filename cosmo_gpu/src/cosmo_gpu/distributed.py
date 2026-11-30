@@ -35,8 +35,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from cosmo_gpu.backend import Array, VectorBackend
-from cosmo_gpu.distribution import block_costs, partition_blocks
-from cosmo_gpu.operator_tables import OperatorTables
+from cosmo_gpu.operator_tables import OperatorTables, block_costs
 
 
 class Comm(Protocol):
@@ -271,6 +270,17 @@ class Layout:
     def max_width(self) -> int:
         """Basis states of the widest rank."""
         return max(self.width(r) for r in range(self.size))
+
+
+def partition_blocks(cost: NDArray[np.float64], n_ranks: int) -> NDArray[np.int64]:
+    """Split blocks into contiguous ranges of about equal cost.
+
+    Rank ``r`` owns blocks ``[bounds[r], bounds[r+1])``.
+    """
+    cum = np.concatenate([[0.0], np.cumsum(cost)])
+    targets = cum[-1] * np.arange(1, n_ranks) / n_ranks
+    cuts = np.searchsorted(cum, targets, side="left")
+    return np.concatenate([[0], cuts, [len(cost)]]).astype(np.int64)
 
 
 def cost_layout(t: OperatorTables, n_ranks: int) -> Layout:

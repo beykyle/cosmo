@@ -7,8 +7,8 @@ import pytest
 
 from cosmo_gpu.cli import main, setup_system
 from cosmo_gpu.distributed import Layout, dealt_order, permute_tables
-from cosmo_gpu.distribution import block_costs
 from cosmo_gpu.operator_tables import (
+    block_costs,
     hamiltonian_counts,
     hamiltonian_tables,
     jplus_counts,

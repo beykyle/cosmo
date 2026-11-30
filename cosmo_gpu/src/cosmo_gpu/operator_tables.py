@@ -575,11 +575,48 @@ def _table_nnz(start: NDArray[np.int64], row_ptr: NDArray[np.int64]) -> NDArray[
     return np.asarray(row_ptr[ends] - row_ptr[start], dtype=np.float64)
 
 
+def task_costs(t: OperatorTables) -> NDArray[np.float64]:
+    """Multiply-adds of each task (per vector).
+
+    A pn task costs ``nnz(proton jumps) * nnz(neutron jumps)`` (rows factorize), with a
+    spectator dimension in place of an identity; a pp (nn) task costs ``nnz(table) * dn``
+    (``* dp``). The vector is split by destination block, of about equal cost per worker or
+    rank, by these costs (``distributed``, ``onthefly``).
+    """
+    dst = t.dst
+    nb = dst.n_blocks
+    task_block = np.repeat(np.arange(nb), np.diff(t.task_ptr))
+    dp = dst.protons.sub_dim[dst.block_psub[task_block]].astype(np.float64)
+    dn = dst.neutrons.sub_dim[dst.block_nsub[task_block]].astype(np.float64)
+    n_jump = len(t.jump_table_start)
+    jnnz = _table_nnz(t.jump_table_start, t.jump_row_ptr)
+    n_ss = len(t.ss_start)
+    snnz = _table_nnz(t.ss_start, t.ss_row_ptr)
+    cost = np.zeros(t.n_tasks)
+    kind = t.task_kind
+    pn = kind == 0
+    pj, nj = t.task_pjump, t.task_njump
+    p_part = np.where(pj >= 0, jnnz[np.clip(pj, 0, max(n_jump - 1, 0))] if n_jump else 0.0, dp)
+    n_part = np.where(nj >= 0, jnnz[np.clip(nj, 0, max(n_jump - 1, 0))] if n_jump else 0.0, dn)
+    cost[pn] = (p_part * n_part)[pn]
+    if n_ss:
+        ss = snnz[np.clip(t.task_coupling, 0, n_ss - 1)]
+        cost[kind == 1] = (ss * dn)[kind == 1]
+        cost[kind == 2] = (ss * dp)[kind == 2]
+    return cost
+
+
+def block_costs(t: OperatorTables) -> NDArray[np.float64]:
+    """Multiply-adds per destination block."""
+    task_block = np.repeat(np.arange(t.dst.n_blocks), np.diff(t.task_ptr))
+    return np.bincount(task_block, weights=task_costs(t), minlength=t.dst.n_blocks)
+
+
 @dataclass(frozen=True)
 class TableCounts:
     """Sizes of an operator's tables, without the task list (``count_assembled``).
 
-    ``block_tasks`` and ``block_cost`` (multiply-adds, as ``distribution.block_costs``) are
+    ``block_tasks`` and ``block_cost`` (multiply-adds, as ``block_costs``) are
     per destination block; the species tables are counted entry by entry.
     """
 

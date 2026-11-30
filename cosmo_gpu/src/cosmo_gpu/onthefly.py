@@ -2,7 +2,7 @@
 
 ``OnTheFlyOperator`` wraps an ``OperatorTables`` and the Numba kernel
 ``onthefly_kernels.apply_tables``. Destination blocks are split into contiguous work chunks of
-about equal exact cost (``distribution.block_costs``), several per thread, because Numba
+about equal exact cost (``operator_tables.block_costs``), several per thread, because Numba
 schedules ``prange`` statically.
 """
 
@@ -14,10 +14,15 @@ from numpy.typing import NDArray
 
 from cosmo_gpu.backend import Array
 from cosmo_gpu.basis import MBasis
-from cosmo_gpu.distribution import block_costs, partition_blocks
+from cosmo_gpu.distributed import partition_blocks
 from cosmo_gpu.interaction import MSchemeInteraction
 from cosmo_gpu.onthefly_kernels import apply_tables
-from cosmo_gpu.operator_tables import OperatorTables, hamiltonian_tables, jplus_tables
+from cosmo_gpu.operator_tables import (
+    OperatorTables,
+    block_costs,
+    hamiltonian_tables,
+    jplus_tables,
+)
 
 CHUNKS_PER_THREAD = 8
 
