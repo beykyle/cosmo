@@ -37,7 +37,7 @@ from cosmo_gpu.operators import (
     expectation,
     m1,
     number,
-    tensor_matrix,
+    tensor_operator,
     transition_strength,
 )
 from cosmo_gpu.plan import (
@@ -311,7 +311,7 @@ def _cmd_strength(args: argparse.Namespace) -> int:
     if states is None:
         return 1
     g = states[0]
-    pivot = tensor_matrix(op, 0, lev.basis, lev.basis) @ g.vector
+    pivot = tensor_operator(op, 0, lev.basis, lev.basis) @ g.vector
     st = lanczos_strength(
         lev.matvec,
         np.ascontiguousarray(pivot[None, :]),

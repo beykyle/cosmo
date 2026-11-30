@@ -205,7 +205,7 @@ class State:
     j2: int
 
 
-def tensor_matrix(op: Tensor, q2: int, dst: MBasis, src: MBasis) -> OnTheFlyOperator:
+def tensor_operator(op: Tensor, q2: int, dst: MBasis, src: MBasis) -> OnTheFlyOperator:
     """Return component ``q2`` of ``op`` from ``src`` to ``dst``.
 
     Applied on the fly from operator tables (``one_body_tables``; ``transfer_tables`` for
@@ -364,7 +364,9 @@ def reduced_matrix_element(
 
 def tensor_rme(op: Tensor, i: State, f: State, cache: MatrixCache | None = None) -> float:
     """``<f||op||i>`` for a one-body tensor (conserving or charge exchange)."""
-    return reduced_matrix_element(i, f, lambda q2, d, s: tensor_matrix(op, q2, d, s), op.k2, cache)
+    return reduced_matrix_element(
+        i, f, lambda q2, d, s: tensor_operator(op, q2, d, s), op.k2, cache
+    )
 
 
 def transition_strength(op: Tensor, i: State, f: State, cache: MatrixCache | None = None) -> float:
@@ -381,4 +383,4 @@ def expectation(op: Tensor, s: State) -> float:
     if op.k2 != 0 or op.kind != "conserving":
         msg = "expectation needs a rank-0 particle-conserving operator"
         raise ValueError(msg)
-    return float(s.vector @ (tensor_matrix(op, 0, s.basis, s.basis) @ s.vector))
+    return float(s.vector @ (tensor_operator(op, 0, s.basis, s.basis) @ s.vector))
