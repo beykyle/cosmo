@@ -617,3 +617,46 @@ def test_device_selection_refuses_more_tasks_than_gpus(monkeypatch):
     monkeypatch.setenv("SLURM_LOCALID", "5")  # a local id beyond the GPUs, whatever the count
     with pytest.raises(RuntimeError, match="local task 5"):
         select_device(4)
+
+
+def test_layout_exists_on_every_rank_when_write_vectors_returns(tmp_path, monkeypatch, capsys):
+    """Rank 0 writes layout.npz after the shards; no rank may return before it exists (a
+    caller reads it at once), and a failed layout write is reported on every rank."""
+    import time
+
+    from cosmo_gpu import checkpoint
+    from cosmo_gpu.distributed import Layout, read_vectors
+
+    layout = Layout(np.array([0, 1, 2, 4]), np.array([0, 3, 5, 9, 10]))
+    energies, order = np.array([-1.0, 0.5]), np.arange(4)
+    real = checkpoint._tmp
+
+    def slow(path):
+        if path.name == "layout.npz":
+            time.sleep(0.5)  # rank 0's layout write lags behind the other ranks
+        return real(path)
+
+    monkeypatch.setattr(checkpoint, "_tmp", slow)
+
+    def rank(comm: ThreadComm):
+        v = np.full((2, layout.width(comm.rank)), 1.0 + comm.rank)
+        ok = checkpoint.write_vectors(
+            tmp_path, v, layout, comm, energies, 0 * energies, True, order
+        )
+        return ok, read_vectors(tmp_path).shape
+
+    assert run_ranks(3, rank) == [(True, (2, 10))] * 3
+
+    def broken(path):
+        if path.name == "layout.npz":
+            raise OSError("disk quota exceeded")
+        return real(path)
+
+    monkeypatch.setattr(checkpoint, "_tmp", broken)
+
+    def rank2(comm: ThreadComm):
+        v = np.zeros((2, layout.width(comm.rank)))
+        return checkpoint.write_vectors(tmp_path, v, layout, comm, energies, energies, True, order)
+
+    assert run_ranks(3, rank2) == [False] * 3
+    assert "layout.npz failed" in capsys.readouterr().out
