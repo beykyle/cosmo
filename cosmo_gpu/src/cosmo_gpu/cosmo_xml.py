@@ -152,6 +152,25 @@ def _system_parity(
     return -1 if parities.pop() < 0 and n_valence % 2 else 1
 
 
+def _system_hamiltonian(
+    path: Path, ham: ET.Element, sysnode: ET.Element, interactions_dir: Path | None
+) -> HamiltonianSpec:
+    """Return the ``<hamiltonian>`` with the Lawson term the first ``<matrix>`` may set."""
+    matrices = sysnode.findall("matrix")
+    for m in matrices:
+        for attr, what in (("JJ", "J^2"), ("TT", "T^2")):
+            if float(m.get(attr, "0") or 0.0) != 0.0:
+                msg = f"{path.name}: the <matrix {attr}=...> {what} shift is not supported"
+                raise NotImplementedError(msg)
+    hamiltonian = parse_hamiltonian(ham, interactions_dir)
+    # CoSMo (xReadSPInt) takes Lawson from the first <matrix> whenever it has the attribute,
+    # even "0", and from <hamiltonian> otherwise
+    matrix_lawson = matrices[0].get("Lawson") if matrices else None
+    if matrix_lawson is None:
+        return hamiltonian
+    return dataclasses.replace(hamiltonian, lawson=float(matrix_lawson or 0.0))
+
+
 def read_cosmo_xml(
     path: Path,
     system: str | None = None,
@@ -192,18 +211,7 @@ def read_cosmo_xml(
         msg = f"{path.name}: choose one system (found {names})"
         raise ValueError(msg)
     sysnode = systems[0]
-    matrices = sysnode.findall("matrix")
-    for m in matrices:
-        for attr, what in (("JJ", "J^2"), ("TT", "T^2")):
-            if float(m.get(attr, "0") or 0.0) != 0.0:
-                msg = f"{path.name}: the <matrix {attr}=...> {what} shift is not supported"
-                raise NotImplementedError(msg)
-    hamiltonian = parse_hamiltonian(ham, interactions_dir)
-    # CoSMo (xReadSPInt) takes Lawson from the first <matrix> whenever it has the attribute,
-    # even "0", and from <hamiltonian> otherwise
-    matrix_lawson = matrices[0].get("Lawson") if matrices else None
-    if matrix_lawson is not None:
-        hamiltonian = dataclasses.replace(hamiltonian, lawson=float(matrix_lawson or 0.0))
+    hamiltonian = _system_hamiltonian(path, ham, sysnode, interactions_dir)
     if sysnode.get("hwmax") is not None or sysnode.find("hwmax") is not None:
         msg = f"{path.name}: the <system hwmax> form is not supported; use <hwrejection>"
         raise NotImplementedError(msg)
