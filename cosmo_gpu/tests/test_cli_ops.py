@@ -323,3 +323,12 @@ def test_m2_of_the_wrong_parity_is_named(nucleus: str, m2: str, capsys):
     err = capsys.readouterr().err
     assert f"cosmo-gpu: error: 2M = {m2} is" in err
     assert "empty" not in err
+
+
+def test_levels_report_from_rank_0_of_slurm_world(monkeypatch, capsys):
+    """Outside a multi-task srun step every process is rank 0 (slurm_world), whatever
+    SLURM_PROCID says, and prints its levels."""
+    monkeypatch.setenv("SLURM_PROCID", "1")
+    monkeypatch.delenv("SLURM_STEP_NUM_TASKS", raising=False)
+    assert main(["levels", "20Ne", "sd", "usdb", "-n", "2"]) == 0
+    assert len([x for x in capsys.readouterr().out.splitlines() if not x.startswith("#")]) == 2

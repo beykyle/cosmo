@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 import time
 import warnings
@@ -1185,7 +1184,7 @@ def _cmd_levels(args: argparse.Namespace, parser: argparse.ArgumentParser) -> in
             vectors=args.vectors,
         ),
     )
-    rank0 = int(os.environ.get("SLURM_PROCID", "0")) == 0
+    rank0 = slurm_world()[0] == 0
     if args.vectors is not None and lev.vectors is not None and rank0:  # not sharded: rank 0
         args.vectors.mkdir(parents=True, exist_ok=True)
         np.save(args.vectors / "vectors.npy", lev.vectors)

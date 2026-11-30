@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import numpy as np
@@ -63,10 +62,12 @@ def test_nonzero_rank_exits_zero_when_unconverged(monkeypatch, ti46):
     _, big = ti46
     unconverged = cli.Levels(big, np.zeros(2), np.zeros(2), np.ones(2), False, 10, {})
     monkeypatch.setattr(cli, "compute_levels", lambda *a, **k: unconverged)
-    monkeypatch.setitem(os.environ, "SLURM_PROCID", "1")
-    assert cli.main(["levels", "46Ti", "fp", "kb3g"]) == 0
-    monkeypatch.setitem(os.environ, "SLURM_PROCID", "0")
-    assert cli.main(["levels", "46Ti", "fp", "kb3g"]) == 1
+    argv = ["levels", "46Ti", "fp", "kb3g", "--matvec", "gpu"]  # several tasks: one GPU each
+    monkeypatch.setenv("SLURM_STEP_NUM_TASKS", "2")
+    monkeypatch.setenv("SLURM_PROCID", "1")
+    assert cli.main(argv) == 0
+    monkeypatch.setenv("SLURM_PROCID", "0")
+    assert cli.main(argv) == 1
 
 
 def test_start_window_respects_the_runs_truncation(ti46):
