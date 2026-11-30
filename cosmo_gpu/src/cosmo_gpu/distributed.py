@@ -103,15 +103,28 @@ def failed_ranks(comm: Comm, error: BaseException | None) -> list[int]:
     return [r for r in range(comm.size) if flags[r, 0]]
 
 
+ERROR_BYTES = 1000  # of the first failed rank's message, sent to every rank
+
+
+def _first_error(comm: Comm, first: int, error: BaseException | None) -> str:
+    """Rank ``first``'s ``error`` as text on every rank (one collective; at most ERROR_BYTES)."""
+    row = np.zeros(ERROR_BYTES)
+    if comm.rank == first and error is not None:
+        data = f"{type(error).__name__}: {error}".encode()[:ERROR_BYTES]
+        row[: len(data)] = np.frombuffer(data, np.uint8)
+    text = gather_rows(comm, row)[first]
+    return bytes(text[text > 0].astype(np.uint8)).decode(errors="replace")
+
+
 def all_ok(comm: Comm, error: BaseException | None, what: str) -> None:
     """Raise on every rank if any rank failed (no rank is left waiting in a collective).
 
-    ``error`` is this rank's failure (None if it succeeded). The message names the failed
-    ranks, and this rank's own error if it has one.
+    ``error`` is this rank's failure (None if it succeeded). Every rank raises the same
+    message: the failed ranks and the first one's error.
     """
     bad = failed_ranks(comm, error)
     if bad:
-        msg = f"{what} failed on rank(s) {bad}" + (f": {error}" if error is not None else "")
+        msg = f"{what} failed on rank(s) {bad}: rank {bad[0]}: {_first_error(comm, bad[0], error)}"
         raise RuntimeError(msg) from error
 
 

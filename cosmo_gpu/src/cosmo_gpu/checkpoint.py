@@ -15,9 +15,13 @@ and ``numpy.asarray`` otherwise, and any ``distributed.Comm`` works (tests use t
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import json
+import os
 import secrets
+import socket
+import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -50,14 +54,30 @@ def _host(row: Array) -> NDArray[np.float64]:
     return np.asarray(get() if callable(get) else row, dtype=np.float64)
 
 
+def _tmp(path: Path) -> Path:
+    """Return a temporary name beside ``path``, unique to this job, process and call.
+
+    Two jobs writing into one directory never share a temporary file; the writers open it
+    with ``"x"`` (``O_EXCL``), so a clash raises instead of mixing two files.
+    """
+    job = os.environ.get("SLURM_JOB_ID", "local")
+    step = os.environ.get("SLURM_STEP_ID", "0")
+    token = f"{job}.{step}.{os.getpid()}.{secrets.token_hex(4)}"
+    return path.with_name(f"{path.name}.{token}.tmp")
+
+
 def write_rows(path: Path, rows: Array) -> None:
-    """Write the rows of a device array or basis view to a ``.npy``, one row at a time."""
+    """Write the rows of a device array or basis view to a new ``.npy``, one row at a time.
+
+    ``path`` must not exist (it is opened with ``O_EXCL``): write to a ``_tmp`` name and
+    rename.
+    """
     header = {
         "descr": np.lib.format.dtype_to_descr(np.dtype(np.float64)),
         "fortran_order": False,
         "shape": tuple(int(x) for x in rows.shape),
     }
-    with path.open("wb") as fh:
+    with path.open("xb") as fh:
         np.lib.format.write_array_header_2_0(fh, header)
         for i in range(rows.shape[0]):
             fh.write(memoryview(np.ascontiguousarray(_host(rows[i]))))
@@ -186,11 +206,12 @@ def write_vectors(
         directory.mkdir(parents=True, exist_ok=True)
         shard, meta = vector_paths(directory, comm.rank)
         meta.unlink(missing_ok=True)  # never leave an old id next to a new shard
-        tmp = shard.with_name(shard.name + ".tmp")
+        tmp = _tmp(shard)
         write_rows(tmp, vectors)
         tmp.rename(shard)
-        tmp = meta.with_name(meta.name + ".tmp")
-        tmp.write_text(json.dumps({"run_id": rid, "shape": [int(x) for x in vectors.shape]}))
+        tmp = _tmp(meta)
+        with tmp.open("x") as fh:
+            fh.write(json.dumps({"run_id": rid, "shape": [int(x) for x in vectors.shape]}))
         tmp.rename(meta)
     except Exception as e:  # reported below, never fatal
         error = e
@@ -206,8 +227,8 @@ def write_vectors(
         return False
     if comm.rank == 0:
         try:
-            tmp = directory / "layout.npz.tmp"
-            with tmp.open("wb") as fh:  # a file object: np.savez appends no suffix
+            tmp = _tmp(directory / "layout.npz")
+            with tmp.open("xb") as fh:  # a file object: np.savez appends no suffix
                 np.savez(
                     fh,
                     bounds=layout.bounds,
@@ -223,6 +244,127 @@ def write_vectors(
             print(f"# WARNING: writing {directory}/layout.npz failed: {e}", flush=True)
             return False
     return True
+
+
+def _owner() -> dict[str, object]:
+    """Return this process as the owner of a lock: Slurm job, step and attempt, host, pid."""
+    return {
+        "job": os.environ.get("SLURM_JOB_ID", ""),
+        "step": os.environ.get("SLURM_STEP_ID", ""),
+        "attempt": os.environ.get("SLURM_RESTART_COUNT", "0"),
+        "host": socket.gethostname(),
+        "pid": os.getpid(),
+    }
+
+
+def _pid_alive(pid: int) -> bool:
+    """Whether process ``pid`` exists on this host."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:  # another user's process
+        return True
+    return True
+
+
+def _slurm_job_alive(job: str) -> bool | None:
+    """Whether Slurm job ``job`` is still running (None: cannot tell, e.g. no ``squeue``)."""
+    try:
+        out = subprocess.run(
+            ["squeue", "-h", "-j", job, "-o", "%T"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return False if "invalid job id" in out.stderr.lower() else None
+    states = out.stdout.split()
+    return any(x in {"RUNNING", "COMPLETING", "SUSPENDED", "CONFIGURING"} for x in states)
+
+
+def lock_owner_state(owner: dict[str, object], me: dict[str, object]) -> str:
+    """Return ``"ours"``, ``"stale"`` or ``"live"`` for a lock held by ``owner``.
+
+    Ours: this very process (a solve before this one). Stale: the same Slurm job and step in
+    another attempt (requeued), a process gone from this host, or a Slurm job no longer
+    running. Live otherwise, including when this cannot be told (another host, no Slurm).
+    """
+    if owner.get("host") == me["host"] and owner.get("pid") == me["pid"]:
+        return "ours"
+    job = str(owner.get("job") or "")
+    if job and job == me["job"] and owner.get("step") == me["step"]:
+        return "stale" if owner.get("attempt") != me["attempt"] else "live"
+    if owner.get("host") == me["host"]:
+        pid = owner.get("pid")
+        return "live" if isinstance(pid, int) and _pid_alive(pid) else "stale"
+    if job and job != me["job"]:
+        return "stale" if _slurm_job_alive(job) is False else "live"
+    return "live"
+
+
+class RunLock:
+    """A lock file per fingerprint in the checkpoint directory: one live job per run there.
+
+    ``<fingerprint>.lock`` is created with ``O_EXCL`` and holds its owner (``_owner``). Two
+    jobs that share a fingerprint (they differ only in the tolerance, the convergence
+    criterion, ``n_keep`` or the seed) would write the same checkpoint files; the second one
+    finds the lock and stops with an error instead. A lock left by a job that died without
+    removing it (killed at its time limit, a node failure) is taken over with a warning when
+    its owner is known to be gone (``lock_owner_state``); otherwise the error names the lock
+    file, to be deleted by hand once that job is known to be over. The lock is removed when
+    the solve ends, or at the latest when the process exits.
+    """
+
+    def __init__(self, path: Path, owner: dict[str, object]) -> None:
+        self.path, self.owner = path, owner
+        self.held = True
+        atexit.register(self.release)
+
+    @classmethod
+    def acquire(cls, directory: Path, fp: str) -> RunLock:
+        """Create the lock of run ``fp`` in ``directory`` (taking over a stale one)."""
+        path = directory / f"{fp}.lock"
+        me = _owner()
+        for _ in range(2):  # a second try after removing a stale lock
+            try:
+                with path.open("x") as fh:
+                    fh.write(json.dumps(me))
+                return cls(path, me)
+            except FileExistsError:
+                pass
+            try:
+                owner = json.loads(path.read_text())
+            except FileNotFoundError:  # released meanwhile
+                continue
+            except (OSError, ValueError):
+                owner = {}
+            state = lock_owner_state(owner, me)
+            if state == "live":
+                msg = (
+                    f"the checkpoints of this run in {directory} are in use by another job "
+                    f"({owner}); if that job is over, delete {path}"
+                )
+                raise RuntimeError(msg)
+            if state == "stale":
+                print(f"# WARNING: taking over the stale lock {path} of {owner}", flush=True)
+            path.unlink(missing_ok=True)
+        msg = f"could not create the lock {path}: another job takes it at the same time"
+        raise RuntimeError(msg)
+
+    def release(self) -> None:
+        """Remove the lock file if it is still this owner's."""
+        if not self.held:
+            return
+        self.held = False
+        try:
+            if json.loads(self.path.read_text()) == self.owner:
+                self.path.unlink()
+        except (OSError, ValueError):
+            pass
 
 
 class _Checkpointer:
@@ -248,11 +390,18 @@ class _Checkpointer:
         comm: Comm,
         every: float,
         confirmed: list[int] | None = None,
+        lock: RunLock | None = None,
     ) -> None:
         self.directory, self.fp, self.meta, self.comm, self.every = directory, fp, meta, comm, every
         self.confirmed = list(confirmed or [])
+        self.lock = lock
         self.last = time.monotonic()
         self.n_saved = 0
+
+    def close(self) -> None:
+        """Release the run's lock (rank 0 holds it)."""
+        if self.lock is not None:
+            self.lock.release()
 
     def __call__(self, st: LanczosState) -> None:
         """Save ``st`` if the interval has passed."""
@@ -264,12 +413,12 @@ class _Checkpointer:
         error: BaseException | None = None
         try:
             small.unlink(missing_ok=True)  # never pair an old small file with a new basis
-            tmp_raw = raw.with_name(raw.name + ".tmp")
+            tmp_raw = _tmp(raw)
             write_rows(tmp_raw, st.basis)
             tmp_raw.rename(raw)
             counters = np.array([st.k, st.cur, st.n_matvec, st.restart], np.int64)
-            tmp = small.with_name(small.name + ".tmp")
-            with tmp.open("wb") as fh:  # a file object: np.savez appends no suffix
+            tmp = _tmp(small)
+            with tmp.open("xb") as fh:  # a file object: np.savez appends no suffix
                 np.savez(fh, T=st.T, counters=counters, meta=json.dumps(self.meta))
             tmp.rename(small)
         except Exception as e:  # any failure (disk, memory) must reach every rank
@@ -353,7 +502,9 @@ def checkpointing(
 
     A resume never deletes anything. A run without ``run.resume`` deletes this fingerprint's
     earlier files, which would otherwise be resumed later in place of its own; other runs'
-    files are left alone.
+    files are left alone. Rank 0 first takes the run's lock (``RunLock``), so a second live
+    job with the same fingerprint stops here, on every rank, before it touches any file; the
+    saver's ``close`` releases it.
     """
     if run.checkpoint is None:
         return None, None
@@ -363,6 +514,30 @@ def checkpointing(
         f"creating the checkpoint directory {directory}",
         lambda: directory.mkdir(parents=True, exist_ok=True),
     )
+    lock = guarded(
+        comm,
+        f"locking the checkpoints in {directory}",
+        lambda: RunLock.acquire(directory, fp) if comm.rank == 0 else None,
+    )
+    try:
+        return _open_checkpoints(run, directory, comm, fp, meta, gens, width, lock)
+    except BaseException:
+        if lock is not None:
+            lock.release()
+        raise
+
+
+def _open_checkpoints(
+    run: RunOptions,
+    directory: Path,
+    comm: Comm,
+    fp: str,
+    meta: dict[str, object],
+    gens: list[int],
+    width: int,
+    lock: RunLock | None,
+) -> tuple[_Checkpointer, LanczosState | None]:
+    """``checkpointing`` once the lock is held."""
     if not gens:
         if not run.resume:
             guarded(
@@ -370,7 +545,7 @@ def checkpointing(
                 f"removing old checkpoints in {directory}",
                 lambda: _prune(directory, comm.rank, fp),
             )
-        return _Checkpointer(directory, fp, meta, comm, run.checkpoint_every), None
+        return _Checkpointer(directory, fp, meta, comm, run.checkpoint_every, lock=lock), None
     errors = []
     for gen in gens:
         try:
@@ -380,7 +555,8 @@ def checkpointing(
             if comm.rank == 0:
                 print(f"# checkpoint generation {gen} not usable, trying older: {e}", flush=True)
             continue
-        return _Checkpointer(directory, fp, meta, comm, run.checkpoint_every, [gen]), state
+        saver = _Checkpointer(directory, fp, meta, comm, run.checkpoint_every, [gen], lock)
+        return saver, state
     reason = (
         "they were written with another block layout or code version"
         if all("metadata check" in e for e in errors)

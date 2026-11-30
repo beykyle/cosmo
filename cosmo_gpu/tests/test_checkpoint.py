@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from cosmo_gpu import checkpoint as ck
 from cosmo_gpu.distributed import RunOptions
@@ -167,7 +169,8 @@ def test_wrong_shard_layout_is_refused_on_every_rank(tmp_path: Path):
 
 
 def _names(directory: Path) -> list[str]:
-    return sorted(p.name for p in directory.iterdir())
+    """The checkpoint files in ``directory`` (not the run's lock)."""
+    return sorted(p.name for p in directory.iterdir() if p.suffix != ".lock")
 
 
 def test_checkpoints_of_another_layout_are_refused_and_kept(tmp_path: Path):
@@ -259,3 +262,86 @@ def test_warm_start_whenever_there_is_no_state_to_resume(tmp_path: Path):
     calls.clear()
     assert run_ranks(2, lambda c: start(c, True, tmp_path)) == [(4, None)] * 2
     assert calls == []
+
+
+def test_a_second_live_job_with_the_same_fingerprint_is_refused(tmp_path: Path, capsys):
+    """Two jobs that differ only in the tolerance share a fingerprint: while one holds the lock
+    (a live process: here this test's parent), the other stops on every rank before touching
+    any file; a lock whose process is gone is taken over with a warning."""
+    import os
+    import socket
+    import subprocess
+    import sys
+
+    run_ranks(2, lambda c: _save(tmp_path, c, [1]))
+    names = _names(tmp_path)
+    lock = tmp_path / "A.lock"
+    host = socket.gethostname()
+    lock.write_text(json.dumps({"job": "", "host": host, "pid": os.getppid()}))
+    errors: list[str] = []
+
+    def rank(comm: ThreadComm):
+        try:
+            ck.checkpointing(RunOptions(tmp_path, checkpoint_every=0.0), comm, "A", META, [])
+        except RuntimeError as e:
+            errors.append(str(e))
+
+    run_ranks(2, rank)
+    assert len(errors) == 2
+    assert all("in use by another job" in e and str(lock) in e for e in errors)
+    assert _names(tmp_path) == names  # the cold start did not prune the other job's files
+
+    gone = subprocess.run(
+        [sys.executable, "-c", "import os; print(os.getpid())"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    lock.write_text(json.dumps({"job": "", "host": host, "pid": int(gone.stdout)}))
+
+    def take(comm: ThreadComm):
+        saver, _ = ck.checkpointing(RunOptions(tmp_path, True, 0.0), comm, "A", META, [1], 10)
+        assert saver is not None
+        held = json.loads(lock.read_text())
+        saver.close()
+        return held["pid"]
+
+    assert run_ranks(2, take) == [os.getpid()] * 2
+    assert "taking over the stale lock" in capsys.readouterr().out
+    assert not lock.exists()  # released by close
+
+
+def test_lock_owner_states(monkeypatch):
+    """Requeued attempt of the same job: stale; another host: live unless Slurm says the job
+    is over; no way to tell: live."""
+    me = {"job": "7", "step": "0", "attempt": "1", "host": "n1", "pid": 10}
+    assert ck.lock_owner_state(dict(me), me) == "ours"
+    assert ck.lock_owner_state({**me, "attempt": "0", "pid": 11, "host": "n2"}, me) == "stale"
+    assert ck.lock_owner_state({**me, "pid": 11, "host": "n2"}, me) == "live"
+    other = {"job": "8", "step": "0", "attempt": "0", "host": "n2", "pid": 11}
+    monkeypatch.setattr(ck, "_slurm_job_alive", lambda job: False)
+    assert ck.lock_owner_state(other, me) == "stale"
+    monkeypatch.setattr(ck, "_slurm_job_alive", lambda job: True)
+    assert ck.lock_owner_state(other, me) == "live"
+    monkeypatch.setattr(ck, "_slurm_job_alive", lambda job: None)
+    assert ck.lock_owner_state(other, me) == "live"
+    assert ck.lock_owner_state({"host": "n2", "pid": 11}, me) == "live"
+
+
+def test_temporary_names_are_unique_per_job_and_never_reused(tmp_path: Path, monkeypatch):
+    """Two jobs saving the same generation of one fingerprint write different temporary files,
+    and a temporary file is created exclusively (O_EXCL), never written over."""
+    path = tmp_path / "rank0.A.g3.basis.npy"
+    monkeypatch.setenv("SLURM_JOB_ID", "101")
+    a = ck._tmp(path)
+    monkeypatch.setenv("SLURM_JOB_ID", "102")
+    b = ck._tmp(path)
+    assert a != b
+    assert ".101." in a.name
+    assert ".102." in b.name
+    assert ck._tmp(path) != ck._tmp(path)  # unique per call within a job too
+    assert ck._run_files(tmp_path, 0, "A") == {}
+    ck.write_rows(a, np.ones((2, 3)))
+    assert ck._run_files(tmp_path, 0, "A") == {3: [a]}  # pruned with its generation
+    with pytest.raises(FileExistsError):
+        ck.write_rows(a, np.ones((2, 3)))

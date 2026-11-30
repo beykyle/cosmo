@@ -534,7 +534,8 @@ def test_failure_before_a_collective_raises_on_every_rank():
     out = _run_ranks_no_abort(3, rank)
     assert all(isinstance(e, RuntimeError) for e in out)
     assert all("building the H tables failed on rank(s) [1]" in str(e) for e in out)
-    assert "out of host memory" in str(out[1])
+    assert len({str(e) for e in out}) == 1  # the same message on every rank
+    assert "MemoryError: out of host memory" in str(out[0])
     ok = _run_ranks_no_abort(3, lambda c: guarded(c, "nothing", lambda: c.rank))
     assert ok == [0, 1, 2]
 
