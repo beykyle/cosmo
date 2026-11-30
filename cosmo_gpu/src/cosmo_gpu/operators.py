@@ -490,28 +490,6 @@ def transition_strength(op: Tensor, i: State, f: State, cache: MatrixCache | Non
     return tensor_rme(op, i, f, cache) ** 2 / (i.j2 + 1)
 
 
-def spectroscopic_factor(
-    space: ModelSpace,
-    orbit: int,
-    proton: bool,
-    i: State,
-    f: State,
-    cache: MatrixCache | None = None,
-) -> float:
-    """``S = |<f||a+_j||i>|^2 / (2 J_f + 1)`` for adding one nucleon in ``orbit``."""
-    j2 = space.orbits[orbit].j2
-    if abs(f.j2 - i.j2) > j2 or f.j2 + i.j2 < j2:
-        return 0.0
-    if f.basis.parity != i.basis.parity * space.orbits[orbit].parity:
-        return 0.0
-
-    def comp(q2: int, dst: MBasis, src: MBasis) -> OnTheFlyOperator:
-        return creation_matrix(space, orbit, q2, proton, dst, src)
-
-    rme = reduced_matrix_element(i, f, comp, j2, cache)
-    return rme**2 / (f.j2 + 1)
-
-
 def total_strength(
     op: Tensor, i: State, protons: SpeciesBasis | None = None, neutrons: SpeciesBasis | None = None
 ) -> float:

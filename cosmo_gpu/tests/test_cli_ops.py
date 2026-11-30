@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import pytest
 
-from cosmo_gpu.cli import main
+from cosmo_gpu.cli import compute_levels, main
+
+from .reference_sf import spectroscopic_factor
 
 
 def test_transitions_command(capsys: pytest.CaptureFixture[str]):
@@ -12,18 +14,40 @@ def test_transitions_command(capsys: pytest.CaptureFixture[str]):
     assert "30.3598" in out
 
 
-def test_sf_command(capsys: pytest.CaptureFixture[str]):
-    assert main(["sf", "18O", "19O", "sd", "usdb", "-n", "2"]) == 0
+def _s_values(out: str) -> list[float]:
+    """The S column of ``transfer``'s resolved-state lines."""
+    return [float(x.split("S")[-1]) for x in out.splitlines() if " Ex " in x]
+
+
+def _reference_s(initial: str, final: str, space: str, ham: str, n: int) -> list[float]:
+    """S from every one of the lowest ``n`` initial states to the final ground state."""
+    lo = compute_levels(initial, space, ham, n).states()
+    hi = compute_levels(final, space, ham, 1).states()[0]
+    sp_ = lo[0].basis.space
+    proton = hi.basis.protons.n_particles > lo[0].basis.protons.n_particles
+    vals = (spectroscopic_factor(sp_, o, proton, i, hi) for i in lo for o in range(sp_.n_orbits))
+    return sorted(v for v in vals if v > 1e-12)
+
+
+def test_transfer_prints_s_of_the_resolved_states(capsys: pytest.CaptureFixture[str]):
+    """18O -> 19O: S to 5/2+(1) in 0d5, as the CoSMo-validated reference gives it."""
+    assert main(["transfer", "18O", "19O", "sd", "usdb", "--resolved", "2"]) == 0
     out = capsys.readouterr().out
     assert "neutron added" in out
-    assert "0+(1) -> 5/2+(1)   0d5" in out
+    i = compute_levels("18O", "sd", "usdb", 1).states()[0]
+    f = compute_levels("19O", "sd", "usdb", 1).states()[0]
+    want = spectroscopic_factor(i.basis.space, 1, False, i, f)  # orbit 1: 0d5
+    line = next(x for x in out.splitlines() if "5/2+(1)" in x and " Ex " in x)
+    assert float(line.split("S")[-1]) == pytest.approx(want, abs=2e-6)
 
 
-def test_sf_in_an_odd_parity_shell(capsys: pytest.CaptureFixture[str]):
+def test_transfer_in_an_odd_parity_shell(capsys: pytest.CaptureFixture[str]):
     """A p-shell nucleon flips the parity: 6Li (1+) -> 7Li (3/2-), found without a flag."""
-    assert main(["sf", "6Li", "7Li", "p", "ckpot", "-n", "2"]) == 0
+    assert main(["transfer", "6Li", "7Li", "p", "ckpot", "--resolved", "2"]) == 0
     out = capsys.readouterr().out
-    assert "1+(1) -> 3/2-(1)   0p3" in out
+    assert "# final parity -1" in out
+    assert "# final parity +1" not in out
+    assert any("3/2-(1)" in x and " Ex " in x for x in out.splitlines())
 
 
 def test_strength_command(capsys: pytest.CaptureFixture[str]):
@@ -100,14 +124,10 @@ def test_transfer_command_closes_the_sum_rules(capsys: pytest.CaptureFixture[str
 
 
 def test_transfer_removal_s_equals_sf_of_the_reverse(capsys: pytest.CaptureFixture[str]):
-    """Removal from 20Ne to 19F prints the same S as adding a proton to 19F (sf)."""
+    """Removal from 20Ne to 19F prints the same S as adding a proton to 19F (reference)."""
     assert main(["transfer", "20Ne", "19F", "sd", "usdb", "--resolved", "3"]) == 0
-    out = capsys.readouterr().out
-    removal = sorted(float(x.split("S")[-1]) for x in out.splitlines() if " Ex " in x)
-    assert main(["sf", "19F", "20Ne", "sd", "usdb", "-n", "3"]) == 0
-    sf = capsys.readouterr().out
-    to_gs = sorted(float(x.split()[-1]) for x in sf.splitlines() if "-> 0+(1)" in x)
-    assert removal == pytest.approx(to_gs, abs=2e-6)
+    removal = sorted(_s_values(capsys.readouterr().out))
+    assert removal == pytest.approx(_reference_s("19F", "20Ne", "sd", "usdb", 3), abs=2e-6)
 
 
 def test_transfer_flags_vanishing_3j_at_nonzero_m(capsys: pytest.CaptureFixture[str]):

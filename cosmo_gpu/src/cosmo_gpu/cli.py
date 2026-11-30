@@ -52,7 +52,6 @@ from cosmo_gpu.operators import (
     expectation,
     m1,
     number,
-    spectroscopic_factor,
     tensor_matrix,
     transition_strength,
 )
@@ -588,7 +587,7 @@ def _system_for(
 ) -> SystemSetup:
     """Set up ``nucleus`` with the command's options (interaction, Lawson, basis).
 
-    ``final`` marks the A +- 1 nucleus of sf and transfer, whose window is ``--final-hw`` when
+    ``final`` marks the A +- 1 nucleus of transfer, whose window is ``--final-hw`` when
     given and whose 2M is whichever of ``--m2`` +- 1 has the smaller |M| (one nucleon connects
     the two bases either way; the smaller |M| keeps the most final J, since a basis at M lacks
     every J < |M|).
@@ -597,7 +596,7 @@ def _system_for(
     hw = args.hw
     if final:
         m2 = None if args.m2 is None else min(args.m2 + 1, args.m2 - 1, key=lambda x: (abs(x), -x))
-        hw = getattr(args, "final_hw", None) or args.hw
+        hw = args.final_hw or args.hw
     return setup_system(
         nucleus,
         args.space,
@@ -664,61 +663,6 @@ def _cmd_transitions(args: argparse.Namespace) -> int:
                 li = _label(si, a, states, lev.basis.parity)
                 lf = _label(sf_, b, states, lev.basis.parity)
                 print(f"{li:>8} -> {lf:<8} {bval:14.6f}")
-    return 0
-
-
-def _final_parities(args: argparse.Namespace, li: Levels) -> list[int]:
-    """Return the final parities: ``--final-parity``, else those one added nucleon can reach.
-
-    Adding a nucleon in an orbit of parity p multiplies the parity by p: both in a mixed-parity
-    space, the initial parity in an even-parity shell (sd), the opposite one in an odd-parity
-    shell (p, fp).
-    """
-    if args.final_parity is not None:
-        return [args.final_parity]
-    return sorted({li.basis.parity * int(p) for p in li.basis.space.orbit_parity.tolist()})
-
-
-def _cmd_sf(args: argparse.Namespace) -> int:
-    li = _levels_for(args, args.nucleus)
-    si = _states_or_report(li)
-    if si is None:
-        return 1
-    space = li.basis.space
-    finals: list[tuple[Levels, list[State]]] = []
-    for par in _final_parities(args, li):
-        try:
-            lf = _levels_for(args, args.final, par, final=True)
-        except ValueError as err:  # empty basis for this parity
-            print(f"# final parity {par:+d}: {err}")
-            continue
-        sfs = _states_or_report(lf)
-        if sfs is None:
-            return 1
-        finals.append((lf, sfs))
-    if not finals:
-        print("error: no final states", file=sys.stderr)
-        return 1
-    lf0 = finals[0][0]
-    dz = lf0.basis.protons.n_particles - li.basis.protons.n_particles
-    dn = lf0.basis.neutrons.n_particles - li.basis.neutrons.n_particles
-    if (dz, dn) not in ((1, 0), (0, 1)):
-        print("final nucleus must have one proton or one neutron more", file=sys.stderr)
-        return 2
-    proton = dz == 1
-    print(f"# S = |<f||a+_j||i>|^2/(2J_f+1), {'proton' if proton else 'neutron'} added")
-    caches = [MatrixCache() for _ in range(space.n_orbits)]
-    for a, i in enumerate(si):
-        for lf, sfs in finals:
-            for b, f in enumerate(sfs):
-                for orb in range(space.n_orbits):
-                    val = spectroscopic_factor(space, orb, proton, i, f, caches[orb])
-                    if val > 1e-12:
-                        print(
-                            f"{_label(i, a, si, li.basis.parity):>8} -> "
-                            f"{_label(f, b, sfs, lf.basis.parity):<8} "
-                            f"{space.orbits[orb].name:>4} {val:10.6f}"
-                        )
     return 0
 
 
@@ -989,22 +933,6 @@ def main(argv: list[str] | None = None) -> int:
     _solver_args(tr)
     _operator_args(tr)
     tr.set_defaults(func=_cmd_transitions)
-
-    sf = sub.add_parser(
-        "sf", allow_abbrev=False, help="spectroscopic factors for adding one nucleon"
-    )
-    sf.add_argument("nucleus", help="initial nucleus (A)")
-    sf.add_argument("final", help="final nucleus (A + 1)")
-    _system_args(sf)
-    _solver_args(sf)
-    sf.set_defaults(func=_cmd_sf)
-    sf.add_argument(
-        "--final-parity",
-        type=int,
-        choices=(-1, 1),
-        default=None,
-        help="parity of the A+1 states (default: every parity one added nucleon reaches)",
-    )
 
     _transfer_parser(sub)
     _plan_parser(sub, parser)
