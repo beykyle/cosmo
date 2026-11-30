@@ -15,9 +15,10 @@ import numpy as np
 import scipy.sparse as sp
 from numpy.typing import NDArray
 
+from cosmo_gpu.angular import j_from_jsq
 from cosmo_gpu.basis import MBasis, build_mbasis
 from cosmo_gpu.interaction import MSchemeInteraction
-from cosmo_gpu.onthefly import j_expectation, j_from_jsq
+from cosmo_gpu.onthefly import j_expectation
 
 from .reference_kernels import build_csc
 from .reference_transfer import TransferTerms, transfer_operator

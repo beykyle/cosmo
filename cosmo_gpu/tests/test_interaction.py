@@ -3,7 +3,8 @@ from math import sqrt
 import numpy as np
 import pytest
 
-from cosmo_gpu.interaction import clebsch_gordan, like_to_m, read_interaction
+from cosmo_gpu.angular import clebsch_gordan
+from cosmo_gpu.interaction import like_to_m, read_interaction
 from cosmo_gpu.modelspace import load_hamiltonian_spec
 from tests.systems import build_system
 

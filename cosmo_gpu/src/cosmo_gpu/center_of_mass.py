@@ -37,9 +37,9 @@ from math import pi, sqrt
 import numpy as np
 from numpy.typing import NDArray
 
+from cosmo_gpu.angular import gaunt, jplus_coefficient, ls_matrix
 from cosmo_gpu.interaction import ZERO_TOL, MSchemeInteraction
 from cosmo_gpu.modelspace import ModelSpace, Orbit
-from cosmo_gpu.operators import _ls_matrix, gaunt
 
 
 def radial_r1(n1: int, l1: int, n2: int, l2: int) -> float:
@@ -71,7 +71,7 @@ def position_matrices(space: ModelSpace) -> list[NDArray[np.float64]]:
         def orbital(la: int, ma: int, lb: int, mb: int) -> float:
             return gaunt(la, ma, 1, q, lb, mb)
 
-        return sqrt(4.0 * pi / 3.0) * _ls_matrix(space, orbital, same_spin, radial)  # C^1_q
+        return sqrt(4.0 * pi / 3.0) * ls_matrix(space, orbital, same_spin, radial)  # C^1_q
 
     return [component(q) for q in (-1, 0, 1)]
 
@@ -279,7 +279,7 @@ def j2_interaction(space: ModelSpace) -> MSchemeInteraction:
     jp = np.zeros((nm, nm))  # <c| j+ |a>
     for a in range(nm - 1):
         if orbit[a] == orbit[a + 1]:
-            jp[a + 1, a] = np.sqrt((j2[a] * (j2[a] + 2) - m2[a] * (m2[a] + 2)) / 4.0)
+            jp[a + 1, a] = jplus_coefficient(int(j2[a]), int(m2[a]))
     jm = jp.T
     F = 2.0 * (
         np.einsum("ca,db->cdab", jz, jz)

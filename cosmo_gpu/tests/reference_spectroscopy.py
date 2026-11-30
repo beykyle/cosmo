@@ -18,13 +18,14 @@ import scipy.linalg as sla
 import scipy.sparse as sp
 from numpy.typing import NDArray
 
+from cosmo_gpu.angular import wigner_eckart
 from cosmo_gpu.basis import MBasis
 from cosmo_gpu.center_of_mass import j2_interaction
 from cosmo_gpu.interaction import MSchemeInteraction
 from cosmo_gpu.modelspace import ModelSpace
 from cosmo_gpu.onthefly import OnTheFlyOperator, hamiltonian_operator
 from cosmo_gpu.operator_tables import expand_to_csr, hamiltonian_tables, jplus_tables
-from cosmo_gpu.operators import MatrixCache, State, reduced_matrix_element, wigner_eckart
+from cosmo_gpu.operators import MatrixCache, State, reduced_matrix_element
 
 from .reference_sf import creation_matrix
 

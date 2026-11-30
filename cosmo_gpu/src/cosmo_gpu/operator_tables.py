@@ -25,13 +25,13 @@ diagonalize directly, and to test the tables against the oracle (``tests/referen
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import sqrt
 from typing import Any
 
 import numpy as np
 import scipy.sparse as sp
 from numpy.typing import ArrayLike, NDArray
 
+from cosmo_gpu.angular import jplus_coefficient
 from cosmo_gpu.basis import MBasis, SpeciesBasis, build_mbasis
 from cosmo_gpu.interaction import MSchemeInteraction
 from cosmo_gpu.modelspace import ModelSpace
@@ -863,11 +863,11 @@ def _jplus_parts(basis: MBasis) -> _Parts:
     up = build_mbasis(
         space, basis.protons, basis.neutrons, basis.m2 + 2, basis.parity, basis.truncation
     )
-    terms: list[tuple[int, int, float]] = []
-    for k in range(space.n_morbits - 1):
-        if space.morb_orbit[k] == space.morb_orbit[k + 1]:
-            j2, m2 = int(space.morb_j2[k]), int(space.morb_m2[k])
-            terms.append((k + 1, k, sqrt((j2 * (j2 + 2) - m2 * (m2 + 2)) / 4.0)))
+    terms = [
+        (k + 1, k, jplus_coefficient(int(space.morb_j2[k]), int(space.morb_m2[k])))
+        for k in range(space.n_morbits - 1)
+        if space.morb_orbit[k] == space.morb_orbit[k + 1]
+    ]
     return _one_body_parts(up, basis, terms, terms)
 
 

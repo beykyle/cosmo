@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import numpy as np
 
+from cosmo_gpu.angular import threej
 from cosmo_gpu.basis import MBasis, SpeciesBasis, build_mbasis
 from cosmo_gpu.modelspace import ModelSpace
-from cosmo_gpu.operators import THREEJ_MIN, State, Tensor, tensor_matrix, threej
+from cosmo_gpu.operators import THREEJ_MIN, State, Tensor, tensor_matrix
 from cosmo_gpu.truncation import make_truncation
 
 
