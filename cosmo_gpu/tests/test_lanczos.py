@@ -179,3 +179,42 @@ def test_breakdown_lets_missing_copies_in(levels, copies, nev, opts):
     assert res.converged
     np.testing.assert_allclose(res.eigenvalues, np.sort(d)[:nev], atol=1e-8)
     assert np.all(_true_residuals(H, res) <= 1e-8)
+
+
+def _two_sectors(n: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
+    """Return ``H`` with two decoupled, interleaved sectors (like two J) and a start block of
+    exact eigenvectors of the upper sector, whose ground state lies above the other's."""
+    rng = np.random.default_rng(seed)
+    m = n // 2
+
+    def sector(lo):
+        a = rng.standard_normal((m, m)) * 0.3
+        return (a + a.T) / 2 + np.diag(np.linspace(lo, 40, m))
+
+    ha, hb = sector(0.0), sector(-0.5)
+    perm = rng.permutation(n)
+    H = np.zeros((n, n))
+    H[np.ix_(perm[:m], perm[:m])] = ha
+    H[np.ix_(perm[m:], perm[m:])] = hb
+    start = np.zeros((4, n))
+    start[:, perm[:m]] = np.linalg.eigh(ha)[1][:, :4].T
+    return H, start
+
+
+@pytest.mark.parametrize(
+    "opts",
+    [SolverOptions(criterion="eigenvalue"), SolverOptions(tol=1e-4)],
+    ids=["eigenvalue", "residual_1e-4"],
+)
+def test_sector_pure_warm_start_finds_the_other_sector(opts):
+    """A start block inside one conserved sector reaches the other only through the random
+    admixture; with 1e-6 of it the run converged on the start sector's levels, every one
+    wrong (review of Nov 29, 2026)."""
+    H, start = _two_sectors(3000, 3)
+
+    def mv(X):
+        return np.ascontiguousarray(X @ H)
+
+    res = block_lanczos(mv, 3000, 4, NumpyBackend(), opts, start=start)
+    assert res.converged
+    np.testing.assert_allclose(res.eigenvalues, np.linalg.eigvalsh(H)[:4], atol=1e-3)

@@ -90,7 +90,7 @@ begins from the lowest states of a smaller truncation of the same space, given w
 $ cosmo-gpu levels 24Mg spsdpf fsu9 --parity -1 --hw 1:3 --start-hw 1:1 --matvec gpu
 ```
 
-The start vectors get a tiny random admixture so that states of every $J$ remain reachable.
+The start vectors get a 10% random admixture so that states of every $J$ remain reachable.
 When warm-starting a new kind of problem, compare with a random start on a small case first.
 
 ## Planning a run: `cosmo-gpu plan`
