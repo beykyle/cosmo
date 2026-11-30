@@ -21,6 +21,7 @@ import scipy.linalg as sla
 import scipy.sparse as sp
 from numpy.typing import NDArray
 
+from cosmo_gpu.angular import doubled_j
 from cosmo_gpu.backend import Array, NumpyBackend, VectorBackend
 from cosmo_gpu.basis import MBasis, build_basis
 from cosmo_gpu.center_of_mass import cm_interaction, with_lawson
@@ -100,7 +101,7 @@ class Levels:
         if not self.converged:
             msg = "not all requested states converged; raise --nev or check the residuals"
             raise ValueError(msg)
-        j2 = np.rint(2 * self.spins).astype(int)
+        j2 = doubled_j(self.spins)
         bad = np.flatnonzero(np.abs(2 * self.spins - j2) > 2 * BAD_SPIN_TOL)
         if bad.size:
             js = ", ".join(f"level {k + 1}: <J> = {self.spins[k]:.4f}" for k in bad)

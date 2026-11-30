@@ -32,7 +32,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-from cosmo_gpu.angular import jj, wigner_eckart
+from cosmo_gpu.angular import wigner_eckart
 from cosmo_gpu.backend import Array, VectorBackend
 from cosmo_gpu.basis import MBasis
 from cosmo_gpu.operator_tables import (
@@ -43,7 +43,7 @@ from cosmo_gpu.operator_tables import (
     OperatorTables,
     transfer_tables,
 )
-from cosmo_gpu.strength import Strength, lanczos_strengths, split_by_j
+from cosmo_gpu.strength import Strength, lanczos_strengths, project_j, split_by_j
 
 PURE_SHARE = 0.99  # an initial state of good J keeps all but its impurity under the J filter
 THREEJ_SAFE = 1e-3  # below this the J_f part cannot be turned into a reduced strength at this M
@@ -186,8 +186,8 @@ def one_nucleon_strength(
     n_values = np.array(
         [_n_final_j(int(initial_j2[i]), space.orbits[o].j2, dst.m2, jmax2) for o, i, _ in meta]
     )
-    split = split_by_j(pivots, j2_matvec, backend, n_values, (abs(dst.m2), jmax2))
-    jf2s = np.rint(2 * split.spins).astype(np.int64)
+    split = split_by_j(j2_matvec, pivots, backend, n_values, (abs(dst.m2), jmax2))
+    jf2s = split.j2
     norm2 = np.diag(backend.inner(split.vectors, split.vectors))
     strengths = (
         lanczos_strengths(h_matvec, split.vectors, n_steps, backend, reorthogonalize)
@@ -232,17 +232,12 @@ def _purify(
 ) -> Array:
     """Project each initial state on its J and renormalize.
 
-    The filter runs over every other J the basis holds, lowest first, as in ``split_by_j``.
+    The filter (``strength.project_j``) runs over every other J the basis holds.
     """
     out = backend.combine(np.eye(int(initial.shape[0])), initial)
     for ji2 in sorted({int(x) for x in initial_j2}):
         sel = np.flatnonzero(np.asarray(initial_j2) == ji2)
-        v = out[sel]
-        for other in range(abs(src.m2), _max_two_m(src) + 1, 2):
-            if other != ji2:
-                w = j2_matvec(v)
-                backend.subtract_combine(w, np.eye(len(sel)) * jj(other), v)
-                v = backend.combine(np.eye(len(sel)) / (jj(ji2) - jj(other)), w)
+        v = project_j(j2_matvec, out[sel], ji2, (abs(src.m2), _max_two_m(src)), backend)
         norm = np.sqrt(np.maximum(np.diag(backend.inner(v, v)), 1e-300))
         before = np.sqrt(np.maximum(np.diag(backend.inner(out[sel], out[sel])), 1e-300))
         if np.any(norm < PURE_SHARE * before):

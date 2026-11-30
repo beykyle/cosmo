@@ -12,6 +12,7 @@ from typing import Any
 import numpy as np
 import scipy.sparse as sp
 
+from cosmo_gpu.angular import doubled_j
 from cosmo_gpu.backend import Array, NumpyBackend, VectorBackend
 from cosmo_gpu.basis import MBasis
 from cosmo_gpu.center_of_mass import j2_interaction
@@ -64,11 +65,17 @@ from cosmo_gpu.strength import lanczos_strength
 from cosmo_gpu.truncation import parse_hw
 
 
+def _j_label(j2: int) -> str:
+    """Return J from 2J as printed: "2" or "3/2"."""
+    return str(j2 // 2) if j2 % 2 == 0 else f"{j2}/2"
+
+
 def _format_j(j: float) -> str:
-    j2 = round(2 * j)
+    """Return a level's J (from <J^2>) as printed, with "?" when it is not a half-integer."""
+    j2 = int(doubled_j(j))
     if abs(2 * j - j2) > 2 * BAD_SPIN_TOL:
         return f"{j:.3f}?"
-    return str(j2 // 2) if j2 % 2 == 0 else f"{j2}/2"
+    return _j_label(j2)
 
 
 def _count(text: str, least: int, what: str) -> int:
@@ -267,8 +274,7 @@ def _operator(args: argparse.Namespace, lev: Levels) -> tuple[Tensor, float, str
 
 def _label(s: State, k: int, states: list[State], parity: int) -> str:
     idx = sum(1 for q in states[: k + 1] if q.j2 == s.j2)
-    js = str(s.j2 // 2) if s.j2 % 2 == 0 else f"{s.j2}/2"
-    return f"{js}{'+' if parity > 0 else '-'}({idx})"
+    return f"{_j_label(s.j2)}{'+' if parity > 0 else '-'}({idx})"
 
 
 def _states_or_report(lev: Levels) -> list[State] | None:
@@ -464,7 +470,7 @@ def _print_channel(
 ) -> None:
     e0 = float(lf.energies[0]) if lf is not None else 0.0  # Ex from the final ground state
     e0_h = lf.ground_of_h() if lf is not None else 0.0  # the same, for the peaks (of H + beta O)
-    j = f"{c.jf2 // 2}" if c.jf2 % 2 == 0 else f"{c.jf2}/2"
+    j = _j_label(c.jf2)
     if np.isnan(c.scale):
         print(
             f"           J_f = {j:<5} not measurable at this M (J_f < |M_f| or a vanishing 3j "

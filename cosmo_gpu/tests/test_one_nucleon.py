@@ -129,17 +129,15 @@ def test_j_parts_sum_to_the_pivot_and_are_j_pure():
     n_values = np.array([len(range(abs(x - 5), x + 6, 2)) for x in ji2])
     hb = high.basis
     jmax = int(hb.protons.sub_m2.max() + hb.neutrons.sub_m2.max())
-    split = split_by_j(p, j2op.matvec, NumpyBackend(), n_values, (abs(hb.m2), jmax))
+    split = split_by_j(j2op.matvec, p, NumpyBackend(), n_values, (abs(hb.m2), jmax))
     for r in range(4):
         parts = split.vectors[split.owner == r]
         np.testing.assert_allclose(parts.sum(axis=0), p[r], rtol=0, atol=1e-12)
-    jf = np.rint(2 * high.spins) / 2  # each part against the exact one from the dense solve
+    jf2 = np.rint(2 * high.spins)  # each part against the exact one from the dense solve
     for r in range(4):
         c = high.vectors @ p[r]
-        for v, j in zip(
-            split.vectors[split.owner == r], split.spins[split.owner == r], strict=True
-        ):
-            exact = (c * (jf == j)) @ high.vectors
+        for v, j2 in zip(split.vectors[split.owner == r], split.j2[split.owner == r], strict=True):
+            exact = (c * (jf2 == j2)) @ high.vectors
             assert np.linalg.norm(v - exact) < 1e-12 * max(1.0, np.linalg.norm(exact))
 
 
@@ -185,7 +183,7 @@ def test_missing_j_values_are_caught():
     piv = p.matvec(low.vectors[1:2])  # a 2+ state times d5/2: five final J
     j2op = hamiltonian_operator(high.basis, j2_interaction(space))
     with pytest.raises(ValueError, match="n_values"):
-        split_by_j(piv, j2op.matvec, NumpyBackend(), np.array([3]), (1, 21))
+        split_by_j(j2op.matvec, piv, NumpyBackend(), np.array([3]), (1, 21))
 
 
 def test_remainder_equals_the_dense_strength_above_the_resolved_states():

@@ -194,16 +194,40 @@ J_SPLIT_INTEGRAL = 1e-6  # tolerance on 2J of a part that carries weight
 
 @dataclass(frozen=True)
 class JSplit:
-    """Pivots split into J sectors: row ``i`` is the J = ``spins[i]`` part of pivot ``owner[i]``."""
+    """Pivots split into J sectors: row ``i`` is the 2J = ``j2[i]`` part of pivot ``owner[i]``."""
 
     vectors: Array
     owner: NDArray[np.int64]
-    spins: NDArray[np.float64]
+    j2: NDArray[np.int64]
+
+
+def project_j(
+    j2_matvec: Callable[[Array], Array],
+    vectors: Array,
+    two_j: int,
+    basis_j2: tuple[int, int],
+    backend: VectorBackend,
+) -> Array:
+    """Project every row of ``vectors`` on 2J = ``two_j`` (not normalized).
+
+    Applies ``prod_(J' != J) (J^2 - J'(J'+1)) / (J(J+1) - J'(J'+1))`` over every J' the basis
+    holds (``basis_j2`` = (2J_min, 2J_max)), lowest J' first: lowest first is 10 to 100 times
+    more accurate than highest first. ``j2_matvec`` applies J^2.
+    """
+    n = int(vectors.shape[0])
+    lam = jj(two_j)
+    v = vectors
+    for other in range(basis_j2[0], basis_j2[1] + 1, 2):
+        if other != two_j:
+            w = j2_matvec(v)
+            backend.subtract_combine(w, np.eye(n) * jj(other), v)
+            v = backend.combine(np.eye(n) / (lam - jj(other)), w)
+    return v
 
 
 def split_by_j(
-    pivots: Array,
     j2_matvec: Callable[[Array], Array],
+    pivots: Array,
     backend: VectorBackend,
     n_values: NDArray[np.int64],
     basis_j2: tuple[int, int],
@@ -222,8 +246,8 @@ def split_by_j(
 
     The Krylov parts are accurate to about 1e-10 (22Ne: rounding in each J^2 application is
     amplified across its spectrum, up to J(J+1) = 156), so each is then filtered with
-    ``prod_(J' != J) (J^2 - J'(J'+1)) / (J(J+1) - J'(J'+1))`` over every J' the basis holds
-    (``basis_j2`` = (2J_min, 2J_max), with 2J_min = |2M|), lowest J' first: starting from a
+    ``project_j`` over every J' the basis holds (``basis_j2`` = (2J_min, 2J_max), with
+    2J_min = |2M|), lowest J' first: starting from a
     nearly pure part this removes the rest to 1e-13 (lowest first is 10 to 100 times more
     accurate than highest first; filtering over the pivot's own J values only, not all of
     the basis's, makes it worse: 1e-5).
@@ -242,7 +266,7 @@ def split_by_j(
     k = len(alpha)
     rows: list[NDArray[np.float64]] = []  # coefficients over the basis, one per component
     owner: list[int] = []
-    spins: list[float] = []
+    two_js: list[int] = []
     for r in range(k):
         if not alpha[r]:
             continue
@@ -263,26 +287,18 @@ def split_by_j(
             coef[np.arange(n) * k + r] = np.sqrt(norm2[r]) * y[0, c] * y[:, c]
             rows.append(coef)
             owner.append(r)
-            spins.append(0.5 * round(two_j))
+            two_js.append(round(two_j))
     if not rows:
         empty = backend.zeros(0, global_dim(backend, pivots))
-        return JSplit(empty, np.zeros(0, np.int64), np.zeros(0))
+        return JSplit(empty, np.zeros(0, np.int64), np.zeros(0, np.int64))
     vectors = backend.combine(np.array(rows), basis)
-    spin = np.array(spins)
-    two_j_all = range(basis_j2[0], basis_j2[1] + 1, 2)
-    for two_j in sorted({round(2 * x) for x in spins}):
-        sel = np.flatnonzero(np.rint(2 * spin) == two_j)
-        v = vectors[sel]
-        lam = jj(two_j)
-        for other in two_j_all:
-            if other != two_j:
-                w = j2_matvec(v)
-                backend.subtract_combine(w, np.eye(len(sel)) * jj(other), v)
-                v = backend.combine(np.eye(len(sel)) / (lam - jj(other)), w)
-        vectors[sel] = v
+    j2 = np.array(two_js, dtype=np.int64)
+    for two_j in sorted(set(two_js)):
+        sel = np.flatnonzero(j2 == two_j)
+        vectors[sel] = project_j(j2_matvec, vectors[sel], two_j, basis_j2, backend)
     own = np.array(owner, dtype=np.int64)
     _check_sum(pivots, vectors, own, norm2, backend)
-    return JSplit(vectors, own, spin)
+    return JSplit(vectors, own, j2)
 
 
 SUM_TOL = 1e-6  # parts must add back to the pivot (relative): far above J impurity (~1e-8)
