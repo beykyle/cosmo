@@ -133,14 +133,19 @@ def _dimension(sysnode: ET.Element) -> int | None:
     return None
 
 
-def _system_parity(sysnode: ET.Element, space: ModelSpace, n_valence: int) -> int:
-    """``P`` of the system; without it, the parity a one-parity space gives ``n_valence``."""
+def _system_parity(
+    sysnode: ET.Element, space: ModelSpace, n_valence: int, fallback: int | None
+) -> int:
+    """``P`` of the system; without it, ``fallback`` or the parity a one-parity space gives."""
     text = sysnode.get("P")
     if text is not None:
         return _parity(text)
+    if fallback is not None:
+        return fallback
     parities = {int(p) for p in space.orbit_parity}
     if len(parities) != 1:
-        msg = f"<system name={sysnode.get('name', '')!r}>: {space.name} mixes parities; give P"
+        name = sysnode.get("name", "")
+        msg = f"<system name={name!r}>: {space.name} mixes parities; give P (or --parity)"
         raise ValueError(msg)
     return -1 if parities.pop() < 0 and n_valence % 2 else 1
 
@@ -151,7 +156,10 @@ def system_names(path: Path) -> list[str]:
 
 
 def read_cosmo_xml(
-    path: Path, system: str | None = None, interactions_dir: Path | None = None
+    path: Path,
+    system: str | None = None,
+    interactions_dir: Path | None = None,
+    parity: int | None = None,
 ) -> CosmoSystem:
     """Read one system from a CoSMo XML file.
 
@@ -163,6 +171,8 @@ def read_cosmo_xml(
         Name of the ``<system>`` to read; may be omitted when the file holds only one.
     interactions_dir
         Where interaction files are searched (default: as ``find_interaction_file``).
+    parity
+        Parity for a system without ``P`` in a space that mixes parities.
 
     Raises
     ------
@@ -225,7 +235,7 @@ def read_cosmo_xml(
         z_val=z_val,
         n_val=n_val,
         m2=spin2(jz) if jz is not None else (z_val + n_val) % 2,  # CoSMo: Jz = spin(A % 2)
-        parity=_system_parity(sysnode, space, z_val + n_val),
+        parity=_system_parity(sysnode, space, z_val + n_val, parity),
         hw=hw,
         occupation=tuple(_rejection(r, space) for r in sysnode.findall("rejection")),
         cosmo_dimension=_dimension(sysnode),

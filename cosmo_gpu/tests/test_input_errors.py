@@ -242,6 +242,7 @@ def test_system_without_parity_in_a_mixed_space(tmp_path):
     path.write_text(text.replace(' P="+" name=', " name=", 1), encoding="utf-8")
     with pytest.raises(ValueError, match="33Al_fsu9_M1T7\\+.*mixes parities.*P"):
         read_cosmo_xml(path)
+    assert read_cosmo_xml(path, parity=-1).parity == -1  # --parity supplies it
 
 
 def test_system_without_parity_in_a_one_parity_space(tmp_path):
