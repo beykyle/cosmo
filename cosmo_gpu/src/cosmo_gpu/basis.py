@@ -59,16 +59,13 @@ def _assemble(
 ) -> SpeciesBasis:
     """Sort determinants into (2M, partition) sub-blocks and build the lookup arrays."""
     order = np.lexsort((dets, part_id, m2))
-    dets_o = dets[order]
-    keys = np.stack([m2[order].astype(np.int64), part_id[order]], axis=1)
+    dets_o, m2_o, pid_o = dets[order], m2[order], part_id[order]
     change = np.ones(len(order), dtype=bool)
-    change[1:] = np.any(keys[1:] != keys[:-1], axis=1)
+    change[1:] = (m2_o[1:] != m2_o[:-1]) | (pid_o[1:] != pid_o[:-1])
     starts = np.flatnonzero(change)
     sub_start = np.append(starts, len(order)).astype(np.int64)
-    sub_m2 = keys[starts, 0].astype(np.int32)
-    sub_partition = partitions[keys[starts, 1]].astype(np.int16).reshape(-1, space.n_orbits)
+    sub_partition = partitions[pid_o[starts]]
     odd = sub_partition[:, space.orbit_parity < 0].sum(axis=1) % 2
-    sub_parity = np.where(odd == 1, -1, 1).astype(np.int8)
     det_sub = np.repeat(np.arange(len(starts), dtype=np.int32), np.diff(sub_start))
     det_local = (np.arange(len(order)) - sub_start[det_sub]).astype(np.int32)
     lookup = np.argsort(dets_o)
@@ -76,8 +73,8 @@ def _assemble(
         n_particles=n_particles,
         dets=dets_o,
         sub_start=sub_start,
-        sub_m2=sub_m2,
-        sub_parity=sub_parity,
+        sub_m2=m2_o[starts].astype(np.int32),
+        sub_parity=np.where(odd == 1, -1, 1).astype(np.int8),
         sub_partition=sub_partition,
         sorted_dets=dets_o[lookup],
         det_sub=det_sub[lookup],
@@ -106,19 +103,15 @@ def species_partitions(
             if left == 0:
                 out.append(tuple(occ))
             return
-        for k in range(min(deg[i], left), -1, -1):
-            rest = left - k
-            if rest > room[i + 1]:
-                break
+        for k in range(max(0, left - room[i + 1]), min(deg[i], left) + 1):
             qk = used_q + k * q[i]
-            if qk + least[i + 1][rest] > cap:
+            if qk + least[i + 1][left - k] > cap:
                 continue
             occ.append(k)
-            rec(i + 1, rest, qk, occ)
+            rec(i + 1, left - k, qk, occ)
             occ.pop()
 
-    rec(0, n_particles, 0, [])
-    out.sort()  # lexicographic: fixes the sub-block order
+    rec(0, n_particles, 0, [])  # k ascending at every orbit: lexicographic, the sub-block order
     return out
 
 
@@ -166,7 +159,7 @@ def build_species_basis(
         det_chunks.append(bits)
         m2_chunks.append(m2)
         id_chunks.append(np.full(bits.shape[0], pid, dtype=np.int64))
-    partitions = np.array(parts, dtype=np.int16).reshape(-1, space.n_orbits)
+    partitions = np.array(parts, dtype=np.int16)
     return _assemble(
         space,
         n_particles,
@@ -280,9 +273,7 @@ def build_mbasis(
     keep_n = _truncation_features(neutrons, truncation, proton=False)
     psub_chunks: list[NDArray[np.int64]] = []
     nsub_chunks: list[NDArray[np.int64]] = []
-    by_m2: dict[int, NDArray[np.int64]] = {}
-    for mval in np.unique(neutrons.sub_m2):
-        by_m2[int(mval)] = np.flatnonzero(neutrons.sub_m2 == mval)
+    by_m2 = {int(m): np.flatnonzero(neutrons.sub_m2 == m) for m in np.unique(neutrons.sub_m2)}
     for i in range(protons.n_sub):
         cand = by_m2.get(m2 - int(protons.sub_m2[i]))
         if cand is None:
@@ -303,9 +294,9 @@ def build_mbasis(
         neutrons=neutrons,
         m2=m2,
         parity=parity,
-        block_psub=np.array(psub, dtype=np.int32),
-        block_nsub=np.array(nsub, dtype=np.int32),
-        block_offset=np.concatenate([[0], np.cumsum(sizes, dtype=np.int64)]).astype(np.int64),
+        block_psub=psub.astype(np.int32),
+        block_nsub=nsub.astype(np.int32),
+        block_offset=np.concatenate([[0], np.cumsum(sizes, dtype=np.int64)]),
         truncation=truncation,
     )
 
