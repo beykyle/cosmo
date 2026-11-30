@@ -1,7 +1,7 @@
 """E2, M1, occupations and spectroscopic factors against CoSMo (XSHLEMB, XSHLAO, XSHLSF).
 
 The references (``tests/data/cosmo_ops_reference.json``) come from fresh CoSMo runs in
-``tests/data/cosmo_ops`` (``extract_ops.py``). States are matched by J and order,
+``tests/data/cosmo_ops`` (extracted from CoSMo's run logs). States are matched by J and order,
 and only states CoSMo converged (eigenvector error < 1e-6) are compared. Inputs are rounded to
 float32 as CoSMo's parser does. CoSMo prints 6 significant digits.
 

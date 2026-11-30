@@ -29,12 +29,7 @@ cosmo_gpu/.venv-gpu/
 cosmo_gpu/.nccl-id-*
 # Sphinx build output of the documentation site
 cosmo_gpu/docs/_build/
-# Run directories and records written by the tools when run in place (the tools take
-# --out/--runs; records belong outside the repository)
+# Run output kept out of the repository
 cosmo_gpu/runs/
 cosmo_gpu/tests/data/kshell/runs/
-cosmo_gpu/tools/*.json
-cosmo_gpu/tools/*.csv
-cosmo_gpu/tools/*.out
-cosmo_gpu/tools/gpu/*.jsonl
 bench-psdpf/

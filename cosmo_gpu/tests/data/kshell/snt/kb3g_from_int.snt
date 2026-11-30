@@ -1,5 +1,5 @@
 ! kb3g (fp) converted from CoSMo interaction files by KSHELL's
-! nushell2snt.py (GaffaSnobb/kshell 41ea03a); see tests/data/kshell/make_snt.py
+! nushell2snt.py (GaffaSnobb/kshell 41ea03a)
 ! files: kb3g.int x1/1
 ! nushell2snt.py fp.sp kb3g.int  in isospin formalism
 ! model space 

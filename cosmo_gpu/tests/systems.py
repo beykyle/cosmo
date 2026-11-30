@@ -94,7 +94,7 @@ def spec_system(spec: Spec) -> System:
     return build_system(nucleus, space, ham, parity=parity, hw=hw)
 
 
-# ---- frozen matvec references (written by tools/freeze_matvec.py) ------------------------------
+# ---- frozen matvec references (written by the maintainers' freeze_matvec.py) ---------
 
 REF_TOL = 1e-13
 # name: (nucleus, space, hamiltonian, snt, parity, hw, seed)

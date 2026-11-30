@@ -1,8 +1,8 @@
 """KSHELL as a second oracle: same ``.snt`` input in both codes, double precision throughout.
 
 The ``.snt`` files were converted from the repo's OXBASH files by KSHELL's own
-``nushell2snt.py`` (``tests/data/kshell/make_snt.py``) and the reference energies come from
-``kshell.exe`` (``tests/data/kshell/run_kshell.py``, read from the ``.wav`` header at full
+``nushell2snt.py`` and the reference energies come from
+``kshell.exe`` (read from the ``.wav`` header at full
 precision).
 """
 

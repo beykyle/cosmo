@@ -1,6 +1,6 @@
 """psdpf (CoSMo ``spsdpf``) with FSU9 and Nħω truncation, against CoSMo DEXHVJTcsb.
 
-References: ``data/cosmo_fsu9_reference.json`` (``data/extract_cosmo.py``). CoSMo prints 6
+References: ``data/cosmo_fsu9_reference.json`` (extracted from CoSMo's run logs). CoSMo prints 6
 decimals and reads interaction files in float32, so inputs are rounded the same way here.
 FSU9 includes the Lawson centre-of-mass term (``spsdpfcm.int`` scaled by 10) as a regular file.
 """
