@@ -33,7 +33,7 @@ from cosmo_gpu.interaction import (
 )
 from cosmo_gpu.modelspace import ModelSpace, Orbit
 
-L_NAMES = "spdfghijklmno"
+L_NAMES = "spdfghiklmno"  # spectroscopic letters: no "j"
 
 
 def _data_lines(path: Path) -> list[tuple[int, list[str]]]:
