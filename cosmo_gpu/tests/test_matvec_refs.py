@@ -1,4 +1,4 @@
-"""Frozen random-vector matvec references (``tools/freeze_matvec.py``)."""
+"""Frozen random-vector matvec references (``tests/data/matvec_refs``)."""
 
 from __future__ import annotations
 

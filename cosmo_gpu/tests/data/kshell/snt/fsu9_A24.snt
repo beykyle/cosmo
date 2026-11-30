@@ -1,5 +1,5 @@
 ! fsu9 (spsdpf) converted from CoSMo interaction files by KSHELL's
-! nushell2snt.py (GaffaSnobb/kshell 41ea03a); see tests/data/kshell/make_snt.py
+! nushell2snt.py (GaffaSnobb/kshell 41ea03a)
 ! files: spsdpfpb.int x1/1, spsdfp-fsu9.int x1/1, 0p1sd.int x1/1, 0p3sd.int x1/1, 0s0f1p0.int x1/1, spsdpfcm.int x10/10
 ! scaled for A = 24
   10  10  0  0

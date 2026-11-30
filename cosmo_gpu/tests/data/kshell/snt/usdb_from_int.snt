@@ -1,5 +1,5 @@
 ! usdb (sd) converted from CoSMo interaction files by KSHELL's
-! nushell2snt.py (GaffaSnobb/kshell 41ea03a); see tests/data/kshell/make_snt.py
+! nushell2snt.py (GaffaSnobb/kshell 41ea03a)
 ! files: usdb.int x1/1
 ! nushell2snt.py sd.sp usdb.int  in isospin formalism
 ! model space 

@@ -164,7 +164,7 @@ def test_large_case_matches_kshell(comm, name: str):
 
     rec = json.loads(KSHELL_REF.read_text()).get(name)
     if rec is None:
-        pytest.skip(f"no KSHELL record for {name} (tests/data/kshell/run_kshell.py)")
+        pytest.skip(f"no KSHELL record for {name} (regenerate kshell_reference.json)")
     sp, zv, nv, inter = load_interaction(rec["nucleus"], None, None, SNT / rec["snt"])
     hw = tuple(rec["hw"]) if rec["hw"] is not None else None
     trunc = make_truncation(sp, zv, nv, hw) if hw else None
