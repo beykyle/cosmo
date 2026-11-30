@@ -38,22 +38,10 @@ class Strength:
     full reorthogonalization a small residual marks an eigenstate, whose weight is then its
     exact strength; without it, copies of converged states (ghosts) also appear."""
 
-    def converged(self, tol: float) -> NDArray[np.bool_]:
-        """Mask of the energies whose Ritz residual is below ``tol`` (MeV).
-
-        Converged Ritz values with (numerically) zero weight also appear: eigenstates the
-        pivot does not reach (another J), which rounding brings into the Krylov space.
-        """
-        return np.asarray(self.residuals < tol)
-
     @property
     def n_steps(self) -> int:
         """Number of Lanczos steps taken (fewer than asked at an invariant subspace)."""
         return int(self.alpha.shape[0])
-
-    def moment(self, m: int) -> float:
-        """Return ``sum_k w_k theta_k^m``, which equals ``<p|H^m|p>`` for ``m <= 2N - 1``."""
-        return float(np.sum(self.weights * self.energies**m))
 
 
 def _strength(alpha: list[float], beta: list[float], norm2: float, last: float = 0.0) -> Strength:

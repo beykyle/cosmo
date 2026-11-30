@@ -7,7 +7,7 @@ import pytest
 
 from cosmo_gpu.basis import build_basis
 from cosmo_gpu.cli import compute_levels, main
-from cosmo_gpu.cosmo_xml import read_cosmo_xml, system_names
+from cosmo_gpu.cosmo_xml import read_cosmo_xml
 from cosmo_gpu.truncation import make_truncation
 
 DATA = Path(__file__).parent / "data"
@@ -80,8 +80,8 @@ def test_several_systems_need_a_name(tmp_path: Path):
     copy = text[start:end].replace('name="33Al_fsu9_M1T7+"', 'name="other"', 1)
     path = tmp_path / "two.xml"
     path.write_text(text[:end] + copy + text[end:], encoding="utf-8")
-    assert system_names(path) == ["33Al_fsu9_M1T7+", "other"]
-    with pytest.raises(ValueError, match="choose one system"):
+    found = r"choose one system \(found \['33Al_fsu9_M1T7\+', 'other'\]\)"
+    with pytest.raises(ValueError, match=found):
         read_cosmo_xml(path)
     assert read_cosmo_xml(path, "other").name == "other"
 
