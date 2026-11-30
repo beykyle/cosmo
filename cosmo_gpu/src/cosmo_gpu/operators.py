@@ -26,8 +26,15 @@ from numpy.typing import NDArray
 from scipy import integrate
 from scipy.special import eval_genlaguerre, gammaln
 
+from cosmo_gpu.angular import (
+    ang_component,
+    clebsch_gordan,
+    gaunt,
+    jplus_coefficient,
+    ls_matrix,
+    threej,
+)
 from cosmo_gpu.basis import MBasis
-from cosmo_gpu.interaction import clebsch_gordan
 from cosmo_gpu.modelspace import ModelSpace
 from cosmo_gpu.onthefly import OnTheFlyOperator
 from cosmo_gpu.operator_tables import (
@@ -40,23 +47,6 @@ from cosmo_gpu.operator_tables import (
 
 THREEJ_MIN = 1e-8
 ZERO = 1e-14
-
-
-# ------------------------------------------------------------------ angular algebra
-
-
-def threej(j1: int, j2: int, j3: int, m1: int, m2: int, m3: int) -> float:
-    """Wigner 3j symbol with doubled arguments."""
-    if m1 + m2 + m3 != 0:
-        return 0.0
-    phase = -1.0 if ((j1 - j2 - m3) // 2) % 2 else 1.0
-    return phase / sqrt(j3 + 1) * clebsch_gordan(j1, m1, j2, m2, j3, -m3)
-
-
-def wigner_eckart(jf2: int, k2: int, ji2: int, mf2: int, q2: int, mi2: int) -> float:
-    """``<J_f M_f|T^k_q|J_i M_i> / <f||T^k||i> = (-1)^(J_f - M_f) (J_f k J_i; -M_f q M_i)``."""
-    phase = -1.0 if ((jf2 - mf2) // 2) % 2 else 1.0
-    return phase * threej(jf2, k2, ji2, -mf2, q2, mi2)
 
 
 @cache
@@ -79,77 +69,6 @@ def ho_radial(n1: int, l1: int, n2: int, l2: int, power: int) -> float:
         limit=200,
     )
     return float(val)
-
-
-def gaunt(l1: int, m1: int, k: int, q: int, l2: int, m2: int) -> float:
-    """``<l1 m1|Y_kq|l2 m2>`` (integer arguments, not doubled)."""
-    if (l1 + k + l2) % 2:
-        return 0.0
-    phase = -1.0 if m1 % 2 else 1.0
-    pref = sqrt((2 * l1 + 1) * (2 * k + 1) * (2 * l2 + 1) / (4 * pi))
-    return (
-        phase
-        * pref
-        * threej(2 * l1, 2 * k, 2 * l2, 0, 0, 0)
-        * threej(2 * l1, 2 * k, 2 * l2, -2 * m1, 2 * q, 2 * m2)
-    )
-
-
-def _ls_matrix(
-    space: ModelSpace,
-    orbital: Callable[[int, int, int, int], float],
-    spin: Callable[[int, int], float],
-    radial: Callable[[int, int], float],
-) -> NDArray[np.float64]:
-    """m-scheme matrix ``<a m_a| R * O_l x O_s |b m_b>`` from the l and s parts.
-
-    ``orbital(l_a, ml_a, l_b, ml_b)`` and ``spin(ms2_a, ms2_b)`` act in the uncoupled basis (``ml``
-    integer, ``ms2`` doubled); ``radial(a, b)`` takes orbit positions.
-    """
-    nm = space.n_morbits
-    orb = space.orbits
-    M = np.zeros((nm, nm))
-    for x in range(nm):
-        a = int(space.morb_orbit[x])
-        ja, ma = orb[a].j2, int(space.morb_m2[x])
-        for y in range(nm):
-            b = int(space.morb_orbit[y])
-            r = radial(a, b)
-            if r == 0.0:
-                continue
-            jb, mb = orb[b].j2, int(space.morb_m2[y])
-            la, lb = orb[a].l, orb[b].l
-            tot = 0.0
-            for msa in (-1, 1):
-                mla2 = ma - msa
-                if abs(mla2) > 2 * la:
-                    continue
-                cga = clebsch_gordan(2 * la, mla2, 1, msa, ja, ma)
-                if cga == 0.0:
-                    continue
-                for msb in (-1, 1):
-                    mlb2 = mb - msb
-                    if abs(mlb2) > 2 * lb:
-                        continue
-                    s_me = spin(msa, msb)
-                    if s_me == 0.0:
-                        continue
-                    o_me = orbital(la, mla2 // 2, lb, mlb2 // 2)
-                    if o_me == 0.0:
-                        continue
-                    tot += cga * clebsch_gordan(2 * lb, mlb2, 1, msb, jb, mb) * o_me * s_me
-            M[x, y] = r * tot
-    return M
-
-
-def _ang_component(j: float, m_bra: float, m_ket: float, q: int) -> float:
-    """Spherical component ``q`` of an angular momentum operator: ``<j m_bra|J_q|j m_ket>``."""
-    if q == 0:
-        return m_ket if m_bra == m_ket else 0.0
-    if m_bra != m_ket + q:
-        return 0.0
-    ladder = sqrt(j * (j + 1) - m_ket * (m_ket + q))
-    return -q * ladder / sqrt(2.0)  # J_{+1} = -J_+/sqrt2, J_{-1} = +J_-/sqrt2
 
 
 # ------------------------------------------------------------------ operator definitions
@@ -184,7 +103,7 @@ def e2(space: ModelSpace, e_p: float, e_n: float) -> Tensor:
                 return 0.0
             return ho_radial(orb[a].n, orb[a].l, orb[b].n, orb[b].l, 2)
 
-        base = _ls_matrix(
+        base = ls_matrix(
             space,
             lambda la, ma, lb, mb: gaunt(la, ma, 2, q, lb, mb),
             lambda sa, sb: 1.0 if sa == sb else 0.0,
@@ -205,16 +124,16 @@ def m1(space: ModelSpace, gl_p: float, gs_p: float, gl_n: float, gs_n: float) ->
         def same(a: int, b: int) -> float:
             return 1.0 if (orb[a].n, orb[a].l) == (orb[b].n, orb[b].l) else 0.0
 
-        lmat = _ls_matrix(
+        lmat = ls_matrix(
             space,
-            lambda la, ma, lb, mb: _ang_component(la, ma, mb, q) if la == lb else 0.0,
+            lambda la, ma, lb, mb: ang_component(la, ma, mb, q) if la == lb else 0.0,
             lambda sa, sb: 1.0 if sa == sb else 0.0,
             same,
         )
-        smat = _ls_matrix(
+        smat = ls_matrix(
             space,
             lambda la, ma, lb, mb: 1.0 if (la == lb and ma == mb) else 0.0,
-            lambda sa, sb: _ang_component(0.5, sa / 2, sb / 2, q),
+            lambda sa, sb: ang_component(0.5, sa / 2, sb / 2, q),
             same,
         )
         f = sqrt(3 / (4 * pi))
@@ -232,10 +151,10 @@ def gamow_teller(space: ModelSpace, direction: str) -> Tensor:
     def mats(q2: int) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
         q = q2 // 2
         orb = space.orbits
-        sigma = 2.0 * _ls_matrix(
+        sigma = 2.0 * ls_matrix(
             space,
             lambda la, ma, lb, mb: 1.0 if (la == lb and ma == mb) else 0.0,
-            lambda sa, sb: _ang_component(0.5, sa / 2, sb / 2, q),
+            lambda sa, sb: ang_component(0.5, sa / 2, sb / 2, q),
             lambda a, b: 1.0 if (orb[a].n, orb[a].l) == (orb[b].n, orb[b].l) else 0.0,
         )
         return sigma, sigma
@@ -315,7 +234,7 @@ def ladder_up(state: State, cache: MatrixCache | None = None) -> State:
     """``|J M+1> = J+ |J M> / sqrt(J(J+1) - M(M+1))`` (J+ reused from ``cache`` if given)."""
     jp, up = cache.jplus(state.basis) if cache is not None else _jplus(state.basis)
     j2, m2 = state.j2, state.basis.m2
-    norm = sqrt((j2 * (j2 + 2) - m2 * (m2 + 2)) / 4.0)
+    norm = jplus_coefficient(j2, m2)
     if norm == 0.0:
         msg = f"cannot raise M = {m2 / 2:g} for J = {j2 / 2:g}"
         raise ValueError(msg)

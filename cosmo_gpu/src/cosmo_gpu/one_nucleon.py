@@ -32,6 +32,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
+from cosmo_gpu.angular import jj, wigner_eckart
 from cosmo_gpu.backend import Array, VectorBackend
 from cosmo_gpu.basis import MBasis
 from cosmo_gpu.operator_tables import (
@@ -42,9 +43,7 @@ from cosmo_gpu.operator_tables import (
     OperatorTables,
     transfer_tables,
 )
-from cosmo_gpu.operators import wigner_eckart
 from cosmo_gpu.strength import Strength, lanczos_strengths, split_by_j
-from cosmo_gpu.strength import _jj as jj
 
 PURE_SHARE = 0.99  # an initial state of good J keeps all but its impurity under the J filter
 THREEJ_SAFE = 1e-3  # below this the J_f part cannot be turned into a reduced strength at this M

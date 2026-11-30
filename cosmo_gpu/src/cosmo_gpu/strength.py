@@ -19,6 +19,7 @@ import numpy as np
 import scipy.linalg as sla
 from numpy.typing import NDArray
 
+from cosmo_gpu.angular import jj
 from cosmo_gpu.backend import Array, VectorBackend
 
 BREAKDOWN = 1e-12
@@ -272,12 +273,12 @@ def split_by_j(
     for two_j in sorted({round(2 * x) for x in spins}):
         sel = np.flatnonzero(np.rint(2 * spin) == two_j)
         v = vectors[sel]
-        lam = _jj(two_j)
+        lam = jj(two_j)
         for other in two_j_all:
             if other != two_j:
                 w = j2_matvec(v)
-                backend.subtract_combine(w, np.eye(len(sel)) * _jj(other), v)
-                v = backend.combine(np.eye(len(sel)) / (lam - _jj(other)), w)
+                backend.subtract_combine(w, np.eye(len(sel)) * jj(other), v)
+                v = backend.combine(np.eye(len(sel)) / (lam - jj(other)), w)
         vectors[sel] = v
     own = np.array(owner, dtype=np.int64)
     _check_sum(pivots, vectors, own, norm2, backend)
@@ -308,8 +309,3 @@ def _check_sum(
             "missing from n_values, or the basis J range (basis_j2) is too small"
         )
         raise ValueError(msg)
-
-
-def _jj(two_j: int) -> float:
-    """Return J(J+1) from 2J."""
-    return (two_j / 2.0) * (two_j / 2.0 + 1.0)

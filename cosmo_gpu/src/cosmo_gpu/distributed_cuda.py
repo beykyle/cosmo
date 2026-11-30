@@ -26,6 +26,7 @@ import numpy as np
 from cupy.cuda import nccl
 from numpy.typing import NDArray
 
+from cosmo_gpu.angular import j_from_squares
 from cosmo_gpu.backend_cupy import CupyBackend, DeviceArray
 from cosmo_gpu.basis import MBasis
 from cosmo_gpu.checkpoint import (
@@ -57,7 +58,6 @@ from cosmo_gpu.lanczos import (
     cliff_warning,
     planned_basis,
 )
-from cosmo_gpu.onthefly import j_from_squares
 from cosmo_gpu.onthefly_cuda import CudaOperator
 from cosmo_gpu.operator_tables import (
     OperatorTables,

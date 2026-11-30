@@ -23,55 +23,17 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from math import factorial, sqrt
+from math import sqrt
 from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
 
+from cosmo_gpu.angular import clebsch_gordan
 from cosmo_gpu.modelspace import HamiltonianSpec, ModelSpace, Orbit
 
 ZERO_TOL = 1e-13
 SYMMETRY_TOL = 1e-6
-
-
-def clebsch_gordan(j1: int, m1: int, j2: int, m2: int, j: int, m: int) -> float:
-    """Clebsch-Gordan coefficient ``<j1 m1 j2 m2 | j m>`` with all arguments doubled."""
-    if m1 + m2 != m or not abs(j1 - j2) <= j <= j1 + j2 or (j1 + j2 + j) % 2:
-        return 0.0
-    if abs(m1) > j1 or abs(m2) > j2 or abs(m) > j:
-        return 0.0
-    if (j1 + m1) % 2 or (j2 + m2) % 2 or (j + m) % 2:
-        return 0.0
-    a = (j1 + j2 - j) // 2
-    b = (j1 - j2 + j) // 2
-    c = (-j1 + j2 + j) // 2
-    pref = (j + 1) * factorial(a) * factorial(b) * factorial(c) / factorial((j1 + j2 + j) // 2 + 1)
-    pref *= (
-        factorial((j1 + m1) // 2)
-        * factorial((j1 - m1) // 2)
-        * factorial((j2 + m2) // 2)
-        * factorial((j2 - m2) // 2)
-        * factorial((j + m) // 2)
-        * factorial((j - m) // 2)
-    )
-    total = 0.0
-    for k in range(0, a + 1):
-        d = [
-            k,
-            a - k,
-            (j1 - m1) // 2 - k,
-            (j2 + m2) // 2 - k,
-            (j - j2 + m1) // 2 + k,
-            (j - j1 - m2) // 2 + k,
-        ]
-        if min(d) < 0:
-            continue
-        den = 1
-        for x in d:
-            den *= factorial(x)
-        total += (-1) ** k / den
-    return sqrt(pref) * total
 
 
 # ------------------------------------------------------------------ coupled (JT) interaction

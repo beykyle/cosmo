@@ -12,6 +12,7 @@ import numba
 import numpy as np
 from numpy.typing import NDArray
 
+from cosmo_gpu.angular import j_from_squares
 from cosmo_gpu.backend import Array
 from cosmo_gpu.basis import MBasis
 from cosmo_gpu.distributed import partition_blocks
@@ -25,19 +26,6 @@ from cosmo_gpu.operator_tables import (
 )
 
 CHUNKS_PER_THREAD = 8
-
-
-def j_from_jsq(jsq: NDArray[np.float64]) -> NDArray[np.float64]:
-    """Invert ``<J^2> = J (J + 1)``."""
-    return 0.5 * (np.sqrt(1.0 + 4.0 * np.maximum(jsq, 0.0)) - 1.0)
-
-
-def j_from_squares(
-    jp_sq: NDArray[np.float64], norm_sq: NDArray[np.float64], m2: int
-) -> NDArray[np.float64]:
-    """J from ``|J+ psi|^2`` and ``|psi|^2`` via ``<J^2> = |J+ psi|^2 / |psi|^2 + M (M + 1)``."""
-    M = m2 / 2.0
-    return j_from_jsq(np.asarray(jp_sq / norm_sq + M * (M + 1), dtype=np.float64))
 
 
 def _host(x: Array) -> NDArray[np.float64]:
