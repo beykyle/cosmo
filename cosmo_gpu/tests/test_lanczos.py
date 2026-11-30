@@ -218,3 +218,27 @@ def test_sector_pure_warm_start_finds_the_other_sector(opts):
     res = block_lanczos(mv, 3000, 4, NumpyBackend(), opts, start=start)
     assert res.converged
     np.testing.assert_allclose(res.eigenvalues, np.linalg.eigvalsh(H)[:4], atol=1e-3)
+
+
+@pytest.mark.parametrize("block", [2, 8])
+def test_resume_with_another_block_size_raises(block):
+    """A state saved with b = 4 resumed with another block size was accepted and the run
+    went on with a mangled basis (review of Nov 29, 2026)."""
+    from cosmo_gpu.lanczos import LanczosState
+
+    H = _rand_sym(800, 3)
+    saved: list[LanczosState] = []
+
+    def mv(X):
+        return np.ascontiguousarray(X @ H)
+
+    def keep(st):
+        saved.append(
+            LanczosState(st.basis.copy(), st.T.copy(), st.k, st.cur, st.n_matvec, st.restart)
+        )
+
+    block_lanczos(mv, 800, 4, NumpyBackend(), SolverOptions(ncv=30), checkpoint=keep)
+    with pytest.raises(ValueError, match="block size 4"):
+        block_lanczos(
+            mv, 800, 4, NumpyBackend(), SolverOptions(block=block, ncv=40), resume=saved[-1]
+        )

@@ -34,7 +34,11 @@ _BREAKDOWN_TOL = 1e3 * float(np.finfo(np.float64).eps)
 
 @dataclass(frozen=True)
 class SolverOptions:
-    """Block-Lanczos settings shared by every matvec path (see ``block_lanczos``)."""
+    """Block-Lanczos settings shared by every matvec path (see ``block_lanczos``).
+
+    ``criterion="eigenvalue"`` (KSHELL's test) stops when the wanted Ritz values settle; it
+    does not check residuals and can miss copies of a level more degenerate than ``block``.
+    """
 
     block: int = 4
     tol: float = 1e-8
@@ -57,7 +61,8 @@ class LanczosState:
 
     ``basis`` holds the first ``k`` basis vectors (in the backend, or on the host when read
     back from a checkpoint; a shard when distributed),
-    ``T`` the projected matrix on them; the next block to multiply is ``basis[cur:cur+b]``.
+    ``T`` the projected matrix on them; the next block to multiply is ``basis[cur:cur+b]``,
+    the last ``b`` rows (``cur == k - b``; a resume checks it against its block size).
     """
 
     basis: Array
@@ -322,6 +327,9 @@ def _initial_basis(
         V.V[:b] = q
         return b, 0, 0, 0
     k = resume.k
+    if k - resume.cur != b:  # a state right after a restart has its residual block last
+        msg = f"this state was saved with block size {k - resume.cur}; the run uses block {b}"
+        raise ValueError(msg)
     if resume.restart >= max_restarts:
         msg = f"the saved state is at restart {resume.restart}; raise max_restarts above it"
         raise ValueError(msg)
@@ -478,7 +486,12 @@ def block_lanczos(
         checked at each restart. "eigenvalue": the wanted Ritz values change by less than
         ``tol`` (absolute) between successive block steps, KSHELL's test
         (``max |teval - te_last| < tol``); use it, with KSHELL's block and basis sizes, for
-        like-for-like comparisons. Residuals are reported either way.
+        like-for-like comparisons. Residuals are reported either way, but the eigenvalue
+        test does not check them: a pair can stop far from converged when its Ritz value
+        stalls, and copies of a level more degenerate than the block can be missing (the
+        values of a block step agree before the other copies have entered). KSHELL's test
+        behaves the same. Prefer "residual" when correctness matters more than matching
+        KSHELL's stopping point.
     opts.max_restarts
         Give up (``converged=False``) after this many restarts.
     seed
