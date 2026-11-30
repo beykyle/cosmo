@@ -77,7 +77,8 @@ def _max_bucket(t: IndexedTerms) -> int:
     return int(np.diff(t[0]).max(initial=0))
 
 
-LABEL_MAX = 0x7FFF
+#: Most moves per class: labels 0 .. MAX_MOVES - 1 stay below the sign bit of the int16 op.
+MAX_MOVES = 0x7FFF
 SIGN_BIT = 0x8000
 
 
@@ -115,17 +116,19 @@ def make_moves(space: ModelSpace, pairs: NDArray[np.int32]) -> _MoveSet:
     par = np.append(space.orbit_parity[space.morb_orbit], 1)
     d2m = m2[pairs[:, 0]] - m2[pairs[:, 1]]
     dpar = par[pairs[:, 0]] * par[pairs[:, 1]]
-    keys = sorted({(int(x), int(y)) for x, y in zip(d2m, dpar, strict=True)})
-    index = {k: i for i, k in enumerate(keys)}
-    cls = np.array([index[(int(x), int(y))] for x, y in zip(d2m, dpar, strict=True)], np.int32)
-    label = np.zeros(len(pairs), dtype=np.int32)
-    for k in range(len(keys)):
-        sel = np.flatnonzero(cls == k)
-        if len(sel) > LABEL_MAX:
-            msg = f"class {keys[k]} has {len(sel)} moves, more than {LABEL_MAX} labels"
-            raise ValueError(msg)
-        label[sel] = np.arange(len(sel), dtype=np.int32)
-    return _MoveSet(pairs[:, 0].copy(), pairs[:, 1].copy(), cls, label, tuple(keys))
+    keys, inverse, counts = np.unique(
+        np.stack([d2m, dpar], axis=1), axis=0, return_inverse=True, return_counts=True
+    )
+    for k in np.flatnonzero(counts > MAX_MOVES)[:1]:
+        msg = f"class {tuple(keys[k].tolist())} has {counts[k]} moves, more than {MAX_MOVES} labels"
+        raise ValueError(msg)
+    cls = inverse.astype(np.int32)
+    label = np.empty(len(pairs), dtype=np.int32)  # rank within the class, in (c, a) order
+    label[np.argsort(cls, kind="stable")] = np.arange(len(pairs)) - np.repeat(
+        np.cumsum(counts) - counts, counts
+    )
+    class_keys = tuple((int(x), int(y)) for x, y in keys)
+    return _MoveSet(pairs[:, 0].copy(), pairs[:, 1].copy(), cls, label, class_keys)
 
 
 @dataclass(frozen=True)
@@ -712,29 +715,41 @@ def count_assembled(
     )
 
 
+def _move_index(m: _MoveSet | None) -> dict[tuple[int, int], tuple[int, int]]:
+    """Map each move ``(c, a)`` of ``m`` to its (class, label); empty for no move set."""
+    if m is None:
+        return {}
+    return {
+        (int(c), int(a)): (int(k), int(q))
+        for c, a, k, q in zip(m.c, m.a, m.cls, m.label, strict=True)
+    }
+
+
+def _class_size(m: _MoveSet | None, k: int) -> int:
+    """Labels of class ``k`` of ``m``; the implicit identity (class -1) has one."""
+    return 1 if m is None or k < 0 else m.class_size(k)
+
+
 def _pn_couplings(
-    mp: _MoveSet,
-    mn: _MoveSet,
+    mp: _MoveSet | None,
+    mn: _MoveSet | None,
     p_pairs: NDArray[np.int32],
     n_pairs: NDArray[np.int32],
     values: NDArray[np.float64],
 ) -> dict[tuple[int, int], NDArray[np.float64]]:
-    """Dense ``V[q, r]`` per (proton class, neutron class) of the terms ``v a+a(p) a+a(n)``."""
-    p_index = {
-        (int(c), int(a)): (int(k), int(q))
-        for c, a, k, q in zip(mp.c, mp.a, mp.cls, mp.label, strict=True)
-    }
-    n_index = {
-        (int(c), int(a)): (int(k), int(q))
-        for c, a, k, q in zip(mn.c, mn.a, mn.cls, mn.label, strict=True)
-    }
+    """Dense ``V[q, r]`` per (proton class, neutron class) of the terms ``v a+a(p) a+a(n)``.
+
+    A move absent from its move set (or with no move set) is the implicit identity: class -1,
+    label 0.
+    """
+    p_index, n_index = _move_index(mp), _move_index(mn)
     couplings: dict[tuple[int, int], NDArray[np.float64]] = {}
     for pm, nm, v in zip(p_pairs, n_pairs, values, strict=True):
-        pk, q = p_index[(int(pm[0]), int(pm[1]))]
-        nk, r = n_index[(int(nm[0]), int(nm[1]))]
+        pk, q = p_index.get((int(pm[0]), int(pm[1])), (-1, 0))
+        nk, r = n_index.get((int(nm[0]), int(nm[1])), (-1, 0))
         V = couplings.get((pk, nk))
         if V is None:
-            V = couplings[(pk, nk)] = np.zeros((mp.class_size(pk), mn.class_size(nk)))
+            V = couplings[(pk, nk)] = np.zeros((_class_size(mp, pk), _class_size(mn, nk)))
         V[q, r] += v
     return couplings
 
@@ -802,37 +817,21 @@ def _one_body_parts(
     """
     space = src.space
     ident = (NONE, NONE)
-    p_pairs = [(c, a) for c, a, _ in p_terms]
-    n_pairs = [(c, a) for c, a, _ in n_terms]
+    p_moves = [(c, a) for c, a, _ in p_terms]
+    n_moves = [(c, a) for c, a, _ in n_terms]
+    # every term as a (proton move, neutron move) product, the other species' identity
+    p_pairs = np.array(p_moves + [ident] * len(n_terms), dtype=np.int32).reshape(-1, 2)
+    n_pairs = np.array([ident] * len(p_terms) + n_moves, dtype=np.int32).reshape(-1, 2)
+    values = np.array([v for *_, v in (*p_terms, *n_terms)], dtype=np.float64)
     if n_terms and not _same_species(dst.protons, src.protons):
-        p_pairs.append(ident)
+        p_moves.append(ident)
     if p_terms and not _same_species(dst.neutrons, src.neutrons):
-        n_pairs.append(ident)
-    mp = make_moves(space, np.array(p_pairs)) if p_pairs else None
-    mn = make_moves(space, np.array(n_pairs)) if n_pairs else None
+        n_moves.append(ident)
+    mp = make_moves(space, np.array(p_moves)) if p_moves else None
+    mn = make_moves(space, np.array(n_moves)) if n_moves else None
     jp = jump_tables(dst.protons, src.protons, space, mp) if mp else None
     jn = jump_tables(dst.neutrons, src.neutrons, space, mn) if mn else None
-
-    def find(m: _MoveSet | None, c: int, a: int) -> tuple[int, int, int]:
-        """Return (class, label, class size) of move ``(c, a)``, or the implicit identity's."""
-        if m is None:
-            return -1, 0, 1
-        hit = np.flatnonzero((m.c == c) & (m.a == a))
-        if len(hit) == 0:
-            return -1, 0, 1
-        k = int(m.cls[hit[0]])
-        return k, int(m.label[hit[0]]), m.class_size(k)
-
-    couplings: dict[tuple[int, int], NDArray[np.float64]] = {}
-    pid, nid = find(mp, *ident), find(mn, *ident)
-    for c, a, v in p_terms:
-        pk, q, size = find(mp, c, a)
-        key = (pk, nid[0])
-        couplings.setdefault(key, np.zeros((size, nid[2])))[q, nid[1]] += v
-    for c, a, v in n_terms:
-        nk, r, size = find(mn, c, a)
-        key = (pid[0], nk)
-        couplings.setdefault(key, np.zeros((pid[2], size)))[pid[1], r] += v
+    couplings = _pn_couplings(mp, mn, p_pairs, n_pairs, values)
     return (
         dst,
         src,
