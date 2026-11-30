@@ -174,11 +174,14 @@ def forbidden_reason(
     return None
 
 
-def store_once[K](table: dict[K, float], key: K, v: float, path: Path) -> None:
-    """Store ``table[key] = v``; skip a consistent duplicate and raise on an inconsistent one."""
+def store_once[K](table: dict[K, float], key: K, v: float, where: str) -> None:
+    """Store ``table[key] = v``; skip a consistent duplicate and raise on an inconsistent one.
+
+    ``where`` names the file, line and matrix element (file labels) for the error message.
+    """
     if key in table:
         if abs(table[key] - v) > SYMMETRY_TOL * max(1.0, abs(v)):
-            msg = f"{path.name}: inconsistent duplicate matrix element {key}"
+            msg = f"{where}: inconsistent with an earlier line for the same matrix element"
             raise ValueError(msg)
         return
     table[key] = v
@@ -245,7 +248,16 @@ def _read_oxbash(
         values = values[:-3]
         mass_factor = (a_ref / (n_valence + a_core)) ** power
     spe = np.zeros(space.n_orbits)
+    labels = {o.index for o in space.orbits}
     for i, e in enumerate(values):
+        if i + 1 not in labels:  # CoSMo ignores these; we accept only zeros
+            if e != 0.0:
+                msg = (
+                    f"{path.name}, line {numbered[0][0]}: nonzero s.p. energy {e} for orbit "
+                    f"label {i + 1}, which model space {space.name} does not have"
+                )
+                raise ValueError(msg)
+            continue
         spe[space.orbit_position(i + 1)] = e * spe_scale
     tbme: dict[tuple[int, int, int, int, int, int], float] = {}
     scale = tbme_scale * mass_factor
@@ -254,18 +266,25 @@ def _read_oxbash(
         if len(tok) < 7:
             msg = f"{path.name}: line {ln!r} has {len(tok)} fields; expected i j k l J T V"
             raise ValueError(msg)
-        a, b, c, d = (space.orbit_position(int(x)) for x in tok[:4])
         J, T = int(tok[4]), int(tok[5])
+        where = f"{path.name}, line {lineno}: <{tok[0]} {tok[1]}|V|{tok[2]} {tok[3]}> J={J} T={T}"
+        a, b, c, d = (_position(space, int(x), f"{path.name}, line {lineno}") for x in tok[:4])
         reason = forbidden_reason(space.orbits, a, b, c, d, J, T)
         if reason is not None:
-            msg = (
-                f"{path.name}, line {lineno}: impossible matrix element "
-                f"<{tok[0]} {tok[1]}|V|{tok[2]} {tok[3]}> J={J} T={T}: {reason}"
-            )
+            msg = f"{where}: impossible matrix element: {reason}"
             raise ValueError(msg)
         key, phase = canonical(space.orbits, a, b, c, d, J, T)
-        store_once(tbme, (*key, J, T), phase * num(tok[6]) * scale, path)
+        store_once(tbme, (*key, J, T), phase * num(tok[6]) * scale, where)
     return spe, tbme
+
+
+def _position(space: ModelSpace, label: int, where: str) -> int:
+    """``space.orbit_position(label)``, with ``where`` (file and line) in the error."""
+    try:
+        return space.orbit_position(label)
+    except ValueError as err:
+        msg = f"{where}: {err}"
+        raise ValueError(msg) from None
 
 
 def _parse_float32(text: str) -> float:
