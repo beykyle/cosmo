@@ -334,3 +334,42 @@ def test_planned_device_bytes_equal_the_upload():
             src_bounds=bounds,
         )
         assert op.device_bytes == c.device_bytes(np.flatnonzero(owner == r), n_source_chunks=n)
+
+
+def test_apply_refuses_bad_output_and_skips_empty_blocks():
+    """``y`` is written in place by the kernel: a float32 or strided ``y`` was written as raw
+    float64 memory; zero vectors launched a kernel compiled for NVEC = 0 (review of Nov 29,
+    2026)."""
+    from cosmo_gpu.onthefly_cuda import CudaOperator
+    from cosmo_gpu.operator_tables import hamiltonian_tables
+
+    s = build_system("25Mg")
+    op = CudaOperator(hamiltonian_tables(s.basis, s.inter))
+    D = s.basis.dim
+    x = cp.ones((2, D))
+    with pytest.raises(ValueError, match="float64"):
+        op.apply(x, cp.zeros((2, D), dtype=cp.float32))
+    with pytest.raises(ValueError, match="C-contiguous"):
+        op.apply(x, cp.zeros((D, 2)).T)
+    with pytest.raises(ValueError, match="2-D"):
+        op.apply(x[0], cp.zeros(D))
+    y = cp.zeros((0, D))
+    op.apply(cp.zeros((0, D)), y)  # no launch, no error
+    assert op.matvec(cp.zeros((0, D))).shape == (0, D)
+    with pytest.raises(ValueError, match="multiple of 32"):
+        CudaOperator(hamiltonian_tables(s.basis, s.inter), threads=100)
+
+
+def test_restricted_matvec_zeroes_rows_it_does_not_own():
+    from cosmo_gpu.onthefly_cuda import CudaOperator
+    from cosmo_gpu.operator_tables import hamiltonian_tables
+
+    s = build_system("25Mg")
+    t = hamiltonian_tables(s.basis, s.inter)
+    d0, d1 = s.basis.n_blocks // 3, 2 * s.basis.n_blocks // 3
+    full = cp.asnumpy(CudaOperator(t).matvec(cp.ones((1, s.basis.dim))))
+    part = cp.asnumpy(CudaOperator(t, dst_blocks=(d0, d1)).matvec(cp.ones((1, s.basis.dim))))
+    lo, hi = s.basis.block_offset[d0], s.basis.block_offset[d1]
+    np.testing.assert_array_equal(part[:, lo:hi], full[:, lo:hi])
+    assert np.all(part[:, :lo] == 0.0)
+    assert np.all(part[:, hi:] == 0.0)
