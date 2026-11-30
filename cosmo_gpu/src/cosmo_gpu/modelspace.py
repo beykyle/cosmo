@@ -154,7 +154,7 @@ class HamiltonianSpec:
         return self.lawson + files
 
 
-def default_interactions_dir() -> Path:
+def _default_interactions_dir() -> Path:
     """Return the CoSMo ``interactions`` directory.
 
     Uses ``$COSMO/interactions`` if set, otherwise the ``interactions`` directory of the repository
@@ -175,7 +175,7 @@ def find_interaction_file(name: str, interactions_dir: Path | None = None) -> Pa
     subdirectories.
     """
     candidates: list[Path] = [Path(p) for p in os.environ.get("SMINTPATH", "").split(":") if p]
-    base = interactions_dir or default_interactions_dir()
+    base = interactions_dir or _default_interactions_dir()
     candidates.append(base)
     if base.is_dir():
         candidates.extend(sorted(p for p in base.iterdir() if p.is_dir()))
@@ -188,7 +188,7 @@ def find_interaction_file(name: str, interactions_dir: Path | None = None) -> Pa
 
 
 def _catalogue(interactions_dir: Path | None) -> ET.Element:
-    base = interactions_dir or default_interactions_dir()
+    base = interactions_dir or _default_interactions_dir()
     return ET.parse(base / "int.xml").getroot()
 
 

@@ -54,7 +54,7 @@ def _strength(alpha: list[float], beta: list[float], norm2: float, last: float =
     return Strength(al, be, norm2, theta, norm2 * y[0, :] ** 2, abs(last) * np.abs(y[-1, :]))
 
 
-def global_dim(backend: VectorBackend, rows: Array) -> int:
+def _global_dim(backend: VectorBackend, rows: Array) -> int:
     """Dimension of the whole space: the layout's on ranks (``rows`` is a shard), else the rows'."""
     layout = getattr(backend, "layout", None)
     return int(layout.dim) if layout is not None else int(rows.shape[1])
@@ -109,7 +109,7 @@ def _krylov(
     final beta (the norm of the residual it stopped with).
     """
     k = pivots.shape[0]
-    dim = global_dim(backend, pivots)
+    dim = _global_dim(backend, pivots)
     norm2 = np.diag(backend.inner(pivots, pivots)).copy()
     live = norm2 > 0.0
     scale = np.where(live, 1.0 / np.sqrt(np.where(live, norm2, 1.0)), 0.0)
@@ -289,7 +289,7 @@ def split_by_j(
             owner.append(r)
             two_js.append(round(two_j))
     if not rows:
-        empty = backend.zeros(0, global_dim(backend, pivots))
+        empty = backend.zeros(0, _global_dim(backend, pivots))
         return JSplit(empty, np.zeros(0, np.int64), np.zeros(0, np.int64))
     vectors = backend.combine(np.array(rows), basis)
     j2 = np.array(two_js, dtype=np.int64)

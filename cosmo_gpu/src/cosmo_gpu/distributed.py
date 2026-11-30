@@ -368,7 +368,7 @@ def vector_paths(directory: Path, rank: int) -> tuple[Path, Path]:
     return directory / f"vectors_rank{rank}.npy", directory / f"vectors_rank{rank}.json"
 
 
-def built_block_offset(layout: Mapping[str, NDArray[Any]]) -> NDArray[np.int64]:
+def _built_block_offset(layout: Mapping[str, NDArray[Any]]) -> NDArray[np.int64]:
     """Return the ``block_offset`` of the basis as built, from a run's ``layout.npz``."""
     offset = np.asarray(layout["block_offset"], dtype=np.int64)
     sizes = np.empty(len(offset) - 1, np.int64)
@@ -414,7 +414,7 @@ def read_vectors(
     with np.load(directory / "layout.npz") as npz:
         lay = dict(npz)
     bounds, offset, order = lay["bounds"], lay["block_offset"], lay["block_order"]
-    built = built_block_offset(lay)
+    built = _built_block_offset(lay)
     if block_offset is not None and not np.array_equal(block_offset, built):
         msg = f"block_offset is not that of the basis the vectors in {directory} belong to"
         raise ValueError(msg)

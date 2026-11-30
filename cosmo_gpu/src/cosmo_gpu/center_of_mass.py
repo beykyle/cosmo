@@ -101,7 +101,7 @@ def _missing_orbits(space: ModelSpace) -> list[str]:
     ]
 
 
-HO_CLOSED = (0, 2, 8, 20, 40, 70, 112)  # nucleons of one species filling whole oscillator shells
+_HO_CLOSED = (0, 2, 8, 20, 40, 70, 112)  # nucleons of one species filling whole oscillator shells
 
 
 def core_orbits(space: ModelSpace, proton: bool) -> list[Orbit]:
@@ -180,7 +180,7 @@ def _key(space: ModelSpace, k: int) -> tuple[int, int, int]:
 def cm_interaction(space: ModelSpace) -> MSchemeInteraction:
     """``O = A H_cm / hbar omega - 3A/2`` as a pn m-scheme operator, inert core folded in."""
     for proton, n_core in ((True, space.core_z), (False, space.core_n)):
-        if n_core not in HO_CLOSED and n_core:
+        if n_core not in _HO_CLOSED and n_core:
             warnings.warn(
                 f"{space.name}: a core of {n_core} {'protons' if proton else 'neutrons'} does not "
                 "fill whole oscillator shells: its center of mass is not in its ground state, "
@@ -195,7 +195,7 @@ def cm_interaction(space: ModelSpace) -> MSchemeInteraction:
             stacklevel=2,
         )
     spe = _core_fold(space)
-    return pair_interaction(space, spe, _pair_operator(space))
+    return _pair_interaction(space, spe, _pair_operator(space))
 
 
 def _in_core(space: ModelSpace, name: str) -> bool:
@@ -206,7 +206,7 @@ def _in_core(space: ModelSpace, name: str) -> bool:
     return name in core
 
 
-def pair_interaction(
+def _pair_interaction(
     space: ModelSpace, spe: NDArray[np.float64], F: NDArray[np.float64]
 ) -> MSchemeInteraction:
     """``sum_i spe + sum_{i<j} f(i, j)`` in pn m-scheme form, same for both species.
@@ -241,7 +241,7 @@ def _merge(
     return np.ascontiguousarray(uniq[keep], dtype=np.int32), summed[keep]
 
 
-def add_scaled(
+def _add_scaled(
     inter: MSchemeInteraction, extra: MSchemeInteraction, scale: float
 ) -> MSchemeInteraction:
     """Return ``inter + scale * extra`` (term lists merged)."""
@@ -264,7 +264,7 @@ def with_lawson(inter: MSchemeInteraction, space: ModelSpace, beta_cm: float) ->
     """``H + beta_cm O`` (``beta_cm`` in MeV: ``beta hbar omega / A``, KSHELL's ``beta_cm``)."""
     if beta_cm == 0.0:
         return inter
-    return add_scaled(inter, cm_interaction(space), beta_cm)
+    return _add_scaled(inter, cm_interaction(space), beta_cm)
 
 
 def j2_interaction(space: ModelSpace) -> MSchemeInteraction:
@@ -286,4 +286,4 @@ def j2_interaction(space: ModelSpace) -> MSchemeInteraction:
         + 0.5 * (np.einsum("ca,db->cdab", jp, jm) + np.einsum("ca,db->cdab", jm, jp))
     )
     spe = (j2 / 2.0) * (j2 / 2.0 + 1.0)
-    return pair_interaction(space, spe.astype(np.float64), F)
+    return _pair_interaction(space, spe.astype(np.float64), F)

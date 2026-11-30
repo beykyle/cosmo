@@ -71,7 +71,7 @@ class Channel:
     remainder: float
 
 
-def transfer_terms(
+def _transfer_terms(
     dst: MBasis, src: MBasis, orbit: int, proton: bool
 ) -> tuple[int, list[int], list[int], int]:
     """Operator kind, the (c, a) term, and doubled m of a+ (addition) or a (removal)."""
@@ -174,7 +174,7 @@ def one_nucleon_strength(
     rows: list[Array] = []
     meta: list[tuple[int, int, int]] = []  # (orbit, initial state, doubled m) per pivot
     for orb in todo:
-        kind, c, a, m2 = transfer_terms(dst, src, orb, proton)
+        kind, c, a, m2 = _transfer_terms(dst, src, orb, proton)
         rows.append(apply(transfer_tables(dst, src, kind, c, a, [1.0]))(initial))
         meta += [(orb, i, m2) for i in range(n_i)]
     if not rows:

@@ -8,7 +8,7 @@ a fixed summation order (task, proton entry, neutron entry), so reruns are bitwi
 
 The pn path uses 32-bit offsets inside a block, hoists the identity cases out of the inner
 loops and applies signs by flipping the sign bit; jump entries are packed into one 64-bit load,
-and the launch caps registers (``default_launch``) to raise occupancy.
+and the launch caps registers (``_default_launch``) to raise occupancy.
 
 Vectors are rows: ``x`` and ``y`` are ``(nvec, D)``, as in the ABI.
 """
@@ -27,7 +27,7 @@ from cosmo_gpu.operator_tables import OperatorTables
 
 WARP = 32
 UNCAPPED_THREADS = 128  # launch without a register cap (more than CAP_MAX_NVEC vectors)
-CAP_MAX_NVEC = 4  # the register cap of default_launch applies up to this many vectors
+CAP_MAX_NVEC = 4  # the register cap of _default_launch applies up to this many vectors
 
 KERNEL = r"""
 // flip the sign of v when bit 15 of the label is set, without a branch
@@ -187,7 +187,7 @@ def _kernel(nvec: int, threads: int, min_blocks: int) -> cp.RawKernel:
     return mod.get_function("apply_tables")
 
 
-def default_launch() -> tuple[int, int]:
+def _default_launch() -> tuple[int, int]:
     """Threads per block and minimum resident blocks (register cap) for this GPU.
 
     Measured on 28Si spsdpf 1hw, 24Mg 1hw and 48Cr (Nov 2026): 256 threads with at least 3
@@ -226,7 +226,7 @@ class CudaOperator(TablesOperator):
         dst_blocks: tuple[int, int] | None = None,
         src_bounds: NDArray[np.int64] | None = None,
     ) -> None:
-        """Upload ``tables``; ``threads`` and ``min_blocks`` override ``default_launch``.
+        """Upload ``tables``; ``threads`` and ``min_blocks`` override ``_default_launch``.
 
         ``dst_blocks`` limits the operator to a range of destination blocks (one rank of a
         distributed run): work items exist only there, and ``apply`` accepts only sub-ranges.
@@ -250,7 +250,7 @@ class CudaOperator(TablesOperator):
                 msg = f"a {name} block has {int(sizes.max())} amplitudes, over 2**31 - 1"
                 raise ValueError(msg)
         self.tables = tables
-        d_threads, d_min_blocks = default_launch()
+        d_threads, d_min_blocks = _default_launch()
         self.threads = d_threads if threads is None else threads
         self.min_blocks = d_min_blocks if min_blocks is None else min_blocks
         self.dst_blocks = dst_blocks if dst_blocks is not None else (0, dst.n_blocks)
