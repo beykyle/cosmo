@@ -414,7 +414,7 @@ def _solve_levels(
         print(f"# WARNING: {warn}", file=sys.stderr)
     t0 = time.perf_counter()
     make, backend, _ = device(gpu)
-    H, jop = make(hamiltonian_tables(basis, inter)), make(jplus_tables(basis)[0])
+    H, jop = make(hamiltonian_tables(basis, inter)), make(jplus_tables(basis))
     if gpu:
         import cupy as cp
 

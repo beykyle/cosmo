@@ -36,11 +36,10 @@ from cosmo_gpu.angular import (
 )
 from cosmo_gpu.basis import MBasis
 from cosmo_gpu.modelspace import ModelSpace
-from cosmo_gpu.onthefly import OnTheFlyOperator
+from cosmo_gpu.onthefly import OnTheFlyOperator, jplus_operator
 from cosmo_gpu.operator_tables import (
     CX_NP,
     CX_PN,
-    jplus_tables,
     one_body_tables,
     transfer_tables,
 )
@@ -206,12 +205,6 @@ class State:
     j2: int
 
 
-def _jplus(basis: MBasis) -> tuple[OnTheFlyOperator, MBasis]:
-    """J+ on the fly from ``basis`` and the basis with 2M + 2."""
-    tables, up = jplus_tables(basis)
-    return OnTheFlyOperator(tables), up
-
-
 def tensor_matrix(op: Tensor, q2: int, dst: MBasis, src: MBasis) -> OnTheFlyOperator:
     """Return component ``q2`` of ``op`` from ``src`` to ``dst``.
 
@@ -232,7 +225,8 @@ def tensor_matrix(op: Tensor, q2: int, dst: MBasis, src: MBasis) -> OnTheFlyOper
 
 def ladder_up(state: State, cache: MatrixCache | None = None) -> State:
     """``|J M+1> = J+ |J M> / sqrt(J(J+1) - M(M+1))`` (J+ reused from ``cache`` if given)."""
-    jp, up = cache.jplus(state.basis) if cache is not None else _jplus(state.basis)
+    jp = cache.jplus(state.basis)[0] if cache is not None else jplus_operator(state.basis)
+    up = jp.tables.dst
     j2, m2 = state.j2, state.basis.m2
     norm = jplus_coefficient(j2, m2)
     if norm == 0.0:
@@ -338,8 +332,8 @@ class MatrixCache:
         key = _basis_key(basis)
         hit = self._jp.get(key)
         if hit is None:
-            jp, up = _jplus(basis)
-            hit = (basis, jp, up)
+            jp = jplus_operator(basis)
+            hit = (basis, jp, jp.tables.dst)
             self._jp[key] = hit
         return hit[1], hit[2]
 

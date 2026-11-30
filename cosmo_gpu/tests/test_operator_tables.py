@@ -48,7 +48,8 @@ def test_hamiltonian_tables_from_snt_44ti():
 @pytest.mark.parametrize("name", ["20Ne", "25Mg", "33Al_1hw-"])
 def test_jplus_tables_reproduce_stored_jplus(name: str):
     s = system(name)
-    tables, up = jplus_tables(s.basis)
+    tables = jplus_tables(s.basis)
+    up = tables.dst
     ref, up_ref = jplus_csr(s.basis)
     assert up.dim == up_ref.dim
     assert _max_diff(expand_to_csr(tables), ref) < TOL

@@ -97,7 +97,7 @@ def test_cuda_jplus_matches_stored():
     s = build_system("25Mg")
     X = np.random.default_rng(12).standard_normal((2, s.basis.dim))
     ref, _ = jplus_csr(s.basis)
-    got = cp.asnumpy(CudaOperator(jplus_tables(s.basis)[0]).matvec(cp.asarray(X)))
+    got = cp.asnumpy(CudaOperator(jplus_tables(s.basis)).matvec(cp.asarray(X)))
     want = np.asarray((ref @ X.T).T)
     assert float(np.max(np.abs(got - want)) / np.max(np.abs(want))) < 1e-13
 
@@ -327,7 +327,7 @@ def test_planned_device_bytes_equal_the_upload():
     basis, inter = s.basis, s.inter
     t, c = hamiltonian_tables(basis, inter), hamiltonian_counts(basis, inter)
     assert CudaOperator(t).device_bytes == c.device_bytes()
-    assert CudaOperator(jplus_tables(basis)[0]).device_bytes == jplus_counts(basis).device_bytes()
+    assert CudaOperator(jplus_tables(basis)).device_bytes == jplus_counts(basis).device_bytes()
     n = 4
     order, bounds = dealt_order(t, n)
     owner = deal_blocks(c.block_cost, n)

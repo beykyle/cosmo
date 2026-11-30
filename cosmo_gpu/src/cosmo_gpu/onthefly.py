@@ -177,5 +177,4 @@ def hamiltonian_operator(basis: MBasis, inter: MSchemeInteraction) -> OnTheFlyOp
 
 def jplus_operator(basis: MBasis) -> OnTheFlyOperator:
     """J+ from ``basis`` (2M) to the basis with 2M + 2."""
-    tables, _ = jplus_tables(basis)
-    return OnTheFlyOperator(tables)
+    return OnTheFlyOperator(jplus_tables(basis))
