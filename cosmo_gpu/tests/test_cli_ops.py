@@ -199,3 +199,21 @@ def test_transfer_builds_the_final_h_once(monkeypatch, capsys: pytest.CaptureFix
         return [line for line in text.splitlines() if "sum G" in line]
 
     assert sums(out_resolved) == sums(out_basis_only)
+
+
+def test_transfer_checks_the_final_nucleus_before_solving(
+    monkeypatch, capsys: pytest.CaptureFixture[str]
+):
+    """A final nucleus not one nucleon away is a usage error, found before any solve."""
+
+    def no_solve(*args, **kw):
+        raise AssertionError("solved before checking the final nucleus")
+
+    monkeypatch.setattr("cosmo_gpu.cli.solve_system", no_solve)
+    for final in ("22Ne", "20Ne", "22Na"):
+        with pytest.raises(SystemExit) as e:
+            main(["transfer", "20Ne", final, "sd", "usdb"])
+        assert e.value.code == 2
+        err = capsys.readouterr().err
+        assert "cosmo-gpu: error: the final nucleus" in err
+        assert "one nucleon" in err

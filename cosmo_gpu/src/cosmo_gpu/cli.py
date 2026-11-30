@@ -748,19 +748,18 @@ def _cmd_transfer(args: argparse.Namespace) -> int:
 
     Every final parity one nucleon can reach is done in turn (``--final-parity`` picks one).
     """
+    (zi, ni), (zf, nf) = parse_nucleus(args.nucleus), parse_nucleus(args.final)
+    dz, dn = zf - zi, nf - ni
+    if abs(dz) + abs(dn) != 1:
+        msg = f"the final nucleus {args.final} must differ from {args.nucleus} by one nucleon"
+        raise ValueError(msg)
+    proton, add = dz != 0, dz + dn > 0
     li = _levels_for(args, args.nucleus, nev=max(args.initial, 1))
     si = _states_or_report(li)
     if si is None:
         return 1
     si = si[: args.initial]
     src = li.basis
-    z, n = parse_nucleus(args.final)
-    dz = z - src.space.core_z - src.protons.n_particles
-    dn = n - src.space.core_n - src.neutrons.n_particles
-    if abs(dz) + abs(dn) != 1:
-        print("the final nucleus must differ by one nucleon", file=sys.stderr)
-        return 2
-    proton, add = dz != 0, dz + dn > 0
     parities = (
         [args.final_parity]
         if args.final_parity is not None
