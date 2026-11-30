@@ -101,6 +101,11 @@ def jplus_coefficient(j2: int, m2: int) -> float:
     return sqrt((j2 * (j2 + 2) - m2 * (m2 + 2)) / 4.0)
 
 
+def same_spin(ms2_a: int, ms2_b: int) -> float:
+    """Spin factor of a spin-independent operator in ``ls_matrix``: 1 if the projections agree."""
+    return 1.0 if ms2_a == ms2_b else 0.0
+
+
 def ls_matrix(
     space: ModelSpace,
     orbital: Callable[[int, int, int, int], float],

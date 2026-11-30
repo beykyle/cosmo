@@ -32,6 +32,7 @@ from cosmo_gpu.angular import (
     gaunt,
     jplus_coefficient,
     ls_matrix,
+    same_spin,
     wigner_eckart,
 )
 from cosmo_gpu.basis import MBasis
@@ -73,6 +74,22 @@ def ho_radial(n1: int, l1: int, n2: int, l2: int, power: int) -> float:
 # ------------------------------------------------------------------ operator definitions
 
 
+def _same_shell(space: ModelSpace) -> Callable[[int, int], float]:
+    """Radial factor 1 between orbits of the same n and l, else 0 (l and s operators)."""
+    orb = space.orbits
+    return lambda a, b: 1.0 if (orb[a].n, orb[a].l) == (orb[b].n, orb[b].l) else 0.0
+
+
+def _spin_matrix(space: ModelSpace, q: int) -> NDArray[np.float64]:
+    """m-scheme matrix of the spherical component ``s_q`` of the nucleon spin."""
+    return ls_matrix(
+        space,
+        lambda la, ma, lb, mb: 1.0 if (la == lb and ma == mb) else 0.0,
+        lambda sa, sb: ang_component(0.5, sa / 2, sb / 2, q),
+        _same_shell(space),
+    )
+
+
 @dataclass(frozen=True)
 class Tensor:
     """A one-body spherical tensor of rank ``k2/2`` and parity ``parity``.
@@ -105,7 +122,7 @@ def e2(space: ModelSpace, e_p: float, e_n: float) -> Tensor:
         base = ls_matrix(
             space,
             lambda la, ma, lb, mb: gaunt(la, ma, 2, q, lb, mb),
-            lambda sa, sb: 1.0 if sa == sb else 0.0,
+            same_spin,
             radial,
         )
         return e_p * base, e_n * base
@@ -118,23 +135,13 @@ def m1(space: ModelSpace, gl_p: float, gs_p: float, gl_n: float, gs_n: float) ->
 
     def mats(q2: int) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
         q = q2 // 2
-        orb = space.orbits
-
-        def same(a: int, b: int) -> float:
-            return 1.0 if (orb[a].n, orb[a].l) == (orb[b].n, orb[b].l) else 0.0
-
         lmat = ls_matrix(
             space,
             lambda la, ma, lb, mb: ang_component(la, ma, mb, q) if la == lb else 0.0,
-            lambda sa, sb: 1.0 if sa == sb else 0.0,
-            same,
+            same_spin,
+            _same_shell(space),
         )
-        smat = ls_matrix(
-            space,
-            lambda la, ma, lb, mb: 1.0 if (la == lb and ma == mb) else 0.0,
-            lambda sa, sb: ang_component(0.5, sa / 2, sb / 2, q),
-            same,
-        )
+        smat = _spin_matrix(space, q)
         f = sqrt(3 / (4 * pi))
         return f * (gl_p * lmat + gs_p * smat), f * (gl_n * lmat + gs_n * smat)
 
@@ -148,14 +155,7 @@ def gamow_teller(space: ModelSpace, direction: str) -> Tensor:
         raise ValueError(msg)
 
     def mats(q2: int) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-        q = q2 // 2
-        orb = space.orbits
-        sigma = 2.0 * ls_matrix(
-            space,
-            lambda la, ma, lb, mb: 1.0 if (la == lb and ma == mb) else 0.0,
-            lambda sa, sb: ang_component(0.5, sa / 2, sb / 2, q),
-            lambda a, b: 1.0 if (orb[a].n, orb[a].l) == (orb[b].n, orb[b].l) else 0.0,
-        )
+        sigma = 2.0 * _spin_matrix(space, q2 // 2)
         return sigma, sigma
 
     return Tensor("GT", 2, 1, "cx_pn" if direction == "n->p" else "cx_np", mats)
@@ -223,26 +223,6 @@ def tensor_operator(op: Tensor, q2: int, dst: MBasis, src: MBasis) -> OnTheFlyOp
     )
 
 
-def _ladder_up(state: State, cache: MatrixCache | None = None) -> State:
-    """``|J M+1> = J+ |J M> / sqrt(J(J+1) - M(M+1))`` (J+ reused from ``cache`` if given)."""
-    jp = cache.jplus(state.basis)[0] if cache is not None else jplus_operator(state.basis)
-    up = jp.tables.dst
-    j2, m2 = state.j2, state.basis.m2
-    norm = jplus_coefficient(j2, m2)
-    if norm == 0.0:
-        msg = f"cannot raise M = {m2 / 2:g} for J = {j2 / 2:g}"
-        raise ValueError(msg)
-    return State(np.asarray(jp @ state.vector) / norm, up, j2)
-
-
-def _raise(state: State, steps: int, cache: MatrixCache | None = None) -> State:
-    if cache is not None:
-        return cache.raised(state, steps)
-    for _ in range(steps):
-        state = _ladder_up(state)
-    return state
-
-
 def _choose_components(k2: int, i: State, f: State) -> tuple[int, int, int, float]:
     """Pick ladder steps (i, f) and q2 with the largest 3j symbol; return (di, df, q2, WE).
 
@@ -293,13 +273,23 @@ class MatrixCache:
         self._applied: dict[tuple[int, int, BasisKey], tuple[State, NDArray[np.float64]]] = {}
 
     def raised(self, state: State, steps: int) -> State:
-        """``state`` raised by ``steps`` J+ ladders, computed once."""
+        """``state`` raised by ``steps`` J+ ladders, computed once.
+
+        Each ladder is ``|J M+1> = J+ |J M> / sqrt(J(J+1) - M(M+1))``.
+        """
         if steps == 0:
             return state
         key = (id(state.vector), steps)
         hit = self._up.get(key)
         if hit is None:
-            hit = (state, _ladder_up(self.raised(state, steps - 1), self))
+            below = self.raised(state, steps - 1)
+            j2, m2 = below.j2, below.basis.m2
+            norm = jplus_coefficient(j2, m2)
+            if norm == 0.0:
+                msg = f"cannot raise M = {m2 / 2:g} for J = {j2 / 2:g}"
+                raise ValueError(msg)
+            jp, up = self.jplus(below.basis)
+            hit = (state, State(np.asarray(jp @ below.vector) / norm, up, j2))
             self._up[key] = hit
         return hit[1]
 
@@ -350,16 +340,14 @@ def reduced_matrix_element(
     """``<f||T^k||i>`` from one m-scheme matrix element, using ladders when needed.
 
     ``component(q2, dst, src)`` returns ``T^k_q`` between two bases as an operator;
-    ``cache`` (optional, one per operator) keeps those matrices and the J+ ladders.
+    ``cache`` (one per operator, reused across calls if given) keeps those operators, the J+
+    ladders and ``T|i>``.
     """
+    cache = cache or MatrixCache()
     di, df, q2, we = _choose_components(k2, i, f)
-    ii, ff = _raise(i, di, cache), _raise(f, df, cache)
-    if cache is None:
-        me = float(ff.vector @ (component(q2, ff.basis, ii.basis) @ ii.vector))
-    else:
-        mat = cache.operator(q2, ff.basis, ii.basis, component)
-        me = float(ff.vector @ cache.applied(q2, ff.basis, ii, mat))
-    return me / we
+    ii, ff = cache.raised(i, di), cache.raised(f, df)
+    mat = cache.operator(q2, ff.basis, ii.basis, component)
+    return float(ff.vector @ cache.applied(q2, ff.basis, ii, mat)) / we
 
 
 def tensor_rme(op: Tensor, i: State, f: State, cache: MatrixCache | None = None) -> float:
