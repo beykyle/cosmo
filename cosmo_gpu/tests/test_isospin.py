@@ -135,8 +135,9 @@ def _labels(lev) -> list[tuple[int, int, int]]:
 )
 def test_tt_and_jj_terms_leave_the_energies(tmp_path: Path, attrs: str, pushed: str):
     """CoSMo's TT T-T+ and JJ J-J+ terms reorder the solve, but every reported energy is that
-    of the same state (matched by J, T and order) without them; with TT alone the T = Tz
-    states are eigenvalues untouched (the term vanishes on them)."""
+    of the same state (matched by J, T and order) without them; with good J and T the
+    subtracted expectation values are CoSMo's rounded TT [T(T+1) - Tz(Tz+1)] and JJ J(J+1);
+    with TT alone the T = Tz states are eigenvalues untouched (the term vanishes on them)."""
     ref = _na22(tmp_path, "", 30)
     lev = _na22(tmp_path, attrs, 10)
     assert ref.term_shift is None
@@ -154,8 +155,8 @@ def test_tt_and_jj_terms_leave_the_energies(tmp_path: Path, attrs: str, pushed: 
         expect += 0.2 * (j2 / 2) * (j2 / 2 + 1)
     np.testing.assert_allclose(lev.term_shift, expect, atol=1e-12)
     assert lev.ground_of_h() == pytest.approx(float(np.min(lev.energies + expect)), abs=1e-12)
-    if pushed == "T":  # T = Tz: no shift at all, the levels of H itself
-        assert np.all(lev.term_shift[t2 == 0] == 0.0)
+    if pushed == "T":  # T = Tz: no shift at all (<T-T+> = 0), the levels of H itself
+        np.testing.assert_allclose(lev.term_shift[t2 == 0], 0.0, atol=1e-12)
     labels = _labels(lev)
     assert labels != _labels(ref)[: len(labels)]  # the terms did push states out
 
@@ -174,8 +175,42 @@ def test_tt_shift_in_the_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str])
     assert rows[2][1:4] == ["-57.578164", "0.8647", "0+"]  # listed at its energy under H
 
 
-def test_good_doubled_needs_half_integers_that_fit_the_projection():
-    from cosmo_gpu.solve import _good_doubled
+def test_tt_with_broken_isospin_reports_the_energy_under_h():
+    """22Na with a (strong) Coulomb force: T is not good, and TT <T-T+> comes off each
+    eigenvalue, so every reported energy is <H> of its eigenvector (H without TT), not the
+    eigenvalue with the whole term kept (2 MeV on the T ~ 1 level) nor CoSMo's rounded
+    TT [T(T+1) - Tz(Tz+1)]."""
+    from cosmo_gpu.solve import FormulaTerms, setup_system, solve_system
 
-    got = _good_doubled(np.array([0.0, 1.0, 1.5, 0.73, 1.00001, 2.0]), 2)
-    assert got.tolist() == [-1, 2, -1, -1, 2, 4]  # 0 < |M| = 1; 3/2 has the wrong parity
+    terms = FormulaTerms(coulomb=8.0)
+    plain = setup_system("22Na", "sd", "usdb", terms=terms)
+    su = setup_system("22Na", "sd", "usdb", terms=terms, tt=1.0)
+    lev = solve_system(su, 10, solver=TIGHT)
+    assert lev.vectors is not None
+    assert lev.isospins is not None
+    assert lev.term_shift is not None
+    h = _expectation(plain.basis, lev.vectors, plain.inter, False)
+    np.testing.assert_allclose(lev.energies, h, rtol=0, atol=1e-9)
+    np.testing.assert_array_equal(np.diff(lev.energies) >= 0, True)
+    t2 = doubled_t(lev.isospins)
+    off = np.abs(2 * lev.isospins - t2)
+    assert np.all(off > 2e-4)  # isospin is broken on every level (not good to 1e-4)
+    t1 = np.flatnonzero(t2 == 2)
+    assert t1.size  # a T ~ 1 state among them: <T-T+> ~ 2, not 0 (nor the whole term kept)
+    np.testing.assert_allclose(lev.term_shift[t1], 2.0, atol=1e-2)
+    rounded = (t2 / 2) * (t2 / 2 + 1)  # Tz = 0: CoSMo's rounded form, close but not <H>
+    assert 1e-6 < np.max(np.abs(lev.term_shift - rounded)) < 1e-2
+    # The ground state of H + TT T-T+ is the lowest of E + shift, as for the strength functions
+    assert lev.ground_of_h() == pytest.approx(float(np.min(lev.energies + lev.term_shift)))
+
+
+def test_tt_and_jj_are_refused_on_the_multi_gpu_path(monkeypatch: pytest.MonkeyPatch):
+    """Sharded eigenvectors cannot give <T-T+> or <J^2>: refused before any GPU work."""
+    from cosmo_gpu import solve
+
+    monkeypatch.setattr(solve, "slurm_world", lambda: (0, 2))
+    for tt, jj in ((1.0, 0.0), (0.0, 0.2)):
+        su = solve.setup_system("24Mg", "sd", "usdb", tt=tt, jj=jj)
+        assert su.basis.dim > solve.DENSE_LIMIT
+        with pytest.raises(ValueError, match="multi-GPU path"):
+            solve.solve_system(su, 5, "gpu")

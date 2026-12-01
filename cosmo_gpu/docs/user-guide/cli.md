@@ -53,15 +53,16 @@ subcommands stop with `error: not all requested states converged`.
   | `coulomb` | Coulomb force between protons | $e^2/b$; bare `coulomb`: 1.44 MeV fm $/\,b(A)$ of the nucleus |
   | `pairing` | monopole pairing $-G P^\dagger P$ | $G$ |
   | `qq` | $-\chi\, Q\cdot Q$, $Q = r^2 Y_2$ with $b = 1$ | $\chi$ |
-  | `tt`, `jj` | $TT\,T_-T_+$, $JJ\,J^2$, subtracted again per level (CoSMo's) | $TT$, $JJ$ |
+  | `tt`, `jj` | $TT\,T_-T_+$, $JJ\,J^2$, their expectation values subtracted per level (CoSMo's) | $TT$, $JJ$ |
 
   For example `cosmo-gpu levels 20Ne sd none --add qq=1` gives Elliott's SU(3) band, and
   `--add coulomb` adds the Coulomb force with $b$ from CoSMo's $\hbar\omega(A)$ (`transfer`
   and beta decay use the initial nucleus's $A$ for both nuclei). A first line `# --add: H + ...`
-  lists the terms. A CoSMo system file sets its own terms and refuses `--add`; `strength` and
-  `transfer` refuse `tt` and `jj`. The SDI uses the correct pair normalization, which differs
-  from CoSMo's `Delta` in spaces with two orbits of equal $l$ and $j$. Definitions and
-  conventions: {doc}`../how-it-works/interactions`.
+  lists the terms. A CoSMo system file sets its own terms and refuses `--add`; `strength`,
+  `transfer` and multi-GPU runs (whose eigenvectors stay sharded) refuse `tt` and `jj`. The
+  SDI uses the correct pair normalization, which differs from CoSMo's `Delta` in spaces with
+  two orbits of equal $l$ and $j$. Definitions and conventions:
+  {doc}`../how-it-works/interactions`.
 
 ## Solver options (all subcommands)
 
