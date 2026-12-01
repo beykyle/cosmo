@@ -16,6 +16,7 @@ Conventions
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
@@ -60,14 +61,21 @@ def ho_radial(n1: int, l1: int, n2: int, l2: int, power: int) -> float:
         lag = float(eval_genlaguerre(n, l + 0.5, r * r))
         return float(norm(n, l) * r**l * lag * np.exp(-r * r / 2))
 
-    val, _ = integrate.quad(
-        lambda r: rad(r, n1, l1) * rad(r, n2, l2) * r ** (power + 2),
-        0.0,
-        np.inf,
-        epsabs=1e-14,
-        epsrel=1e-13,
-        limit=200,
-    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", integrate.IntegrationWarning)
+        val, _ = integrate.quad(
+            lambda r: rad(r, n1, l1) * rad(r, n2, l2) * r ** (power + 2),
+            0.0,
+            np.inf,
+            epsabs=1e-14,
+            epsrel=1e-13,
+            limit=200,
+        )
+    # an integral that vanishes exactly (e.g. <0s|r|1p>) cannot meet the relative tolerance:
+    # quad's round-off warning is then expected; any other warning is passed on
+    for w in caught:
+        if abs(val) > 1e-10 or not issubclass(w.category, integrate.IntegrationWarning):
+            warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
     return float(val)
 
 
@@ -148,6 +156,94 @@ def m1(space: ModelSpace, gl_p: float, gs_p: float, gl_n: float, gs_n: float) ->
     return Tensor("M1", 2, 1, "conserving", mats)
 
 
+def _radial_power(space: ModelSpace, power: int) -> Callable[[int, int], float]:
+    """``<a|r^power|b>`` (b = 1) beside ``Y_power``: 0 unless ``l_a + power + l_b`` is even.
+
+    Power 0 gives exactly 1 or 0 (orthonormal radial functions).
+    """
+    orb = space.orbits
+    if power == 0:
+        return _same_shell(space)
+
+    def radial(a: int, b: int) -> float:
+        if (orb[a].l + orb[b].l + power) % 2:
+            return 0.0
+        return ho_radial(orb[a].n, orb[a].l, orb[b].n, orb[b].l, power)
+
+    return radial
+
+
+def electric(space: ModelSpace, lam: int, e_p: float, e_n: float) -> Tensor:
+    """Electric multipole ``e r^lam Y_lam`` (Bohr-Mottelson 3C-33), lengths in units of b.
+
+    Parity ``(-1)^lam``; ``electric(space, 2, ...)`` is ``e2``.
+    """
+    if lam < 1:
+        msg = f"an electric multipole needs lambda >= 1, not {lam}"
+        raise ValueError(msg)
+    radial = _radial_power(space, lam)
+
+    def mats(q2: int) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        q = q2 // 2
+        base = ls_matrix(
+            space,
+            lambda la, ma, lb, mb: gaunt(la, ma, lam, q, lb, mb),
+            same_spin,
+            radial,
+        )
+        return e_p * base, e_n * base
+
+    return Tensor(f"E{lam}", 2 * lam, -1 if lam % 2 else 1, "conserving", mats)
+
+
+def magnetic(
+    space: ModelSpace, lam: int, gl_p: float, gs_p: float, gl_n: float, gs_n: float
+) -> Tensor:
+    """Magnetic multipole of Bohr-Mottelson 3C-36 in mu_N (lengths in units of b).
+
+    ``M(lam, mu) = (g_s s + 2 g_l l / (lam + 1)) . grad(r^lam Y_lam,mu)``. With
+    ``grad(r^lam Y_lam,mu) = sqrt(lam (2 lam + 1)) r^(lam - 1) [Y_(lam-1) x e]^lam_mu`` (the
+    vector spherical harmonic; ``l . grad f = grad f . l`` since ``sum_i [l_i, d_i f] = 0``)
+    this is ``sqrt(lam (2 lam + 1)) r^(lam - 1) [Y_(lam-1) x V]^lam_mu`` with
+    ``V = g_s s + 2 g_l l / (lam + 1)``, built from Clebsch-Gordan sums over the components.
+    Parity ``(-1)^(lam + 1)``; ``magnetic(space, 1, ...)`` is ``m1`` to rounding.
+    """
+    if lam < 1:
+        msg = f"a magnetic multipole needs lambda >= 1, not {lam}"
+        raise ValueError(msg)
+    radial = _radial_power(space, lam - 1)
+    f = sqrt(lam * (2 * lam + 1))
+    cl = 2.0 / (lam + 1)
+
+    def mats(q2: int) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        mu = q2 // 2
+        lsum = np.zeros((space.n_morbits, space.n_morbits))
+        ssum = np.zeros_like(lsum)
+        for q in (-1, 0, 1):
+            m = mu - q
+            cg = clebsch_gordan(2 * (lam - 1), 2 * m, 2, 2 * q, 2 * lam, 2 * mu)
+            if abs(m) > lam - 1 or cg == 0.0:
+                continue
+
+            def y_l(la: int, ma: int, lb: int, mb: int, m: int = m, q: int = q) -> float:
+                # <la ma| Y_(lam-1, m) l_q |lb mb>, l_q first raising mb to mb + q
+                if abs(mb + q) > lb:
+                    return 0.0
+                return gaunt(la, ma, lam - 1, m, lb, mb + q) * ang_component(lb, mb + q, mb, q)
+
+            def y_only(la: int, ma: int, lb: int, mb: int, m: int = m) -> float:
+                return gaunt(la, ma, lam - 1, m, lb, mb)
+
+            def s_q(sa: int, sb: int, q: int = q) -> float:
+                return ang_component(0.5, sa / 2, sb / 2, q)
+
+            lsum += cg * ls_matrix(space, y_l, same_spin, radial)
+            ssum += cg * ls_matrix(space, y_only, s_q, radial)
+        return f * (cl * gl_p * lsum + gs_p * ssum), f * (cl * gl_n * lsum + gs_n * ssum)
+
+    return Tensor(f"M{lam}", 2 * lam, 1 if lam % 2 else -1, "conserving", mats)
+
+
 def gamow_teller(space: ModelSpace, direction: str) -> Tensor:
     """``sigma tau``: "n->p" (beta-minus, ``a+_p a_n``) or "p->n" (beta-plus, ``a+_n a_p``)."""
     if direction not in ("n->p", "p->n"):
@@ -159,6 +255,19 @@ def gamow_teller(space: ModelSpace, direction: str) -> Tensor:
         return sigma, sigma
 
     return Tensor("GT", 2, 1, "cx_pn" if direction == "n->p" else "cx_np", mats)
+
+
+def fermi(space: ModelSpace, direction: str) -> Tensor:
+    """Fermi operator ``tau`` (rank 0): "n->p" (``a+_p a_n``) or "p->n" (``a+_n a_p``)."""
+    if direction not in ("n->p", "p->n"):
+        msg = "direction must be 'n->p' or 'p->n'"
+        raise ValueError(msg)
+
+    def mats(q2: int) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        one = np.eye(space.n_morbits)
+        return one, one
+
+    return Tensor("F", 0, 1, "cx_pn" if direction == "n->p" else "cx_np", mats)
 
 
 def number(space: ModelSpace, orbit: int, proton: bool) -> Tensor:
@@ -372,3 +481,20 @@ def expectation(op: Tensor, s: State) -> float:
         msg = "expectation needs a rank-0 particle-conserving operator"
         raise ValueError(msg)
     return float(s.vector @ (tensor_operator(op, 0, s.basis, s.basis) @ s.vector))
+
+
+def static_moment(op: Tensor, s: State, cache: MatrixCache | None = None) -> float:
+    """``<J M=J|T^k_0|J M=J>`` of a particle-conserving tensor in the state ``s``.
+
+    Wigner-Eckart times ``<s||T^k||s>``; 0 if ``k > 2J`` or ``op`` changes parity. Physical
+    moments add a prefactor: ``Q = sqrt(16 pi / 5) <E2_0>``, ``mu = sqrt(4 pi / 3) <M1_0>``.
+    """
+    if op.kind != "conserving":
+        msg = "a static moment needs a particle-conserving operator"
+        raise ValueError(msg)
+    if op.parity != 1 or op.k2 > 2 * s.j2:
+        return 0.0
+    w = wigner_eckart(s.j2, op.k2, s.j2, s.j2, 0, s.j2)
+    if abs(w) < THREEJ_MIN:
+        return 0.0
+    return w * tensor_rme(op, s, s, cache)
