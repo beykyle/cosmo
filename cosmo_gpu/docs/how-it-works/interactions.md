@@ -11,7 +11,7 @@ Hamiltonian makes them the whole H. All strengths are in MeV.
 | `coulomb` (`Coulomb`) | $e^2/\lvert\mathbf r_1-\mathbf r_2\rvert$ between protons | $e^2/b$ | pp only |
 | `pairing` | $-G\,P^\dagger P$ | $G$ | isospin TBMEs ($J = 0$, $T = 1$) |
 | `qq` | $-\chi\, Q\cdot Q$ | $\chi$ | m-scheme H |
-| `tt`, `jj` | $TT\,T_-T_+$, $JJ\,J^2$ | $TT$, $JJ$ | m-scheme H, subtracted per level |
+| `tt`, `jj` | $TT\,T_-T_+$, $JJ\,J^2$ | $TT$, $JJ$ | m-scheme H, expectation value subtracted per level |
 
 The terms are added where they are defined (`cosmo_gpu.solve.build_interaction`): the files,
 SDI and pairing as isospin TBMEs; then proton-neutron form, with Coulomb added to pp; then the
@@ -52,8 +52,8 @@ recoupled from jj to LS with 9j symbols, transformed to relative and center-of-m
 states with the brackets, and the relative radial integrals $\langle n l|r^k|n' l\rangle$ are
 taken in closed form; only relative states with $l + S + T$ odd survive antisymmetry
 (CoSMo's `rToTheK_IT`). The Coulomb force is the $k = -1$, $T = 1$ part times $e^2/b$, added to
-pp only, so isospin is no longer conserved: $T$ then prints with a `?`, and a TT term stays on
-levels without good $T$ (with a warning).
+pp only, so isospin is no longer conserved: $T$ then prints with a `?`. A TT term still comes
+off exactly, as $TT\,\langle T_-T_+\rangle$ in each eigenvector (see {doc}`../user-guide/inputs`).
 
 To choose $e^2/b$: $e^2 = 1.44$ MeV fm and the oscillator length
 $b = \hbar c/\sqrt{\hbar\omega\, m c^2}$ with CoSMo's $\hbar\omega = 45A^{-1/3} - 25A^{-2/3}$

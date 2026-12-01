@@ -70,9 +70,14 @@ A CoSMo system file (as written by `cosmoxml`) holds the space, the Hamiltonian 
 - CoSMo's `<matrix JJ=...>` and `<matrix TT=...>` terms are applied as CoSMo applies them:
   taken from the system's first `<matrix>` only (not from `<hamiltonian>`), $JJ\,J_-J_+$ and
   $TT\,T_-T_+$ are added to H, which pushes states of higher $J$ or $T$ out of the lowest
-  levels, and each level's energy has $JJ\,[J(J+1) - M(M+1)]$ and $TT\,[T(T+1) - T_z(T_z+1)]$
-  subtracted again, with $J$ and $T$ rounded (a level whose $J$ or $T$ is not a half-integer
-  keeps that term, with a warning). The levels are then listed by energy, as CoSMo lists them.
+  levels. Each level's energy then has the terms' expectation values $JJ\,\langle J^2\rangle$ and
+  $TT\,\langle T_-T_+\rangle$ in its eigenvector subtracted again (a constant $JJ\,M(M+1)$
+  apart from CoSMo's $J_-J_+$), so it is $\langle H\rangle$ of that state, as with the Lawson
+  term. CoSMo subtracts $JJ\,[J(J+1) - M(M+1)]$ and $TT\,[T(T+1) - T_z(T_z+1)]$ with $J$ and
+  $T$ rounded: the same when $J$ and $T$ are good, but wrong by up to the size of the term when
+  isospin is broken (a Coulomb force), where this code still gives $\langle H\rangle$. The
+  levels are then listed by energy, as CoSMo lists them. The terms need the eigenvectors, so the
+  multi-GPU path refuses them.
   Several `<matrix>` elements with different values are refused.
 - Hamiltonians with `<tagfile>` or `<jispfile>` inputs are not supported and are refused.
 

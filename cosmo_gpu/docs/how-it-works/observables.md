@@ -163,6 +163,12 @@ interaction with a Coulomb or other charge-dependent term, or a truncation that 
 and neutrons differently (an occupation window on one species), mixes isospins, and the printed
 $T$ is then in general not a half-integer (shown with `?`).
 
+CoSMo's TT term adds $TT\,T_-T_+$ to the Hamiltonian; each level's energy then has
+$TT\,\langle T_-T_+\rangle$ of its eigenvector subtracted again (and the JJ term
+$JJ\,\langle J^2\rangle$), which is exactly $\langle H\rangle$ of the state. CoSMo subtracts
+$TT\,[T(T+1) - T_z(T_z+1)]$ with $T$ rounded instead: identical when $T$ is good, but not
+$\langle H\rangle$ when isospin is broken (see {doc}`../user-guide/inputs`).
+
 ## Every state of a small space: the test reference
 
 The tests check strength functions and transfer amplitudes against every eigenstate of small

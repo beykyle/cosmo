@@ -472,23 +472,33 @@ def solve_system(
 
     Where the eigenvectors are at hand (not on the sharded multi-GPU path), every level gets
     its isospin ``Levels.isospins`` from ``<T-T+>`` (``isospin``). CoSMo's TT and JJ terms
-    (``SystemSetup.tt``, ``jj``) come off each energy again (``Levels.term_shift``), so a level
-    is reported at its energy under H, and the levels are sorted by it (``_subtract_terms``).
+    (``SystemSetup.tt``, ``jj``) come off each energy again as their expectation values
+    (``Levels.term_shift``), so a level is reported at ``<H>`` in its eigenvector, and the
+    levels are sorted by it (``_subtract_terms``). The multi-GPU path, whose eigenvectors stay
+    sharded, refuses the terms (``ValueError``).
     """
     basis, t = su.basis, dict(su.timings)
+    if (su.tt or su.jj) and _multi_gpu(matvec, basis.dim):
+        msg = (
+            f"CoSMo's TT/JJ terms (TT = {su.tt:g}, JJ = {su.jj:g}) need the eigenvectors to "
+            "take the terms off each energy; the multi-GPU path keeps them sharded: run on one "
+            "GPU or without the terms"
+        )
+        raise ValueError(msg)
     lev = _solve_levels(
         basis, su.inter, nev, matvec, solver or SolverOptions(), run or RunOptions(), t
     )
     beta_cm, zv, nv, space = su.beta_cm, su.z_val, su.n_val, su.space
     on_gpu = matvec == "gpu" and basis.dim > DENSE_LIMIT
+    t_minus_t_plus: NDArray[np.float64] | None = None
     if lev.vectors is not None:  # not on the sharded multi-GPU path
         try:
-            x = _expectation(basis, lev.vectors, t_lowering_raising(space), on_gpu)
-            lev.isospins = t_from_expectation(x, nv - zv)
+            t_minus_t_plus = _expectation(basis, lev.vectors, t_lowering_raising(space), on_gpu)
+            lev.isospins = t_from_expectation(t_minus_t_plus, nv - zv)
         except MemoryError as err:  # cupy's OutOfMemoryError is one: keep the solve
             print(f"# WARNING: T not computed ({err})", file=sys.stderr)
     if su.tt or su.jj:
-        _subtract_terms(lev, su)
+        _subtract_terms(lev, su, t_minus_t_plus)
     if (beta_cm or su.builtin_lawson) and lev.vectors is not None:
         try:
             expect = _expectation(basis, lev.vectors, cm_interaction(space), on_gpu)
@@ -502,61 +512,45 @@ def solve_system(
     return lev
 
 
-def _good_doubled(values: NDArray[np.float64], m2: int) -> NDArray[np.int64]:
-    """Doubled J (or T) of each level, -1 where it is not a good one.
+def _subtract_terms(
+    lev: Levels, su: SystemSetup, t_minus_t_plus: NDArray[np.float64] | None
+) -> None:
+    """Take CoSMo's TT and JJ terms off each level's energy as their expectation values.
 
-    Good: a half-integer within ``BAD_SPIN_TOL`` that fits the projection ``m2`` (same
-    parity, at least ``|m2|``).
+    The solve's operator holds ``TT T-T+ + JJ J^2`` (CoSMo adds ``JJ J-J+ = JJ (J^2 -
+    M(M+1))``, a constant apart), so ``TT <T-T+> + JJ <J^2>`` comes off each eigenvalue: the
+    reported energy is ``<H>`` in the eigenvector, as the Lawson term's ``beta_cm <O>``.
+    ``<J^2> = J (J + 1)`` with the measured (unrounded) J. For a good J and T this is CoSMo's
+    ``XSHLJT``, which subtracts ``JJ J(J+1)`` and ``TT [T(T+1) - Tz(Tz+1)]`` with J and T
+    rounded; where they are not good (Coulomb breaks isospin), the rounded form would leave
+    an error of the order of TT, ``<H>`` none. ``Levels.term_shift`` holds what came off;
+    the levels are then sorted by energy, as CoSMo lists them. Without ``<T-T+>`` (T not
+    computed for lack of memory) the energies keep the TT term, with a warning.
     """
-    d = doubled_j(values)
-    ok = (np.abs(2 * values - d) <= 2 * BAD_SPIN_TOL) & ((d - m2) % 2 == 0) & (d >= abs(m2))
-    return np.where(ok, d, -1)
-
-
-def _subtract_terms(lev: Levels, su: SystemSetup) -> None:
-    """Take CoSMo's TT and JJ terms off each level's energy, as CoSMo's ``XSHLJT`` does.
-
-    The solve's operator holds ``JJ J^2`` (CoSMo adds ``JJ J-J+ = JJ (J^2 - M(M+1))``, a
-    constant apart), so ``JJ J(J+1)`` comes off; and ``TT [T(T+1) - Tz(Tz+1)]`` for
-    ``TT T-T+``. J and T are rounded to half-integers first; a level whose J (or T) is not
-    one, or whose T was not computed, keeps that term (``Levels.term_shift`` says how much
-    came off). The levels are then sorted by energy, as CoSMo lists them (not on the
-    multi-GPU path, whose eigenvectors stay sharded in the solve's order).
-    """
+    if lev.vectors is None:
+        msg = "TT/JJ terms need the eigenvectors (refused on the multi-GPU path)"
+        raise ValueError(msg)
     shift = np.zeros(len(lev.energies))
-    kept: list[str] = []
     if su.jj:
-        j2 = _good_doubled(lev.spins, lev.basis.m2)
-        ok = j2 >= 0
-        shift[ok] += su.jj * (j2[ok] / 2) * (j2[ok] / 2 + 1)
-        kept += [f"{k + 1} (JJ)" for k in np.flatnonzero(~ok)]
+        shift += su.jj * lev.spins * (lev.spins + 1.0)
     if su.tt:
-        tz2 = su.n_val - su.z_val
-        if lev.isospins is None:
-            kept.append("all (TT: T not computed)")
+        if t_minus_t_plus is None:
+            print(
+                f"# WARNING: T not computed: the energies are of H + {su.tt:g} T-T+",
+                file=sys.stderr,
+            )
         else:
-            t2 = _good_doubled(lev.isospins, tz2)
-            ok = t2 >= 0
-            tz = tz2 / 2
-            shift[ok] += su.tt * ((t2[ok] / 2) * (t2[ok] / 2 + 1) - tz * (tz + 1))
-            kept += [f"{k + 1} (TT)" for k in np.flatnonzero(~ok)]
-    if kept:
-        print(
-            "# WARNING: without a good J or T, these levels keep the term: " + ", ".join(kept),
-            file=sys.stderr,
-        )
-    lev.term_shift = shift
+            shift += su.tt * t_minus_t_plus
     lev.energies = lev.energies - shift
-    if lev.vectors is not None:  # sharded vectors (multi-GPU) stay in the solve's order
-        order = np.argsort(lev.energies, kind="stable")
-        lev.energies, lev.spins, lev.residuals = (
-            lev.energies[order],
-            lev.spins[order],
-            lev.residuals[order],
-        )
-        lev.term_shift, lev.vectors = shift[order], np.ascontiguousarray(lev.vectors[order])
-        if lev.isospins is not None:
-            lev.isospins = lev.isospins[order]
+    order = np.argsort(lev.energies, kind="stable")
+    lev.energies, lev.spins, lev.residuals = (
+        lev.energies[order],
+        lev.spins[order],
+        lev.residuals[order],
+    )
+    lev.term_shift, lev.vectors = shift[order], np.ascontiguousarray(lev.vectors[order])
+    if lev.isospins is not None:
+        lev.isospins = lev.isospins[order]
 
 
 def device(
@@ -588,6 +582,11 @@ def _expectation(
     return backend.to_host(np.einsum("ij,ij->i", v, ov))  # CuPy's einsum for device arrays
 
 
+def _multi_gpu(matvec: str, dim: int) -> bool:
+    """Whether ``_solve_levels`` takes the multi-GPU path (GPU, inside an srun of several tasks)."""
+    return matvec == "gpu" and dim > DENSE_LIMIT and slurm_world()[1] > 1
+
+
 def _solve_levels(
     basis: MBasis,
     inter: MSchemeInteraction,
@@ -600,7 +599,7 @@ def _solve_levels(
     """Diagonalize on the chosen path: dense (small), multi-GPU, one GPU or on the fly (CPU)."""
     nev = min(nev, basis.dim)
     gpu = matvec == "gpu"
-    multi = gpu and basis.dim > DENSE_LIMIT and slurm_world()[1] > 1  # srun, several tasks
+    multi = _multi_gpu(matvec, basis.dim)
     if not multi and (run.checkpoint is not None or run.resume):
         print(
             "# WARNING: --checkpoint and --resume apply to "
