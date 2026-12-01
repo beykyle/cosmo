@@ -64,8 +64,6 @@ def sdi_element(
     J: int,
     T: int,
     strength: float = 1.0,
-    *,
-    orbit_norm: bool = False,
 ) -> float:
     """Surface delta interaction ``<ab; JT|V|cd; JT>`` (CoSMo's ``VDelta``, ``GenerateSDIINT``).
 
@@ -77,9 +75,10 @@ def sdi_element(
             + (-1)^(lb + ld + jb - jd) (1 - (-1)^(J + T + lc + ld))/2
             <ja 1/2 jb -1/2|J 0><jc 1/2 jd -1/2|J 0> ]
 
-    in units of ``strength`` ``A`` (MeV), the same for ``T = 0`` and ``T = 1`` as in CoSMo. CoSMo
-    takes ``d_ab = 1`` for orbits of equal ``l`` and ``j`` (so also for 0s1/2 and 1s1/2); with
-    ``orbit_norm`` only the same orbit counts, the normalization of the pair states.
+    in units of ``strength`` ``A`` (MeV), the same for ``T = 0`` and ``T = 1`` as in CoSMo.
+    ``d_ab`` is 1 for the same orbit only (the normalization of the pair states). CoSMo takes
+    it as 1 for any two orbits of equal ``l`` and ``j`` (0s1/2 and 1s1/2 in spsdpf), which
+    halves those elements; that is a CoSMo defect and is not reproduced.
     """
     orb = space.orbits
     oa, ob, oc, od = orb[a], orb[b], orb[c], orb[d]
@@ -95,9 +94,7 @@ def sdi_element(
         if (ob.l + od.l + (jb - jd) // 2) % 2:
             y = -y
     v = float((ja + 1) * (jb + 1) * (jc + 1) * (jd + 1))
-    same_ab = a == b if orbit_norm else (oa.l, ja) == (ob.l, jb)
-    same_cd = c == d if orbit_norm else (oc.l, jc) == (od.l, jd)
-    v /= (1 + same_ab) * (1 + same_cd)
+    v /= (1 + (a == b)) * (1 + (c == d))
     v = sqrt(v) * (x + y) / (2 * J + 1)
     if (ja + jb + jc + jd) // 2 % 2 == 0:
         v = -v
@@ -106,13 +103,11 @@ def sdi_element(
     return strength * v
 
 
-def sdi_tbme(
-    space: ModelSpace, strength: float = 1.0, *, orbit_norm: bool = False
-) -> dict[JTKey, float]:
+def sdi_tbme(space: ModelSpace, strength: float = 1.0) -> dict[JTKey, float]:
     """Surface delta interaction TBMEs of all canonical keys (``sdi_element``)."""
     out: dict[JTKey, float] = {}
     for key in canonical_keys(space):
-        v = sdi_element(space, *key, strength, orbit_norm=orbit_norm)
+        v = sdi_element(space, *key, strength)
         if v != 0.0:
             out[key] = v
     return out

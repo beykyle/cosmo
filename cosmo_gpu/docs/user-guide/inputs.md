@@ -62,7 +62,9 @@ A CoSMo system file (as written by `cosmoxml`) holds the space, the Hamiltonian 
   Hamiltonian's, as in CoSMo (`Lawson="0"` there switches the term off).
 - CoSMo's formula forces are applied as CoSMo applies them: `Coulomb="x"` adds the
   Coulomb force between protons with $e^2/b = x$ MeV, and `Delta="A"` the surface delta
-  interaction of strength $A$ MeV with CoSMo's normalization. A `<hamiltonian>` without `<file>`
+  interaction of strength $A$ MeV. In spaces with two orbits of equal $l$ and $j$ (0s1/2 and
+  1s1/2 in spsdpf) CoSMo halves some SDI elements; this code does not, so there the levels
+  differ from CoSMo's. A `<hamiltonian>` without `<file>`
   is one of these terms alone (zero single-particle energies).
 - If the file records CoSMo's basis size or energies, they are printed alongside for comparison.
 - CoSMo's `<matrix JJ=...>` and `<matrix TT=...>` terms are applied as CoSMo applies them:

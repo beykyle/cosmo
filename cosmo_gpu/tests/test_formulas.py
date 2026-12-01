@@ -255,12 +255,14 @@ def test_sdi_single_j_t1(name):
 
 
 def test_sdi_normalization_of_same_lj_orbits():
-    """CoSMo halves pairs of equal l and j (0s1/2 1s1/2); ``orbit_norm`` only same orbits."""
+    """Pairs of two orbits of equal l and j (0s1/2 1s1/2) are not normalized like pairs in one
+    orbit: their element is twice the 0s1/2^2 one (same angular factors, even sum of n), while
+    CoSMo's ``VDelta`` gives the same value for both (a CoSMo defect, not reproduced)."""
     space = load_model_space("spsdpf")
     s0, s1 = _pos(space, "0s1"), _pos(space, "1s1")
-    cosmo = sdi_element(space, s0, s1, s0, s1, 0, 1)
-    proper = sdi_element(space, s0, s1, s0, s1, 0, 1, orbit_norm=True)
-    assert proper == pytest.approx(2 * cosmo, abs=1e-14)
+    same = sdi_element(space, s0, s0, s0, s0, 0, 1)
+    assert same != 0.0
+    assert sdi_element(space, s0, s1, s0, s1, 0, 1) == pytest.approx(2 * same, abs=1e-14)
 
 
 # ------------------------------------------------------------------ pairing
