@@ -121,7 +121,8 @@ CoSMo stored (`CoSMo E`, `CoSMo T`). On several GPUs the eigenvectors stay shard
 
 ## `transitions`
 
-$B(E\lambda)$ or $B(M\lambda)$ among the lowest levels, and optionally the static moments.
+$B(E\lambda)$ or $B(M\lambda)$ among the lowest levels, and optionally the static moments;
+or, with `--op GT|F|beta --final`, beta decay to the neighbouring isobar.
 
 ```console
 $ cosmo-gpu transitions 24Mg sd usdb --op E2 --charges 1.5,0.5 --b 1.708 -n 6
@@ -129,10 +130,11 @@ $ cosmo-gpu transitions 20Ne sd usdb --op E2 --b A --wu --moments -n 6
 $ cosmo-gpu transitions 25Mg sd usdb --op M1 --moments -n 6
 ```
 
-`--op E<λ>|M<λ>`
+`--op E<λ>|M<λ>|GT|F|beta`
 : The operator: an electric or magnetic multipole of any $\lambda \ge 1$, e.g. `E2` (default),
   `M1`, `E1`, `E3`, `E4`, `M2`, `M3` (Bohr-Mottelson's single-particle operators, see
-  {doc}`../how-it-works/observables`).
+  {doc}`../how-it-works/observables`); or Gamow-Teller, Fermi, or both (`beta`), which need
+  `--final` (see [Beta decay](#cli-beta-decay)).
 
 `--charges EP,EN`
 : Effective charges of the electric multipoles (default `1.5,0.5`; for E1 the recoil charges
@@ -170,6 +172,56 @@ error. For example, the isovector E1 from the 0ħω ground state of $^{16}$O to 
 
 ```console
 $ cosmo-gpu transitions 16O spsdpf fsu9 --parity 1 --hw 0:0 --final-hw 1:1 --op E1 -n 8
+```
+
+(cli-beta-decay)=
+### Beta decay
+
+```console
+$ cosmo-gpu transitions 20F sd usdb --op beta --final 20Ne -n 3
+$ cosmo-gpu transitions 22Mg sd usdb --op GT --final 22Na -n 10 --quench 0.77
+```
+
+`--final NUCLEUS`
+: The daughter: the same $A$ and $Z \pm 1$. $Z_f = Z_i + 1$ is $\beta^-$ ($n\to p$,
+  $\sum_k \sigma_k t_-(k)$), $Z_f = Z_i - 1$ is $\beta^+$ or electron capture ($p\to n$).
+  Without it, `--op GT|F|beta` is a usage error that names both daughters; an
+  electromagnetic operator takes only the nucleus itself.
+
+`--ga GA`, `--quench Q`
+: $g_A/g_V$ (default 1.27) and the quenching factor of the Gamow-Teller operator (default 1)
+  in $\log ft$. The printed $B(\mathrm{GT})$ is that of the bare $\sigma\tau$.
+
+`--cosmo-logft`
+: With `--op GT` or `F`: print CoSMo's $\log_{10}(6145/(1.27^2 B))$ instead, which CoSMo's
+  `XSHLEMB -ft` writes for any operator, Fermi included (for comparisons only).
+
+The lowest `-n` levels of both nuclei are solved: the daughter at the parity of the initial
+levels (GT and F keep it), in the window `--final-hw` (default `--hw`) and at its own default
+$M$ (`--m2` sets the initial nucleus only). Both level tables are printed as `levels` prints
+them, with $T$, then every pair with $B > 10^{-10}$:
+$B(\mathrm{F}) = |\langle f\Vert\tau\Vert i\rangle|^2/(2J_i+1)$ and
+$B(\mathrm{GT}) = |\langle f\Vert\sigma\tau\Vert i\rangle|^2/(2J_i+1)$ (a free neutron has
+$B(\mathrm{GT}) = 3$, a superallowed $0^+\to0^+$ analog decay $B(\mathrm{F}) = 2$), and
+
+$$
+\log ft = \log_{10}\frac{K}{B(\mathrm{F}) + (g_A/g_V)^2 q^2 B(\mathrm{GT})},\qquad
+K = 2\mathcal{F}t = 6144.48\ \mathrm{s},
+$$
+
+with $\mathcal{F}t = 3072.24$ s of the superallowed Fermi decays {cite:p}`hardytowner2020`.
+`--op GT` and `--op F` print their own $B$ and $\log ft$ (the other strength set to zero).
+No phase-space factor $f$ is computed: half-lives need the decay energies (see
+{ref}`beta-decay-theory`). For example:
+
+```text
+# 20F -> 20Ne (beta-minus, n -> p), B = |<f||O||i>|^2 / (2 J_i + 1)
+# log ft = log10(K / (B(F) + (gA/gV)^2 q^2 B(GT))), K = 6144.48 s, gA/gV = 1.27, q = 1
+#      i -> f                  B(F)          B(GT)     log ft
+   2+(1) -> 2+(1)          0.000000       0.059320     4.8077
+   3+(1) -> 2+(1)          0.000000       0.054635     4.8434
+   3+(1) -> 4+(1)          0.000000       0.014046     5.4333
+   4+(1) -> 4+(1)          0.000000       0.143242     4.4248
 ```
 
 ## `strength`
