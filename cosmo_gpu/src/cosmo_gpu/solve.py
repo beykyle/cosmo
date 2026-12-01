@@ -290,8 +290,8 @@ def _attribute_lawson(
         warnings.warn(
             f"{space.name} has a core: CoSMo applies its Lawson attribute without folding the "
             "core, this code folds it, so the levels will differ from CoSMo's",
-            stacklevel=4,
-        )
+            stacklevel=5,  # the caller of load_interaction or setup_system (via
+        )  # _spec_interaction and build_interaction)
     return with_lawson(inter, space, beta)
 
 
