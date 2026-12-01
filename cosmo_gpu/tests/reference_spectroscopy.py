@@ -34,6 +34,12 @@ from .reference_sf import creation_matrix
 #: Larger ``gpu`` solves go to LAPACK with a warning.
 DENSE_MAX_GPU = 40_000
 DENSE_MAX = 60_000  # about 3 D^2 float64 at the peak: 86 GB plus LAPACK workspace
+#: The J-sector solves use divide and conquer: eigenvector residuals at rounding level (8e-13
+#: on 23Mg sd, D = 13,029), where MRRR (``evr``) leaves 4e-11 and more at larger D, which
+#: reached the stage-6b amplitudes as a 1.2e-9 relative error (25Mg). The full solve stays on
+#: MRRR: its vectors only seed the sectors, and divide and conquer's 2 D^2 workspace overflows
+#: 32-bit LAPACK above D = 32,767 (a segfault at 25Mg, D = 44,133).
+SECTOR_DRIVER = "evd"
 THREEJ_SAFE = 1e-3  # smaller 3j factors go through J+ ladders (division would amplify rounding)
 
 
@@ -93,9 +99,9 @@ def _separate_j(
         for other in present:  # filter: prod (J^2 - J'(J'+1)) / (J(J+1) - J'(J'+1))
             if other != lab:
                 V = (J2.matvec(V) - jj(int(other)) * V) / (jj(int(lab)) - jj(int(other)))
-        lam_g, U = sla.eigh(V @ V.T)  # re-orthonormalize (Loewdin)
+        lam_g, U = sla.eigh(V @ V.T, driver=SECTOR_DRIVER)  # re-orthonormalize (Loewdin)
         V = ((U / np.sqrt(lam_g)).T) @ V
-        e, R = sla.eigh(V @ (H @ V.T))  # H in this J sector
+        e, R = sla.eigh(V @ (H @ V.T), driver=SECTOR_DRIVER)  # H in this J sector
         vectors[g] = R.T @ V
         energies[g] = e
         jsq[g] = jj(int(lab))
