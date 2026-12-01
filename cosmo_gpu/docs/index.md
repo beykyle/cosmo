@@ -56,6 +56,7 @@ tutorials/05-multi-gpu
 
 how-it-works/method
 how-it-works/observables
+how-it-works/interactions
 how-it-works/gpus
 ```
 
