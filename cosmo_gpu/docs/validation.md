@@ -50,6 +50,7 @@ are matched by CoSMo's names ($J^\pi(k)$), and only the pairs CoSMo printed
 | Moments Q, μ | 20Ne, 22Na (also 2M = 2), 24Mg, 25Mg | $2\times10^{-5}$ (E2), $5\times10^{-5}$ (M1) |
 | B(GT), B(F), log ft (GT: CoSMo's; F: CoSMo's + $\log_{10}1.27^2$, its error) | 20F → 20Ne (β⁻, 2M = 0 and 2), 22Mg → 22Na (GT, F), 22Na → 22Ne (β⁺, 2M = 0 and 2) | B $5\times10^{-6}$ relative, log ft $10^{-5}$ |
 | TT and JJ terms | 22Na USDB with CoSMo's `<matrix TT=1>` and `<matrix JJ=0.2>` | $6\times10^{-7}$ MeV, matched by $(J, T)$ |
+| SDI and Coulomb ({doc}`how-it-works/interactions`) | `Delta`: 20Ne (alone, with USDB s.p.), 22Na USDB; `Coulomb`: 18Ne, 20Ne USDB, 20Ne FSU9 1ħω⁻ | $6\times10^{-7}$ MeV |
 | Neutron transfer around 24Mg | PSDPF, 76 states matched by label | $\Delta A^2 \le 2.9\times10^{-4}$, $\Delta E_x \le 5.8$ keV |
 
 In our transfer runs around 24Mg (see {doc}`tutorials/04-mg-transfer`), every sum rule closes

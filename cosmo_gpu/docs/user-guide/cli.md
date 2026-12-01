@@ -60,7 +60,8 @@ subcommands stop with `error: not all requested states converged`.
   and beta decay use the initial nucleus's $A$ for both nuclei). A first line `# --add: H + ...`
   lists the terms. A CoSMo system file sets its own terms and refuses `--add`; `strength` and
   `transfer` refuse `tt` and `jj`. The SDI uses the correct pair normalization, which differs
-  from CoSMo's `Delta` in spaces with two orbits of equal $l$ and $j$.
+  from CoSMo's `Delta` in spaces with two orbits of equal $l$ and $j$. Definitions and
+  conventions: {doc}`../how-it-works/interactions`.
 
 ## Solver options (all subcommands)
 
