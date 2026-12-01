@@ -146,6 +146,9 @@ def _system_for(
     )
 
 
+#: ``--g`` by default: the free-nucleon g factors gl_p, gs_p, gl_n, gs_n.
+FREE_G = "1,5.5857,0,-3.82608"
+
 #: ``--add`` terms: the formula forces (``solve.FormulaTerms``) and CoSMo's TT and JJ.
 ADD_TERMS = ("delta", "coulomb", "pairing", "qq", "tt", "jj")
 
@@ -337,7 +340,7 @@ def _operator(args: argparse.Namespace, space: ModelSpace) -> _Op:
         op = e2(space, ep, en) if lam == 2 else electric(space, lam, ep, en)
         base = "e^2"
     else:
-        glp, gsp, gln, gsn = (float(x) for x in args.g.split(","))
+        glp, gsp, gln, gsn = (float(x) for x in (args.g or FREE_G).split(","))
         op = m1(space, glp, gsp, gln, gsn) if lam == 1 else magnetic(space, lam, glp, gsp, gln, gsn)
         base = "mu_N^2"
     unit = base if power == 0 else f"{base} {'b' if b is None else 'fm'}^{power}"
@@ -490,9 +493,15 @@ def _beta_daughter(args: argparse.Namespace) -> tuple[str, str]:
     return args.final, "n->p" if zf == zi + 1 else "p->n"
 
 
-def _beta_transitions(args: argparse.Namespace) -> int:
-    """``transitions --op GT|F|beta --final DAUGHTER``: B(F), B(GT) and log ft (``beta``)."""
-    for flag, given in (("--wu", args.wu), ("--moments", args.moments), ("--b", args.b)):
+def _beta_only(args: argparse.Namespace) -> None:
+    """Refuse the electromagnetic options, and --ga/--quench with CoSMo's log ft."""
+    for flag, given in (
+        ("--wu", args.wu),
+        ("--moments", args.moments),
+        ("--b", args.b),
+        ("--charges", args.charges is not None),
+        ("--g", args.g is not None),
+    ):
         if given:
             msg = f"{flag} is for electromagnetic operators, not --op {args.op}"
             raise ValueError(msg)
@@ -502,6 +511,16 @@ def _beta_transitions(args: argparse.Namespace) -> int:
             "(CoSMo's Fermi log ft wrongly carries (gA/gV)^2)"
         )
         raise ValueError(msg)
+    if args.cosmo_logft and (args.ga is not None or args.quench is not None):
+        msg = (
+            "--cosmo-logft prints CoSMo's fixed gA/gV = 1.27 without quenching: drop --ga, --quench"
+        )
+        raise ValueError(msg)
+
+
+def _beta_transitions(args: argparse.Namespace) -> int:
+    """``transitions --op GT|F|beta --final DAUGHTER``: B(F), B(GT) and log ft (``beta``)."""
+    _beta_only(args)
     final, direction = _beta_daughter(args)
     ga = GA_GV if args.ga is None else args.ga
     q = 1.0 if args.quench is None else args.quench
@@ -576,6 +595,13 @@ def _cmd_transitions(args: argparse.Namespace) -> int:
     if args.op in BETA_OPS:
         return _beta_transitions(args)
     _electromagnetic_only(args)
+    kind, lam = args.op[0], int(args.op[1:])
+    if args.final_hw is not None and (-1) ** (lam + (kind == "M")) > 0:
+        msg = (
+            f"--final-hw is the window of the other parity (a parity-changing operator) or of a "
+            f"beta-decay daughter; {args.op} keeps the parity and the nucleus: use --hw"
+        )
+        raise ValueError(msg)
     if args.moments and args.op not in ("E2", "M1"):
         msg = f"--moments: Q (E2) or mu (M1), not {args.op}"
         raise ValueError(msg)
@@ -1062,9 +1088,9 @@ def _operator_command_args(p: argparse.ArgumentParser, adv: Group) -> None:
     )
     p.add_argument(
         "--g",
-        default="1,5.5857,0,-3.82608",
+        default=None,
         metavar="GLP,GSP,GLN,GSN",
-        help="M g factors gl_p,gs_p,gl_n,gs_n (default free nucleons)",
+        help=f"M g factors gl_p,gs_p,gl_n,gs_n (default free nucleons, {FREE_G})",
     )
     p.add_argument(
         "--b",

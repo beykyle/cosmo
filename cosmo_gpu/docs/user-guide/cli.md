@@ -56,9 +56,11 @@ subcommands stop with `error: not all requested states converged`.
   | `tt`, `jj` | $TT\,T_-T_+$, $JJ\,J^2$, their expectation values subtracted per level (CoSMo's) | $TT$, $JJ$ |
 
   For example `cosmo-gpu levels 20Ne sd none --add qq=1` gives Elliott's SU(3) band, and
-  `--add coulomb` adds the Coulomb force with $b$ from CoSMo's $\hbar\omega(A)$ (`transfer`
-  and beta decay use the initial nucleus's $A$ for both nuclei). A first line `# --add: H + ...`
-  lists the terms. A CoSMo system file sets its own terms and refuses `--add`; `strength`,
+  `--add coulomb` adds the Coulomb force with $b$ from CoSMo's $\hbar\omega(A)$. `transfer`
+  and beta decay (`--final`) take $b$ from the initial nucleus's $A$ for both nuclei, so the
+  two are solved with one Hamiltonian; give `--add coulomb=VALUE` ($e^2/b$ in MeV) to choose
+  it explicitly. A first line `# --add: H + ...` lists the terms. A CoSMo system file sets
+  its own terms and refuses `--add`; `strength`,
   `transfer` and multi-GPU runs (whose eigenvectors stay sharded) refuse `tt` and `jj`. The
   SDI uses the correct pair normalization, which differs from CoSMo's `Delta` in spaces with
   two orbits of equal $l$ and $j$. Definitions and conventions:
@@ -164,6 +166,8 @@ $ cosmo-gpu transitions 25Mg sd usdb --op M1 --moments -n 6
 
 `--g GLP,GSP,GLN,GSN`
 : g factors of the magnetic multipoles (default free nucleons, `1,5.5857,0,-3.82608`).
+  `--charges` and `--g` are for the electromagnetic operators; with `--op GT|F|beta` they
+  are usage errors.
 
 `--b B|A`
 : Oscillator length in fm, or `A` for CoSMo's
@@ -183,7 +187,9 @@ $ cosmo-gpu transitions 25Mg sd usdb --op M1 --moments -n 6
   CoSMo's `<moment>` values.
 
 `--final-hw MIN:MAX`
-: For a parity-changing operator: the truncation of the other parity (default `--hw`).
+: For a parity-changing operator: the truncation of the other parity (default `--hw`); for
+  beta decay, that of the daughter. With an operator that keeps the parity it would do
+  nothing and is a usage error.
 
 $B(\lambda;\,i\to f) = |\langle f\Vert T^\lambda\Vert i\rangle|^2/(2J_i+1)$.
 
@@ -217,7 +223,8 @@ $ cosmo-gpu transitions 22Mg sd usdb --op GT --final 22Na -n 10 --quench 0.77
 `--cosmo-logft`
 : With `--op GT`: print CoSMo's $\log_{10}(6145/(1.27^2 B))$ instead (`XSHLEMB -ft`; for
   comparisons only). CoSMo writes the same formula for Fermi, where $(g_A/g_V)^2$ does not
-  belong; `--op F --cosmo-logft` is refused.
+  belong; `--op F --cosmo-logft` is refused, as are `--ga` and `--quench` with it (CoSMo's
+  formula fixes $g_A/g_V = 1.27$, unquenched).
 
 The lowest `-n` levels of both nuclei are solved: the daughter at the parity of the initial
 levels (GT and F keep it), in the window `--final-hw` (default `--hw`) and at its own default
