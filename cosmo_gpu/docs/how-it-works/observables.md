@@ -161,7 +161,8 @@ and $2T = \sqrt{4\langle T_-T_+\rangle + 2T_z(2T_z+2) + 1} - 1$, as CoSMo comput
 Computing it costs one extra operator-table build per solve, of the pn term only (no pp or
 nn terms), which is small next to the Hamiltonian's, and one application to the eigenvectors;
 if those tables do not fit in memory, $T$ is skipped with a warning and the levels are printed
-without it (a TT term then stays in the energies, also with a warning). The multi-GPU path,
+without it (a TT term then stays in the energies, also with a warning, and the header says
+`TT not subtracted: T could not be computed`). The multi-GPU path,
 whose eigenvectors stay sharded, does not compute $T$.
 
 $T$ is a good quantum number only when both the Hamiltonian and the basis respect isospin: an

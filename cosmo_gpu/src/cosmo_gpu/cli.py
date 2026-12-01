@@ -278,15 +278,8 @@ def _print_levels(
         source = f"{nucleus} {args.space} {args.hamiltonian}"
     print(f"# {source}  2M={b.m2} parity={sign}")
     print(f"# truncation {trunc}")
-    if system is not None:
-        terms = _spec_terms(system.hamiltonian, None)
-        if terms:
-            print(f"# H + {', '.join(terms.describe())} MeV (the file's Coulomb and Delta)")
-    if lev.term_shift is not None and system is not None:
-        print(
-            f"# H + {system.tt:g} T-T+ + {system.jj:g} J^2 solved (CoSMo's TT, JJ); the terms "
-            "are subtracted per level"
-        )
+    for line in _term_lines(system, lev):
+        print(line)
     dim_note = ""
     if system is not None and system.cosmo_dimension is not None:
         same = "matches" if system.cosmo_dimension == b.dim else "DIFFERS FROM"
@@ -311,6 +304,24 @@ def _print_levels(
             col = f" {cosmo[i].energy:11.3f} {'?' if t2 is None else _j_label(t2):>7}"
         col += f" {lev.n_cm[i]:8.4f}" if lev.n_cm is not None else ""
         print(f"  {i + 1:>3} {e:14.6f} {ex:10.4f} {_format_j(j) + sign:>6}{t_col} {r:10.2e}{col}")
+
+
+def _term_lines(system: CosmoSystem | None, lev: Levels) -> list[str]:
+    """Header lines of a system file's terms and of CoSMo's TT and JJ (subtracted or not)."""
+    out = []
+    if system is not None:
+        terms = _spec_terms(system.hamiltonian, None)
+        if terms:
+            out.append(f"# H + {', '.join(terms.describe())} MeV (the file's Coulomb and Delta)")
+        if lev.term_shift is not None:
+            if lev.tt_kept:
+                sub = "; JJ subtracted per level" if system.jj else ""
+            else:
+                sub = "; the terms are subtracted per level"
+            out.append(f"# H + {system.tt:g} T-T+ + {system.jj:g} J^2 solved (CoSMo's TT, JJ){sub}")
+    if lev.tt_kept:
+        out.append("# TT not subtracted: T could not be computed; the energies keep TT <T-T+>")
+    return out
 
 
 @dataclass(frozen=True)
