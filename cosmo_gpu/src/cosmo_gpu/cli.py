@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -33,9 +35,12 @@ from cosmo_gpu.operators import (
     State,
     Tensor,
     e2,
+    electric,
     expectation,
     m1,
+    magnetic,
     number,
+    static_moment,
     tensor_operator,
     transition_strength,
 )
@@ -61,6 +66,7 @@ from cosmo_gpu.solve import (
 )
 from cosmo_gpu.strength import lanczos_strength
 from cosmo_gpu.truncation import parse_hw
+from cosmo_gpu.units import b_power, oscillator_length, recoil_charges, weisskopf
 
 
 def _j_label(j2: int) -> str:
@@ -93,16 +99,18 @@ def _system_for(
     parity: int | None = None,
     final: bool = False,
     system: CosmoSystem | None = None,
+    hw: tuple[int, int] | None = None,
 ) -> SystemSetup:
     """Set up ``nucleus`` (or a CoSMo ``system``) with the command's options.
 
     ``final`` marks the A +- 1 nucleus of transfer, whose window is ``--final-hw`` when
     given and whose 2M is whichever of ``--m2`` +- 1 has the smaller |M| (one nucleon connects
     the two bases either way; the smaller |M| keeps the most final J, since a basis at M lacks
-    every J < |M|).
+    every J < |M|). ``hw`` (else ``--hw``) is the window of a same-nucleus system of the other
+    parity (``transitions`` with a parity-changing operator).
     """
     m2 = args.m2
-    hw = args.hw
+    hw = hw or args.hw
     if final:
         m2 = None if args.m2 is None else min(args.m2 + 1, args.m2 - 1, key=lambda x: (abs(x), -x))
         hw = args.final_hw or args.hw
@@ -203,14 +211,39 @@ def _print_levels(args: argparse.Namespace, system: CosmoSystem | None, lev: Lev
         print(f"  {i + 1:>3} {e:14.6f} {ex:10.4f} {_format_j(j) + sign:>6}{t_col} {r:10.2e}{col}")
 
 
-def _operator(args: argparse.Namespace, space: ModelSpace) -> tuple[Tensor, float, str]:
+@dataclass(frozen=True)
+class _Op:
+    """``--op`` with its units: B in oscillator units times ``scale`` is in ``unit``."""
+
+    tensor: Tensor
+    kind: str  # "E" or "M"
+    lam: int
+    scale: float
+    unit: str
+    b: float | None  # oscillator length in fm, None for oscillator units
+    a: int  # mass number of the nucleus (Weisskopf units)
+
+
+def _operator(args: argparse.Namespace, space: ModelSpace) -> _Op:
     """Return ``--op`` with its charges or g factors, the scale of its B and the B unit."""
-    if args.op == "E2":
-        ep, en = (float(x) for x in args.charges.split(","))
-        unit = "e^2 b^4" if args.b == 1.0 else "e^2 fm^4"
-        return e2(space, ep, en), args.b**4, unit
-    glp, gsp, gln, gsn = (float(x) for x in args.g.split(","))
-    return m1(space, glp, gsp, gln, gsn), 1.0, "mu_N^2"
+    kind, lam = args.op[0], int(args.op[1:])
+    z, n = parse_nucleus(args.nucleus)
+    b = oscillator_length(z + n) if args.b == "A" else args.b
+    power = b_power(kind, lam)
+    if kind == "E":
+        if args.charges is None:
+            ep, en = recoil_charges(z, n) if lam == 1 else (1.5, 0.5)
+        else:
+            ep, en = (float(x) for x in args.charges.split(","))
+        op = e2(space, ep, en) if lam == 2 else electric(space, lam, ep, en)
+        base = "e^2"
+    else:
+        glp, gsp, gln, gsn = (float(x) for x in args.g.split(","))
+        op = m1(space, glp, gsp, gln, gsn) if lam == 1 else magnetic(space, lam, glp, gsp, gln, gsn)
+        base = "mu_N^2"
+    unit = base if power == 0 else f"{base} {'b' if b is None else 'fm'}^{power}"
+    scale = 1.0 if b is None else b**power
+    return _Op(op, kind, lam, scale, unit, b, z + n)
 
 
 def _label(s: State, k: int, states: list[State], parity: int) -> str:
@@ -227,39 +260,139 @@ def _states_or_report(lev: Levels) -> list[State] | None:
         return None
 
 
+def _no_penalty_terms(su: SystemSetup, command: str) -> None:
+    """Refuse CoSMo's TT/JJ terms where energies come from H with them (strength, transfer)."""
+    if su.tt or su.jj:
+        msg = (
+            f"{command} prints energies of H itself: a system with CoSMo's TT/JJ terms "
+            f"(TT = {su.tt:g}, JJ = {su.jj:g}) would shift its peaks; remove them"
+        )
+        raise ValueError(msg)
+
+
 def _levels_and_operator(
-    args: argparse.Namespace,
-) -> tuple[Levels, list[State], tuple[Tensor, float, str]] | None:
+    args: argparse.Namespace, command: str
+) -> tuple[Levels, list[State], _Op] | None:
     """Solve the nucleus and build ``--op`` (transitions, strength); None after a report."""
     su = _system_for(args, args.nucleus)
-    lev = solve_system(su, args.nev, args.matvec, _solver_options(args))
+    if command == "strength":
+        _no_penalty_terms(su, command)
     op = _operator(args, su.space)
+    if command == "strength" and op.tensor.parity < 0:
+        msg = f"strength from the ground state needs a parity-conserving operator, not {args.op}"
+        raise ValueError(msg)
+    lev = solve_system(su, args.nev, args.matvec, _solver_options(args))
     states = _states_or_report(lev)
     return None if states is None else (lev, states, op)
 
 
+def _other_parity(args: argparse.Namespace, lev: Levels) -> tuple[Levels, list[State]] | None:
+    """Solve the nucleus at the other parity (a parity-changing operator); None after a report.
+
+    ``--final-hw`` (else ``--hw``) is its window. Transitions to another nucleus can pass
+    that nucleus's levels to ``_print_pairs`` the same way.
+    """
+    parity = -lev.basis.parity
+    try:
+        su = _system_for(args, args.nucleus, parity, hw=args.final_hw)
+    except ValueError as err:
+        if "basis is empty" not in str(err):
+            raise
+        sign = "+" if parity > 0 else "-"
+        msg = f"{args.op} changes parity: no states of parity {sign} in this space and window"
+        raise ValueError(msg) from err
+    lf = solve_system(su, args.nev, args.matvec, _solver_options(args))
+    states = _states_or_report(lf)
+    return None if states is None else (lf, states)
+
+
+def _print_pairs(
+    op: _Op,
+    initial: tuple[Levels, list[State]],
+    final: tuple[Levels, list[State]],
+    cache: MatrixCache,
+    wu: bool = False,
+) -> None:
+    """Print B for every initial and final state the operator connects (in that order).
+
+    Same-nucleus transitions pass the same levels twice; a parity-changing operator passes
+    the other parity as the final levels (and again with the roles swapped).
+    """
+    (li, si), (lf, sf) = initial, final
+    unit_w = weisskopf(op.kind, op.lam, op.a)
+    for a, st_i in enumerate(si):
+        for b, st_f in enumerate(sf):
+            bval = transition_strength(op.tensor, st_i, st_f, cache) * op.scale
+            if bval > 0.0:
+                lab_i = _label(st_i, a, si, li.basis.parity)
+                lab_f = _label(st_f, b, sf, lf.basis.parity)
+                line = f"{lab_i:>8} -> {lab_f:<8} {bval:14.6f}"
+                if wu:
+                    line += f" {bval / unit_w:12.4f}"
+                print(line)
+
+
+def _print_moments(op: _Op, lev: Levels, states: list[State]) -> None:
+    """Print static moments: Q (E2) in e b^2 or e fm^2, mu (M1) in mu_N (as CoSMo's).
+
+    ``Q = sqrt(16 pi / 5) <J J|E2_0|J J>``, ``mu = sqrt(4 pi / 3) <J J|M1_0|J J>``
+    (Bohr-Mottelson 3-30, 3-40); states with 2J < k, whose moment vanishes, are skipped.
+    """
+    if op.kind == "E":
+        name, factor = "Q", math.sqrt(16 * math.pi / 5)
+        unit = f"e {'b' if op.b is None else 'fm'}^2"
+        factor *= 1.0 if op.b is None else op.b**2
+    else:
+        name, factor, unit = "mu", math.sqrt(4 * math.pi / 3), "mu_N"
+    cache = MatrixCache()
+    print(f"# static moments {name} = <J M=J|{op.kind}{op.lam}_0|J M=J> x {factor:.6f}, {unit}")
+    for a, st in enumerate(states):
+        if st.j2 >= op.tensor.k2 // 2:  # zero below J = k/2
+            val = static_moment(op.tensor, st, cache) * factor
+            print(f"{_label(st, a, states, lev.basis.parity):>8} {name:>3} {val:14.6f}")
+
+
 def _cmd_transitions(args: argparse.Namespace) -> int:
-    got = _levels_and_operator(args)
+    if args.moments and args.op not in ("E2", "M1"):
+        msg = f"--moments: Q (E2) or mu (M1), not {args.op}"
+        raise ValueError(msg)
+    if args.wu and args.b is None and b_power(args.op[0], int(args.op[1:])) > 0:
+        msg = "--wu needs fm units: give --b (in fm, or A for CoSMo's hbar omega)"
+        raise ValueError(msg)
+    got = _levels_and_operator(args, "transitions")
     if got is None:
         return 1
-    lev, states, (op, scale, unit) = got
+    lev, states, op = got
     cache = MatrixCache()
-    print(f"# {args.nucleus} B({args.op}) in {unit}, i -> f among the lowest {len(states)} levels")
-    for a, si in enumerate(states):
-        for b, sf_ in enumerate(states):
-            bval = transition_strength(op, si, sf_, cache) * scale
-            if bval > 0.0:
-                li = _label(si, a, states, lev.basis.parity)
-                lf = _label(sf_, b, states, lev.basis.parity)
-                print(f"{li:>8} -> {lf:<8} {bval:14.6f}")
+    if op.tensor.parity > 0:
+        n = len(states)
+        print(f"# {args.nucleus} B({args.op}) in {op.unit}, i -> f among the lowest {n} levels")
+        pairs = [((lev, states), (lev, states))]
+    else:
+        other = _other_parity(args, lev)
+        if other is None:
+            return 1
+        print(
+            f"# {args.nucleus} B({args.op}) in {op.unit}, i -> f among the lowest {args.nev} "
+            "levels of each parity"
+        )
+        pairs = [((lev, states), other), (other, (lev, states))]
+    if args.wu:
+        unit_w = weisskopf(op.kind, op.lam, op.a)
+        print(f"# last column: B in Weisskopf units, B_W = {unit_w:.6g} {op.unit} (A = {op.a})")
+    for ini, fin in pairs:
+        _print_pairs(op, ini, fin, cache, args.wu)
+    if args.moments:
+        _print_moments(op, lev, states)
     return 0
 
 
 def _cmd_strength(args: argparse.Namespace) -> int:
-    got = _levels_and_operator(args)
+    got = _levels_and_operator(args, "strength")
     if got is None:
         return 1
-    lev, states, (op, scale, unit) = got
+    lev, states, spec = got
+    op, scale, unit = spec.tensor, spec.scale, spec.unit
     g = states[0]
     pivot = tensor_operator(op, 0, lev.basis, lev.basis) @ g.vector
     st = lanczos_strength(
@@ -320,9 +453,9 @@ def _cmd_transfer(args: argparse.Namespace) -> int:
         msg = f"the final nucleus {args.final} must differ from {args.nucleus} by one nucleon"
         raise ValueError(msg)
     proton, add = dz != 0, dz + dn > 0
-    li = solve_system(
-        _system_for(args, args.nucleus), args.initial, args.matvec, _solver_options(args)
-    )
+    su_i = _system_for(args, args.nucleus)
+    _no_penalty_terms(su_i, "transfer")
+    li = solve_system(su_i, args.initial, args.matvec, _solver_options(args))
     si = _states_or_report(li)
     if si is None:
         return 1
@@ -342,6 +475,7 @@ def _cmd_transfer(args: argparse.Namespace) -> int:
                 raise
             print(f"# final parity {par:+d}: {err}")
             continue
+        _no_penalty_terms(su, "transfer")
         # the final nucleus is solved only for resolved states; its H is then reused
         lf = (
             solve_system(su, args.resolved, args.matvec, _solver_options(args))
@@ -528,6 +662,29 @@ def _nonnegative(text: str) -> int:
     return _count(text, 0, "non-negative")
 
 
+def _multipole(text: str) -> str:
+    """Return ``--op`` as E<lambda> or M<lambda> with lambda >= 1 (an argparse type)."""
+    t = text.strip()
+    if len(t) >= 2 and t[0] in "EM" and t[1:].isdigit() and int(t[1:]) >= 1:
+        return f"{t[0]}{int(t[1:])}"
+    msg = f"expected E<lambda> or M<lambda> with lambda >= 1 (e.g. E2, M1, E1, M3), not {text!r}"
+    raise argparse.ArgumentTypeError(msg)
+
+
+def _length(text: str) -> float | str:
+    """Return ``--b``: a positive length in fm, or "A" (an argparse type)."""
+    if text.strip() == "A":
+        return "A"
+    try:
+        b = float(text)
+    except ValueError:
+        b = 0.0
+    if not b > 0.0 or not math.isfinite(b):
+        msg = f"expected a positive length in fm or A, not {text!r}"
+        raise argparse.ArgumentTypeError(msg)
+    return b
+
+
 def _gpu_counts(text: str) -> list[int]:
     """Return ``plan --gpus``'s comma-separated positive counts, sorted, without repeats."""
     try:
@@ -635,16 +792,33 @@ def _operator_command_args(p: argparse.ArgumentParser, adv: Group) -> None:
     _system_args(p, adv)
     _nev_arg(p)
     _solver_args(p, adv)
-    p.add_argument("--op", choices=("E2", "M1"), default="E2")
     p.add_argument(
-        "--charges", default="1.5,0.5", help="E2 effective charges e_p,e_n (default 1.5,0.5)"
+        "--op",
+        type=_multipole,
+        default="E2",
+        metavar="{E,M}LAMBDA",
+        help="electric or magnetic multipole, e.g. E2 (default), M1, E1, M3",
+    )
+    p.add_argument(
+        "--charges",
+        default=None,
+        metavar="EP,EN",
+        help="E effective charges e_p,e_n (default 1.5,0.5; E1: recoil N/A,-Z/A)",
     )
     p.add_argument(
         "--g",
         default="1,5.5857,0,-3.82608",
-        help="M1 g factors gl_p,gs_p,gl_n,gs_n (default free nucleons)",
+        metavar="GLP,GSP,GLN,GSN",
+        help="M g factors gl_p,gs_p,gl_n,gs_n (default free nucleons)",
     )
-    p.add_argument("--b", type=float, default=1.0, help="oscillator length in fm (E2 units)")
+    p.add_argument(
+        "--b",
+        type=_length,
+        default=None,
+        metavar="FM|A",
+        help="oscillator length in fm, or A for CoSMo's hbar omega = 45 A^-1/3 - 25 A^-2/3 "
+        "(default: B in units of b)",
+    )
 
 
 def _output_args(p: argparse.ArgumentParser) -> None:
@@ -734,8 +908,18 @@ def _build_parser() -> argparse.ArgumentParser:
     _solver_args(lv, adv)
     _output_args(lv)
 
-    about = "B(E2) or B(M1) among the lowest levels"
-    _operator_command_args(*command("transitions", _cmd_transitions, about, None))
+    about = "B(E lambda) or B(M lambda) among the lowest levels"
+    tn, adv = command("transitions", _cmd_transitions, about, None)
+    _operator_command_args(tn, adv)
+    tn.add_argument("--wu", action="store_true", help="add B in Weisskopf units (needs --b)")
+    tn.add_argument("--moments", action="store_true", help="add static moments: Q (E2) or mu (M1)")
+    tn.add_argument(
+        "--final-hw",
+        type=parse_hw,
+        default=None,
+        metavar="MIN:MAX",
+        help="window of the other parity for a parity-changing operator (default: --hw)",
+    )
 
     about = "one-nucleon addition or removal strength, resolved and as strength functions"
     tr, adv = command("transfer", _cmd_transfer, about, "initial nucleus (A)")

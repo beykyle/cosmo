@@ -6,12 +6,57 @@ strength functions from them, all with the same table machinery as the Hamiltoni
 ## Transitions and spectroscopic factors
 
 `transitions` computes reduced matrix elements between converged states,
-$B(k;\,i\to f) = |\langle f\Vert T^k\Vert i\rangle|^2/(2J_i+1)$ for E2 and M1. `transfer`
+$B(k;\,i\to f) = |\langle f\Vert T^k\Vert i\rangle|^2/(2J_i+1)$ for the multipoles below. `transfer`
 prints the spectroscopic factor
 $S = |\langle f\Vert a^\dagger_j\Vert i\rangle|^2/(2J_f+1)$ of every resolved final state
 for adding a nucleon in orbit $j$ (for removal, $S$ is that of adding it to the final state).
 Conventions: $j = l + s$, oscillator radial functions positive at the origin, Edmonds'
 Wigner-Eckart theorem (as KSHELL).
+
+## Electromagnetic multipoles and units
+
+The operators are the single-particle multipoles of Bohr and Mottelson
+{cite:p}`bohrmottelson1969` (Vol. I, Eqs. 3C-33 and 3C-36), as in CoSMo:
+
+$$
+\mathcal{M}(E\lambda,\mu) = e\, r^\lambda Y_{\lambda\mu}, \qquad
+\mathcal{M}(M\lambda,\mu) = \mu_N \Big(g_s \mathbf{s} + \frac{2 g_l}{\lambda+1}\mathbf{l}\Big)
+\cdot \nabla\big(r^\lambda Y_{\lambda\mu}\big),
+$$
+
+with effective charges $e_p, e_n$ (`--charges`) and g factors (`--g`). With
+$\nabla(r^\lambda Y_{\lambda\mu}) = \sqrt{\lambda(2\lambda+1)}\, r^{\lambda-1}
+[Y_{\lambda-1}\otimes \mathbf{e}]^\lambda_\mu$ the magnetic operator is
+$\sqrt{\lambda(2\lambda+1)}\, r^{\lambda-1} [Y_{\lambda-1}\otimes \mathbf{V}]^\lambda_\mu$,
+$\mathbf{V} = g_s\mathbf{s} + 2g_l\mathbf{l}/(\lambda+1)$; for $\lambda = 1$ it is
+$\sqrt{3/4\pi}\,(g_l\mathbf{l} + g_s\mathbf{s})$. Both are built in the m-scheme from
+Clebsch-Gordan sums, and the tests check their single-particle reduced matrix elements
+against the closed forms (Bohr-Mottelson 3C-33, 3C-37) as CoSMo codes them, for every
+orbit pair of the `sd`, `fp` and `psd` spaces. E$\lambda$ has parity $(-1)^\lambda$,
+M$\lambda$ $(-1)^{\lambda+1}$. The E1 default charges are the recoil charges
+$e_p = N/A$, $e_n = -Z/A$, which remove the centre-of-mass part of the dipole.
+
+Radial integrals are oscillator integrals with $b = 1$, so $B$ comes out in
+$e^2 b^{2\lambda}$ (E) and $\mu_N^2 b^{2\lambda-2}$ (M). `--b` multiplies by
+$b^{2\lambda}$ or $b^{2\lambda-2}$; `--b A` takes CoSMo's oscillator length,
+$\hbar\omega = 45A^{-1/3} - 25A^{-2/3}$ MeV, $b^2 = (\hbar c)^2/(\hbar\omega\, m_N)$ with
+$\hbar c = 197.327053$ MeV fm and $m_N = 938.9186945$ MeV (CoSMo's constants, so the values
+equal CoSMo's `Bu`). Weisskopf units (`--wu`) are CoSMo's:
+$B_W(E\lambda) = 1.2^{2\lambda} \big(\frac{3}{\lambda+3}\big)^2 A^{2\lambda/3}/4\pi$
+$e^2\mathrm{fm}^{2\lambda}$ and
+$B_W(M\lambda) = \frac{10}{\pi} 1.2^{2\lambda-2} \big(\frac{3}{\lambda+3}\big)^2
+A^{(2\lambda-2)/3}$ $\mu_N^2\mathrm{fm}^{2\lambda-2}$.
+
+Static moments come from the stretched state, $\langle J J|T^k_0|J J\rangle =
+\begin{pmatrix} J & k & J\\ -J & 0 & J\end{pmatrix}\langle J\Vert T^k\Vert J\rangle$:
+$Q = \sqrt{16\pi/5}\,\langle JJ|\mathcal{M}(E2,0)|JJ\rangle$ and
+$\mu = \sqrt{4\pi/3}\,\langle JJ|\mathcal{M}(M1,0)|JJ\rangle$ (Bohr-Mottelson 3-30, 3-40).
+They match CoSMo's `<moment>` values for the `sd` test nuclei.
+
+Radial functions are positive at the origin, as CoSMo's default. Between two shells of
+different $n$ the sign of a radial integral depends on that choice; it does not change a
+single-shell $B$, but it does change the interference of cross-shell terms (E1, E3, M2
+between major shells), which a comparison with another code must keep in mind.
 
 ## Strength functions
 

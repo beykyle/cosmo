@@ -350,3 +350,118 @@ def test_levels_report_from_rank_0_of_slurm_world(monkeypatch, capsys):
     monkeypatch.delenv("SLURM_STEP_NUM_TASKS", raising=False)
     assert main(["levels", "20Ne", "sd", "usdb", "-n", "2"]) == 0
     assert len([x for x in capsys.readouterr().out.splitlines() if not x.startswith("#")]) == 2
+
+
+def _b_values(out: str) -> dict[str, list[float]]:
+    """``transitions`` lines as {"i -> f": [B, (W.u.)]}."""
+    rows = {}
+    for x in out.splitlines():
+        if " -> " in x and not x.startswith("#"):
+            left, right = x.split(" -> ")
+            parts = right.split()
+            rows[f"{left.strip()} -> {parts[0]}"] = [float(v) for v in parts[1:]]
+    return rows
+
+
+@pytest.mark.parametrize(("op", "unit"), [("E4", "e^2 b^8"), ("M3", "mu_N^2 b^4")])
+def test_transitions_take_any_multipole(op: str, unit: str, capsys: pytest.CaptureFixture[str]):
+    from cosmo_gpu.operators import MatrixCache, electric, magnetic, transition_strength
+
+    assert main(["transitions", "20Ne", "sd", "usdb", "--op", op, "-n", "3"]) == 0
+    out = capsys.readouterr().out
+    assert f"B({op}) in {unit}" in out
+    states = compute_levels("20Ne", "sd", "usdb", 3).states()
+    space = states[0].basis.space
+    if op == "E4":
+        t = electric(space, 4, 1.5, 0.5)
+    else:
+        t = magnetic(space, 3, 1.0, 5.5857, 0.0, -3.82608)
+    want = transition_strength(t, states[1], states[2], MatrixCache())  # 2+(1) -> 4+(1)
+    assert _b_values(out)["2+(1) -> 4+(1)"][0] == pytest.approx(want, abs=2e-6)
+
+
+def test_transitions_b_a_and_weisskopf_units(capsys: pytest.CaptureFixture[str]):
+    """--b A: B in e^2 fm^4 with CoSMo's b(A); --wu: B / B_W in the last column."""
+    from cosmo_gpu.units import oscillator_length, weisskopf
+
+    assert main(["transitions", "20Ne", "sd", "usdb", "-n", "3"]) == 0
+    osc = _b_values(capsys.readouterr().out)
+    assert main(["transitions", "20Ne", "sd", "usdb", "-n", "3", "--b", "A", "--wu"]) == 0
+    out = capsys.readouterr().out
+    assert "B(E2) in e^2 fm^4" in out
+    fm = _b_values(out)
+    b4 = oscillator_length(20) ** 4
+    for key, (b,) in osc.items():
+        assert fm[key][0] == pytest.approx(b * b4, rel=1e-6, abs=1e-6)
+        assert fm[key][1] == pytest.approx(fm[key][0] / weisskopf("E", 2, 20), abs=1e-4)
+
+
+def test_transitions_moments(capsys: pytest.CaptureFixture[str]):
+    """--moments: Q of 20Ne 2+(1) as CoSMo's -5.01882 e b^2 (tests/data/cosmo_ops/20Ne_E2.xml)."""
+    assert main(["transitions", "20Ne", "sd", "usdb", "-n", "2", "--moments"]) == 0
+    out = capsys.readouterr().out
+    line = next(x for x in out.splitlines() if " Q " in x and not x.startswith("#"))
+    assert line.split()[0] == "2+(1)"
+    assert float(line.split()[-1]) == pytest.approx(-5.01882, abs=3e-4)  # float32 vs 64 input
+
+
+def test_transitions_e1_across_parity(capsys: pytest.CaptureFixture[str]):
+    """E1 reaches the other parity of the same nucleus; its default charges are the recoil
+    charges N/A, -Z/A; i -> f and f -> i differ by (2J_f + 1) / (2J_i + 1)."""
+    argv = ["transitions", "16O", "spsdpf", "fsu9", "--parity", "1", "--hw", "0:0"]
+    argv += ["--final-hw", "1:1", "--op", "E1", "-n", "8"]
+    assert main(argv) == 0
+    out = capsys.readouterr().out
+    assert "lowest 8 levels of each parity" in out
+    rows = _b_values(out)
+    up, down = rows["0+(1) -> 1-(2)"][0], rows["1-(2) -> 0+(1)"][0]  # 1-(2): T = 1
+    assert up > 1e-2
+    assert up == pytest.approx(3 * down, abs=2e-6)
+    assert main([*argv, "--charges", "0.5,-0.5"]) == 0
+    assert _b_values(capsys.readouterr().out) == rows
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["--op", "E0"], "E<lambda> or M<lambda>"),
+        (["--op", "X2"], "E<lambda> or M<lambda>"),
+        (["--op", "M"], "E<lambda> or M<lambda>"),
+        (["--b", "-1"], "positive length"),
+        (["--b", "B"], "positive length"),
+        (["--wu"], "--wu needs fm units"),
+        (["--op", "E1"], "E1 changes parity: no states of parity -"),
+        (["--op", "M3", "--moments"], "--moments: Q (E2) or mu (M1)"),
+    ],
+)
+def test_transitions_usage_errors(argv: list[str], message: str, capsys):
+    with pytest.raises(SystemExit) as e:
+        main(["transitions", "20Ne", "sd", "usdb", "-n", "2", *argv])
+    assert e.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+def test_strength_refuses_a_parity_changing_operator(capsys: pytest.CaptureFixture[str]):
+    with pytest.raises(SystemExit) as e:
+        main(["strength", "20Ne", "sd", "usdb", "--op", "E3"])
+    assert e.value.code == 2
+    assert "parity-conserving" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["strength", "20Ne", "sd", "usdb"], ["transfer", "20Ne", "21Ne", "sd", "usdb"]],
+)
+def test_strength_and_transfer_refuse_tt_jj_terms(argv: list[str], monkeypatch, capsys):
+    """Their energies are those of H: CoSMo's TT/JJ terms would shift every peak."""
+    from cosmo_gpu import cli
+    from cosmo_gpu.solve import setup_system
+
+    def with_tt(*args, **kw):
+        return setup_system(*args, **kw, tt=1.0)
+
+    monkeypatch.setattr(cli, "setup_system", with_tt)
+    with pytest.raises(SystemExit) as e:
+        main(argv)
+    assert e.value.code == 2
+    assert "TT/JJ terms" in capsys.readouterr().err
