@@ -17,17 +17,27 @@ from cosmo_gpu.operators import (
     State,
     coupled_density,
     e2,
+    electric,
     expectation,
+    fermi,
     gamow_teller,
     ho_radial,
     m1,
+    magnetic,
     number,
+    static_moment,
+    tensor_operator,
     tensor_rme,
     transition_strength,
 )
 
 from .reference import hamiltonian_csr, j_expectation, jplus_csr
-from .reference_operators import sp_reduced, total_strength
+from .reference_operators import (
+    electric_sp_reduced,
+    magnetic_sp_reduced,
+    sp_reduced,
+    total_strength,
+)
 from .reference_sf import creation_matrix, spectroscopic_factor
 
 SUM_TOL = 1e-10
@@ -68,11 +78,16 @@ def test_radial_integrals_match_closed_form():
     assert ho_radial(1, 0, 1, 0, 0) == pytest.approx(1.0, abs=1e-12)
 
 
-@pytest.mark.parametrize("which", ["E2", "M1"])
+@pytest.mark.parametrize("which", ["E2", "M1", "E4", "M3"])
 @pytest.mark.parametrize("initial", [0, 1])
 def test_newsr_e2_m1_20ne(which: str, initial: int):
     space = _space()
-    op = e2(space, 1.5, 0.5) if which == "E2" else m1(space, 1.0, 5.586, 0.0, -3.826)
+    op = {
+        "E2": lambda: e2(space, 1.5, 0.5),
+        "M1": lambda: m1(space, 1.0, 5.586, 0.0, -3.826),
+        "E4": lambda: electric(space, 4, 1.5, 0.5),
+        "M3": lambda: magnetic(space, 3, 1.0, 5.586, 0.0, -3.826),
+    }[which]()
     states = _dense(2, 2)
     i = states[initial]
     cache_ = MatrixCache()
@@ -180,3 +195,88 @@ def test_rme_needs_more_than_four_ladder_steps():
     assert b12 > 1.0
     assert transition_strength(op, i, f0) == pytest.approx(b12, rel=1e-10)
     assert transition_strength(op, i, f0, MatrixCache()) == pytest.approx(b12, rel=1e-10)
+
+
+@pytest.mark.parametrize("name", ["sd", "fp", "psd"])
+def test_electric_2_is_e2_bitwise(name: str):
+    space = load_model_space(name)
+    a, b = e2(space, 1.5, 0.5), electric(space, 2, 1.5, 0.5)
+    assert (b.name, b.k2, b.parity, b.kind) == (a.name, a.k2, a.parity, a.kind)
+    for q2 in range(-4, 5, 2):
+        for x, y in zip(a.matrices(q2), b.matrices(q2), strict=True):
+            assert np.array_equal(x, y)
+
+
+@pytest.mark.parametrize("name", ["sd", "fp", "psd"])
+def test_magnetic_1_is_m1(name: str):
+    space = load_model_space(name)
+    g = (1.0, 5.585694702, 0.0, -3.82608546)
+    a, b = m1(space, *g), magnetic(space, 1, *g)
+    assert (b.name, b.k2, b.parity, b.kind) == (a.name, a.k2, a.parity, a.kind)
+    for q2 in (-2, 0, 2):
+        for x, y in zip(a.matrices(q2), b.matrices(q2), strict=True):
+            np.testing.assert_allclose(y, x, rtol=0, atol=1e-14)
+
+
+@pytest.mark.parametrize(
+    ("name", "kind", "lam"),
+    [
+        ("sd", "M", 3),
+        ("fp", "M", 3),
+        ("fp", "M", 5),
+        ("psd", "M", 2),
+        ("psd", "M", 3),
+        ("psd", "E", 1),
+        ("psd", "E", 3),
+        ("sd", "E", 4),
+        ("fp", "E", 6),
+    ],
+)
+def test_multipoles_match_bohr_mottelson_closed_form(name: str, kind: str, lam: int):
+    """Single-particle <a||M(lam)||b> from the m-scheme operators equal BM 3C-33/3C-37."""
+    space = load_model_space(name)
+    gl_p, gs_p, gl_n, gs_n = 1.0, 5.585694702, 0.0, -3.82608546
+    if kind == "M":
+        op = magnetic(space, lam, gl_p, gs_p, gl_n, gs_n)
+    else:
+        op = electric(space, lam, 1.5, 0.5)
+    assert op.parity == (-1) ** (lam + (kind == "M"))
+    nonzero = 0
+    for a in range(space.n_orbits):
+        for b in range(space.n_orbits):
+            for proton in (True, False):
+                ours = sp_reduced(space, op, a, b, proton)
+                if kind == "M":
+                    gl, gs = (gl_p, gs_p) if proton else (gl_n, gs_n)
+                    want = magnetic_sp_reduced(space, lam, a, b, gl, gs)
+                else:
+                    want = (1.5 if proton else 0.5) * electric_sp_reduced(space, lam, a, b)
+                assert ours == pytest.approx(want, abs=1e-12), (a, b, proton)
+                nonzero += abs(want) > 1e-6
+    assert nonzero > 0
+
+
+@pytest.mark.parametrize(("zv", "nv"), [(1, 3), (2, 3)])
+def test_fermi_sum_rule(zv: int, nv: int):
+    """S_F(n->p) - S_F(p->n) = N - Z."""
+    space = _space()
+    i = _dense(zv, nv)[0]
+    s_minus = total_strength(fermi(space, "n->p"), i, *_species(zv + 1, nv - 1))
+    s_plus = total_strength(fermi(space, "p->n"), i, *_species(zv - 1, nv + 1))
+    assert s_minus - s_plus == pytest.approx(nv - zv, abs=SUM_TOL)
+
+
+def test_fermi_rejects_a_bad_direction():
+    with pytest.raises(ValueError, match="direction"):
+        fermi(_space(), "up")
+
+
+def test_static_moment_is_the_stretched_matrix_element():
+    """<J J|T_0|J J> from the reduced element equals the m-scheme value at M = J."""
+    space = _space()
+    op = e2(space, 1.5, 0.5)
+    f = next(s for s in _dense(2, 2, m2=4) if s.j2 == 4)  # 2+ at M = 2
+    direct = float(f.vector @ (tensor_operator(op, 0, f.basis, f.basis) @ f.vector))
+    assert static_moment(op, f) == pytest.approx(direct, rel=1e-10)
+    g = _dense(2, 2)[0]  # 0+: no quadrupole moment
+    assert static_moment(op, g) == 0.0

@@ -12,7 +12,9 @@ CoSMo's M1 strengths are uniformly 2.5e-5 (relative) below ours, while ours matc
 from __future__ import annotations
 
 import json
+import xml.etree.ElementTree as ET
 from functools import cache
+from math import pi, sqrt
 from pathlib import Path
 
 import numpy as np
@@ -28,6 +30,7 @@ from cosmo_gpu.operators import (
     expectation,
     m1,
     number,
+    static_moment,
     transition_strength,
 )
 
@@ -35,6 +38,7 @@ from .reference import j_expectation, jplus_csr
 from .reference_sf import spectroscopic_factor
 from .systems import build_system
 
+DATA = Path(__file__).parent / "data" / "cosmo_ops"
 REF = json.loads((Path(__file__).parent / "data" / "cosmo_ops_reference.json").read_text())
 CONVERGED = 1e-6
 HEAVY = {"24Mg", "25Mg"}  # Lanczos on 28k/44k states plus ~100 transitions: run with -m slow
@@ -152,3 +156,53 @@ def test_spectroscopic_factors_24mg_to_25mg_match_cosmo():
         assert ours == pytest.approx(c2s, rel=2e-5, abs=1e-9), (parent, daughter, nlj)
         n += 1
     assert n > 50
+
+
+def _cosmo_moments(nucleus: str, kind: str) -> dict[str, float]:
+    """CoSMo's ``<moment name=kind m=...>`` per state name, from ``{nucleus}_{kind}.xml``."""
+    root = ET.parse(DATA / f"{nucleus}_{kind}.xml").getroot()
+    out: dict[str, float] = {}
+    for st in root.iter("state"):
+        for mom in st.iter("moment"):
+            if mom.get("name") == kind:
+                out[str(st.get("name"))] = float(mom.get("m", "nan"))
+    return out
+
+
+def _moment_case(nucleus: str, kind: str):
+    marks = [pytest.mark.slow] if nucleus in HEAVY else []
+    return pytest.param(nucleus, kind, marks=marks, id=f"{nucleus}-{kind}")
+
+
+@pytest.mark.parametrize(
+    ("nucleus", "kind"),
+    [_moment_case(n, "E2") for n in ("20Ne", "22Na", "24Mg", "25Mg")]
+    + [_moment_case("25Mg", "M1")],
+)
+def test_static_moments_match_cosmo(nucleus: str, kind: str):
+    """Q = sqrt(16pi/5) <J J|E2_0|J J> (e b^2) and mu = sqrt(4pi/3) <J J|M1_0|J J> (mu_N).
+
+    CoSMo (``XSHLEMB``) writes ``m = (x / C) C(J J K 0|J J) sqrt(4pi/(2K+1)) K`` with ``x``
+    the m-scheme element at the run's M and ``C = C(J M K 0|J M)``: ``x / C`` is
+    M-independent, so ``m = sqrt(4pi/(2K+1)) K <J J|T_0|J J>``, i.e. Q for K = 2 and mu for
+    K = 1, in CoSMo's oscillator units (b = 1). M1 has the same 5e-5 tolerance as its B.
+    """
+    states = _states(nucleus)
+    space = build_system(nucleus).space
+    if kind == "E2":
+        op = e2(space, *REF["e2_charges"])
+        factor, rel = sqrt(16 * pi / 5), 2e-5
+    else:
+        gl, mu = REF["m1"]["gl"], REF["m1"]["mu"]
+        op = m1(space, gl[0], 2 * mu[0], gl[1], 2 * mu[1])
+        factor, rel = sqrt(4 * pi / 3), 5e-5
+    good = _good(nucleus)
+    cache_ = MatrixCache()
+    n = 0
+    for name, m in _cosmo_moments(nucleus, kind).items():
+        if name not in good:
+            continue
+        ours = factor * static_moment(op, states[name], cache_)
+        assert ours == pytest.approx(m, rel=rel, abs=1e-5), name
+        n += 1
+    assert n >= 5
