@@ -519,6 +519,7 @@ def test_transitions_gt_with_cosmo_log_ft(capsys: pytest.CaptureFixture[str]):
         (["--op", "E2", "--final", "22Na"], "E2 keeps the nucleus"),
         (["--op", "M1", "--quench", "0.7"], "--quench is for beta decay"),
         (["--op", "beta", "--final", "22Na", "--cosmo-logft"], "--cosmo-logft"),
+        (["--op", "F", "--final", "22Na", "--cosmo-logft"], "CoSMo's Fermi log ft wrongly"),
         (["--op", "GT", "--final", "22Na", "--moments"], "--moments is for electromagnetic"),
         (["--op", "GT", "--final", "22Na", "--ga", "-1"], "non-negative number"),
     ],

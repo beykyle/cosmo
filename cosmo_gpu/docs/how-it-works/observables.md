@@ -95,8 +95,11 @@ where $\mathcal{F}t = 3072.24$ s is the corrected $ft$ of the superallowed Fermi
 {cite:p}`hardytowner2020` (which have $B(\mathrm{F}) = 2$), $g_A/g_V = 1.27$ by default
 (`--ga`) and $q$ quenches the Gamow-Teller operator (`--quench`, typically 0.7-0.8 in the sd
 shell). $f$ needs the decay energy, the nuclear charge and its radius, so half-lives are left
-to the user. CoSMo writes $\log_{10}(6145/(1.27^2 B))$ for every operator, Fermi included;
-`--cosmo-logft` prints that for comparisons (`cosmo_gpu.beta.cosmo_log_ft`).
+to the user. CoSMo writes $\log_{10}(6145/(1.27^2 B))$ for every operator: for Gamow-Teller
+that is the formula above with an older constant, and `--op GT --cosmo-logft` prints it for
+comparisons (`cosmo_gpu.beta.cosmo_log_ft`). For Fermi CoSMo's value is wrong, $(g_A/g_V)^2$
+belonging to Gamow-Teller only, and lower than the correct one by $\log_{10} 1.27^2 = 0.208$;
+it is not reproduced.
 
 ## Strength functions
 
