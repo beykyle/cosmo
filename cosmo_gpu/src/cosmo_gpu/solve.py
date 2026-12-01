@@ -136,9 +136,9 @@ class Levels:
 class FormulaTerms:
     """Two-body terms from formulas (``formulas``) added to a Hamiltonian; strengths in MeV.
 
-    * ``delta``: surface delta interaction of strength ``A`` (``formulas.sdi_tbme``). Pair
-      states are normalized per orbit; with ``cosmo_sdi`` per ``(l, j)`` as CoSMo's ``Delta``
-      attribute does, which differs only in spaces with two orbits of equal ``l`` and ``j``.
+    * ``delta``: surface delta interaction of strength ``A`` (``formulas.sdi_tbme``; CoSMo's
+      ``Delta``, except in spaces with two orbits of equal ``l`` and ``j``, where CoSMo
+      halves some elements).
     * ``coulomb``: ``e^2/b`` of the Coulomb force between protons (``formulas.coulomb_pp``).
     * ``pairing``: ``G`` of the monopole pairing ``-G P+ P`` (``formulas.pairing_tbme``).
     * ``qq``: ``chi`` of ``-chi Q.Q``, ``Q = r^2 Y2`` with ``b = 1`` (``formulas.qq_interaction``).
@@ -148,20 +148,19 @@ class FormulaTerms:
     coulomb: float = 0.0
     pairing: float = 0.0
     qq: float = 0.0
-    cosmo_sdi: bool = False
 
     def __bool__(self) -> bool:
         return any((self.delta, self.coulomb, self.pairing, self.qq))
 
     def describe(self) -> list[str]:
-        """Return the nonzero terms as printed: ``delta 0.3``, ``coulomb 0.45`` (MeV)."""
+        """Return the nonzero terms as printed, e.g. ``delta A = 0.3``, ``coulomb e^2/b = 0.45``."""
         named = (
-            ("delta" + (" (CoSMo)" if self.cosmo_sdi else ""), self.delta),
-            ("coulomb", self.coulomb),
-            ("pairing", self.pairing),
-            ("qq", self.qq),
+            ("delta A", self.delta),
+            ("coulomb e^2/b", self.coulomb),
+            ("pairing G", self.pairing),
+            ("qq chi", self.qq),
         )
-        return [f"{name} {v:g}" for name, v in named if v]
+        return [f"{name} = {v:.6g}" for name, v in named if v]
 
 
 def _sum_into[K](table: dict[K, float], extra: dict[K, float]) -> dict[K, float]:
@@ -187,7 +186,7 @@ def build_interaction(
     if terms:
         iso: dict[JTKey, float] = {}
         if terms.delta:
-            iso = _sum_into(iso, sdi_tbme(space, terms.delta, orbit_norm=not terms.cosmo_sdi))
+            iso = _sum_into(iso, sdi_tbme(space, terms.delta))
         if terms.pairing:
             iso = _sum_into(iso, pairing_tbme(space, terms.pairing))
         if isinstance(base, CoupledInteraction):
@@ -216,14 +215,8 @@ def _spec_terms(spec: HamiltonianSpec, terms: FormulaTerms | None) -> FormulaTer
     if not (spec.coulomb or spec.delta):
         return terms
     given = terms or FormulaTerms()
-    if spec.delta and given.delta:
-        msg = f"hamiltonian {spec.name} already has a surface delta term (Delta={spec.delta:g})"
-        raise ValueError(msg)
     return dataclasses.replace(
-        given,
-        delta=spec.delta or given.delta,
-        cosmo_sdi=bool(spec.delta),
-        coulomb=spec.coulomb + given.coulomb,
+        given, delta=spec.delta + given.delta, coulomb=spec.coulomb + given.coulomb
     )
 
 

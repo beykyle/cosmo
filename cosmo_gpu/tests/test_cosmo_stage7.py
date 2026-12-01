@@ -278,10 +278,13 @@ SDI_COULOMB = [
 
 @pytest.mark.parametrize("key", SDI_COULOMB)
 def test_sdi_and_coulomb_levels_match_cosmo(key: str):
-    """CoSMo's ``Delta`` (SDI, its normalization) and ``Coulomb`` (e^2/b times |r1 - r2|^-1,
-    pp only) attributes: the 14 lowest energies to 6 decimals; J and T matched by (J, T, order)
-    where CoSMo's are good. ``20Ne_SDI`` (SDI alone, zero s.p. energies) has a 7-fold
-    degenerate level whose states are arbitrary mixtures: only its energies are compared."""
+    """CoSMo's ``Delta`` (SDI) and ``Coulomb`` (e^2/b times |r1 - r2|^-1, pp only)
+    attributes: the 14 lowest energies to 6 decimals. The SDI systems are in sd, which has no
+    two orbits of equal l and j, where CoSMo's SDI normalization is wrong and the comparison
+    would not hold (``test_formulas.test_sdi_normalization_of_same_lj_orbits``); J and T
+    matched by (J, T, order) where CoSMo's are good. ``20Ne_SDI`` (SDI alone, zero s.p.
+    energies) has a 7-fold degenerate level whose states are arbitrary mixtures: only its
+    energies are compared."""
     lev = _levels(key)
     theirs = LEVELS6[key]
     assert all(r[3] < CONVERGED for r in theirs)

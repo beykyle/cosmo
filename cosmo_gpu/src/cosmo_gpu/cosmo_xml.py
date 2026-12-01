@@ -17,8 +17,9 @@ missing ``NMAX`` or ``HWMAX`` is an error. A missing ``P`` is an error when the 
 parities; otherwise the parity follows from the space and the valence number. CoSMo's
 ``<matrix JJ=...>`` and ``<matrix TT=...>`` terms (``JJ J-J+`` and ``TT T-T+`` added to H and
 subtracted per state) are applied as CoSMo does (``solve.setup_system``), and so are the
-``Coulomb`` (pp Coulomb force, ``e^2/b`` in MeV) and ``Delta`` (surface delta force, CoSMo's
-normalization) attributes (``solve.build_interaction``). The ``<system hwmax>`` form is not
+``Coulomb`` (pp Coulomb force, ``e^2/b`` in MeV) and ``Delta`` (surface delta force of
+strength ``A`` MeV) attributes (``solve.build_interaction``; CoSMo's SDI differs in spaces with
+two orbits of equal l and j, ``formulas.sdi_element``). The ``<system hwmax>`` form is not
 supported.
 """
 
