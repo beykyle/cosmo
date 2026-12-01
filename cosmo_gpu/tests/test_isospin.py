@@ -103,3 +103,79 @@ def test_t_matches_cosmo(path: Path):
         assert int(t2[hit[0]]) == st.t2, st.name
         compared += 1
     assert compared >= len(states) - 1
+
+
+NA22 = DATA / "cosmo_usdb" / "22Na_usdb+.xml"
+NA22_MATRIX = '<matrix name="22Na_usdb_M0T0+.HH" format="pp"/>'
+
+
+def _na22(tmp_path: Path, attrs: str, nev: int):
+    """22Na from its CoSMo system file, with ``attrs`` (TT, JJ) on its <matrix>."""
+    text = NA22.read_text(encoding="utf-8-sig")
+    assert NA22_MATRIX in text
+    path = tmp_path / NA22.name
+    new = NA22_MATRIX.replace("/>", f" {attrs}/>")
+    path.write_text(text.replace(NA22_MATRIX, new, 1), encoding="utf-8")
+    return compute_levels("", None, None, nev=nev, system=read_cosmo_xml(path), solver=TIGHT)
+
+
+def _labels(lev) -> list[tuple[int, int, int]]:
+    """(2J, 2T, n-th level of that J and T) of each level."""
+    seen: dict[tuple[int, int], int] = {}
+    out = []
+    for j2, t2 in zip(doubled_t(lev.spins), doubled_t(lev.isospins), strict=True):
+        seen[(j2, t2)] = seen.get((j2, t2), 0) + 1
+        out.append((int(j2), int(t2), seen[(j2, t2)]))
+    return out
+
+
+@pytest.mark.parametrize(
+    ("attrs", "pushed"),
+    [('TT="1.0"', "T"), ('JJ="0.2"', "J"), ('TT="1.0" JJ="0.2"', "both")],
+)
+def test_tt_and_jj_terms_leave_the_energies(tmp_path: Path, attrs: str, pushed: str):
+    """CoSMo's TT T-T+ and JJ J-J+ terms reorder the solve, but every reported energy is that
+    of the same state (matched by J, T and order) without them; with TT alone the T = Tz
+    states are eigenvalues untouched (the term vanishes on them)."""
+    ref = _na22(tmp_path, "", 30)
+    lev = _na22(tmp_path, attrs, 10)
+    assert ref.term_shift is None
+    assert lev.term_shift is not None
+    assert lev.isospins is not None
+    by_label = dict(zip(_labels(ref), ref.energies, strict=True))
+    for label, e in zip(_labels(lev), lev.energies, strict=True):
+        assert e == pytest.approx(by_label[label], abs=1e-9), label
+    np.testing.assert_array_equal(np.diff(lev.energies) >= 0, True)  # sorted, as CoSMo
+    j2, t2 = doubled_t(lev.spins), doubled_t(lev.isospins)
+    expect = np.zeros(len(j2))
+    if pushed in ("T", "both"):
+        expect += (t2 / 2) * (t2 / 2 + 1)  # Tz = 0
+    if pushed in ("J", "both"):
+        expect += 0.2 * (j2 / 2) * (j2 / 2 + 1)
+    np.testing.assert_allclose(lev.term_shift, expect, atol=1e-12)
+    assert lev.ground_of_h() == pytest.approx(float(np.min(lev.energies + expect)), abs=1e-12)
+    if pushed == "T":  # T = Tz: no shift at all, the levels of H itself
+        assert np.all(lev.term_shift[t2 == 0] == 0.0)
+    labels = _labels(lev)
+    assert labels != _labels(ref)[: len(labels)]  # the terms did push states out
+
+
+def test_tt_shift_in_the_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    from cosmo_gpu.cli import main
+
+    text = NA22.read_text(encoding="utf-8-sig")
+    path = tmp_path / NA22.name
+    path.write_text(text.replace(NA22_MATRIX, NA22_MATRIX.replace("/>", ' TT="1"/>')))
+    assert main(["levels", str(path), "-n", "10"]) == 0
+    out = capsys.readouterr().out
+    assert "# H + 1 T-T+ + 0 J^2 solved (CoSMo's TT, JJ)" in out
+    rows = [ln.split() for ln in out.splitlines() if ln.split() and ln.split()[0].isdigit()]
+    assert [r[4] for r in rows[:4]] == ["0", "0", "1", "0"]  # 0+ T = 1: solved at 2.86 MeV,
+    assert rows[2][1:4] == ["-57.578164", "0.8647", "0+"]  # listed at its energy under H
+
+
+def test_good_doubled_needs_half_integers_that_fit_the_projection():
+    from cosmo_gpu.solve import _good_doubled
+
+    got = _good_doubled(np.array([0.0, 1.0, 1.5, 0.73, 1.00001, 2.0]), 2)
+    assert got.tolist() == [-1, 2, -1, -1, 2, 4]  # 0 < |M| = 1; 3/2 has the wrong parity

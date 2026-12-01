@@ -63,8 +63,14 @@ A CoSMo system file (as written by `cosmoxml`) holds the space, the Hamiltonian 
 - CoSMo's analytic Coulomb (`Coulomb`) and surface delta (`Delta`) forces are not implemented
   yet: a nonzero value, on `<matrix>` or `<hamiltonian>`, is refused; zero is accepted.
 - If the file records CoSMo's basis size or energies, they are printed alongside for comparison.
-- CoSMo's `<matrix JJ=...>` and `<matrix TT=...>` shifts ($J^2$, $T^2$) and Hamiltonians with
-  `<tagfile>` or `<jispfile>` inputs are not supported and are refused.
+- CoSMo's `<matrix JJ=...>` and `<matrix TT=...>` terms are applied as CoSMo applies them:
+  taken from the system's first `<matrix>` only (not from `<hamiltonian>`), $JJ\,J_-J_+$ and
+  $TT\,T_-T_+$ are added to H, which pushes states of higher $J$ or $T$ out of the lowest
+  levels, and each level's energy has $JJ\,[J(J+1) - M(M+1)]$ and $TT\,[T(T+1) - T_z(T_z+1)]$
+  subtracted again, with $J$ and $T$ rounded (a level whose $J$ or $T$ is not a half-integer
+  keeps that term, with a warning). The levels are then listed by energy, as CoSMo lists them.
+  Several `<matrix>` elements with different values are refused.
+- Hamiltonians with `<tagfile>` or `<jispfile>` inputs are not supported and are refused.
 
 ## KSHELL interaction files
 

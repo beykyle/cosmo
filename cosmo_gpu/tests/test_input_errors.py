@@ -128,10 +128,10 @@ def _xml_variant(tmp_path: Path, old: str, new: str) -> Path:
 MATRIX = '<matrix name="18O_usdb_M0T2+.HH" format="pp"/>'
 
 
-def test_tt_shift_is_rejected(tmp_path):
+def test_tt_shift_is_read(tmp_path):
     path = _xml_variant(tmp_path, MATRIX, '<matrix name="m" format="pp" TT="0.5"/>')
-    with pytest.raises(NotImplementedError, match="TT"):
-        read_cosmo_xml(path)
+    s = read_cosmo_xml(path)
+    assert (s.tt, s.jj) == (0.5, 0.0)
 
 
 @pytest.mark.parametrize(
