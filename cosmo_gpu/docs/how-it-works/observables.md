@@ -58,6 +58,46 @@ different $n$ the sign of a radial integral depends on that choice; it does not 
 single-shell $B$, but it does change the interference of cross-shell terms (E1, E3, M2
 between major shells), which a comparison with another code must keep in mind.
 
+(beta-decay-theory)=
+## Beta decay
+
+`transitions --op GT|F|beta --final` connects the lowest levels of a nucleus to those of its
+isobar with $Z \pm 1$. The operators change one nucleon's charge with a unit isospin matrix
+element: Fermi $\sum_k t_\mp(k)$ (rank 0) and Gamow-Teller $\sum_k \boldsymbol\sigma_k
+t_\mp(k)$ (rank 1, $\boldsymbol\sigma = 2\mathbf{s}$), both of positive parity. With the
+isospin convention below, $t_-$ turns a neutron into a proton ($\beta^-$, $Z_f = Z_i + 1$) and
+$t_+$ a proton into a neutron ($\beta^+$ and electron capture, $Z_f = Z_i - 1$); in the
+m-scheme they are $a^\dagger_p a_n$ and $a^\dagger_n a_p$ between the two nuclei's bases,
+applied from the same kind of tables as one-nucleon transfer. As for any operator,
+
+$$
+B(\mathrm{F}) = \frac{|\langle f\Vert \textstyle\sum_k t_\mp(k)\Vert i\rangle|^2}{2J_i+1},
+\qquad
+B(\mathrm{GT}) = \frac{|\langle f\Vert \textstyle\sum_k \boldsymbol\sigma_k t_\mp(k)\Vert i\rangle|^2}{2J_i+1},
+$$
+
+with $i$ the parent, as CoSMo defines them: a free neutron has $B(\mathrm{F}) = 1$ and
+$B(\mathrm{GT}) = 3$, the analog decay of a $T = 1$, $T_z = \mp 1$ state $B(\mathrm{F}) = 2$.
+The sums over all final states are fixed: $S_-(\mathrm{F}) - S_+(\mathrm{F}) = N - Z$ and
+$S_-(\mathrm{GT}) - S_+(\mathrm{GT}) = 3(N - Z)$ (Ikeda), which the tests check. The two
+nuclei are solved at their own $M$; $J_+$ ladders bring the states to a pair of $M$ where the
+component of the operator does not vanish (CoSMo instead leaves out the pairs whose
+Clebsch-Gordan coefficient vanishes at the run's $M$).
+
+The comparative half-life follows without the phase space:
+
+$$
+ft = \frac{K}{B(\mathrm{F}) + (g_A/g_V)^2 q^2\, B(\mathrm{GT})},\qquad
+K = 2\mathcal{F}t = 6144.48\ \mathrm{s},
+$$
+
+where $\mathcal{F}t = 3072.24$ s is the corrected $ft$ of the superallowed Fermi decays
+{cite:p}`hardytowner2020` (which have $B(\mathrm{F}) = 2$), $g_A/g_V = 1.27$ by default
+(`--ga`) and $q$ quenches the Gamow-Teller operator (`--quench`, typically 0.7-0.8 in the sd
+shell). $f$ needs the decay energy, the nuclear charge and its radius, so half-lives are left
+to the user. CoSMo writes $\log_{10}(6145/(1.27^2 B))$ for every operator, Fermi included;
+`--cosmo-logft` prints that for comparisons (`cosmo_gpu.beta.cosmo_log_ft`).
+
 ## Strength functions
 
 A strength function gives the distribution of an operator's strength over all final states
@@ -90,7 +130,7 @@ $$
 
 with $n_j$ the number of nucleons in orbit $j$ in $|i\rangle$. The first is the
 Macfarlane-French sum rule (addition fills the holes of the orbit). For Gamow-Teller strength
-the Ikeda sum rule, $S_- - S_+ = 3(N-Z)$, holds as well.
+the Ikeda sum rule, $S_- - S_+ = 3(N-Z)$, holds as well (see [Beta decay](#beta-decay-theory)).
 
 ## Center-of-mass motion
 

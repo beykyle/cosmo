@@ -10,7 +10,7 @@ Most of these checks run as automated tests.
 | --- | --- |
 | KSHELL, same interaction file | $10^{-8}$ MeV (lowest 10 states per tested case; lowest 8 in the multi-GPU $10^8$-state check), identical $J$ |
 | CoSMo energies | $6\times10^{-7}$ MeV (its printed digits), identical $J$ |
-| CoSMo operators | B(E2) $2\times10^{-5}$ relative, occupations $6\times10^{-6}$, spectroscopic factors $2\times10^{-5}$, M1 within $5\times10^{-5}$ |
+| CoSMo operators | B(E2) $2\times10^{-5}$ relative, occupations $6\times10^{-6}$, spectroscopic factors $2\times10^{-5}$, M1 within $5\times10^{-5}$; stage-7 runs (E1-E4, M1-M3, GT, F, moments) to CoSMo's 6 printed digits |
 | PSDPF paper | all printed digits |
 | Internal | tables and kernels $10^{-13}$ relative; sum rules $10^{-10}$ |
 
@@ -31,9 +31,11 @@ KSHELL's own converter; KSHELL's energies are read at full precision.
 
 ## CoSMo
 
-Against CoSMo's `DEXHVJTcsb` (energies), `XSHLEMB` (E2, M1), `XSHLAO` (occupations) and
-`XSHLSF` (spectroscopic factors), with interaction files read in single precision as CoSMo
-reads them. States CoSMo did not converge are not compared.
+Against CoSMo's `DEXHVJTcsb` (energies), `XSHLEMB` (E$\lambda$, M$\lambda$, GT, F),
+`XSHLAO` (occupations) and `XSHLSF` (spectroscopic factors), with interaction files read in
+single precision as CoSMo reads them. States CoSMo did not converge are not compared; states
+are matched by CoSMo's names ($J^\pi(k)$), and only the pairs CoSMo printed
+(`test_cosmo_ops.py`, `test_cosmo_stage7.py`).
 
 | Quantity | Cases | Agreement |
 | --- | --- | --- |
@@ -42,6 +44,12 @@ reads them. States CoSMo did not converge are not compared.
 | Basis dimensions | every committed CoSMo system file, plus the 22Na, 24Mg, 28Si 1ħω⁻ dimensions of CoSMo runs (up to 3,834,452) | exact |
 | Occupation truncation | 24Mg USDB, at most 2 nucleons in 1s1/2 + 0d3/2 | 2,829 states, exact |
 | Operators | sd USDB | as in the summary |
+| Units of B, Weisskopf units | E2, M1 of 20Ne, 22Na, 24Mg, 25Mg; E4, M3; E1, M2, E3 of 33Al | CoSMo's `Bu` and `W` exact to its printed digits |
+| B(E4), B(M3); E2, M1 at 2M = 2 | sd USDB: 20Ne, 22Na (2M = 2: the odd $J_i + K + J_f$ pairs CoSMo leaves out at M = 0) | $5\times10^{-6}$ relative (tolerance $2\times10^{-5}$ E, $5\times10^{-5}$ M) |
+| Parity-changing, across shells | spsdpf FSU9 1ħω⁻ → 0ħω⁺: E1, M2, E3 of 33Al; E1 of 20Ne | $5\times10^{-6}$ relative (404 pairs) |
+| Moments Q, μ | 20Ne, 22Na (also 2M = 2), 24Mg, 25Mg | $2\times10^{-5}$ (E2), $5\times10^{-5}$ (M1) |
+| B(GT), B(F), CoSMo's log ft | 20F → 20Ne (β⁻, 2M = 0 and 2), 22Mg → 22Na (GT, F), 22Na → 22Ne (β⁺, 2M = 0 and 2) | B $5\times10^{-6}$ relative, log ft $10^{-5}$ |
+| TT and JJ terms | 22Na USDB with CoSMo's `<matrix TT=1>` and `<matrix JJ=0.2>` | $6\times10^{-7}$ MeV, matched by $(J, T)$ |
 | Neutron transfer around 24Mg | PSDPF, 76 states matched by label | $\Delta A^2 \le 2.9\times10^{-4}$, $\Delta E_x \le 5.8$ keV |
 
 In our transfer runs around 24Mg (see {doc}`tutorials/04-mg-transfer`), every sum rule closes
