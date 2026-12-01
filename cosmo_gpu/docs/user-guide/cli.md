@@ -112,8 +112,12 @@ $ cosmo-gpu levels tests/data/cosmo_fsu9/33Al_1hw-.xml
   directory; created if needed); without `--resume`, a `DIR` that already holds this run's
   checkpoints is refused.
 
-Each output line gives the energy, the excitation energy, $J^\pi$ and the residual. A $J$ that is
-not a half-integer is printed with `?`. With a Lawson term an `N_cm` column is added.
+Each output line gives the energy, the excitation energy, $J^\pi$, the isospin $T$ of the
+valence nucleons and the residual. A $J$ or $T$ that is not a half-integer is printed with `?`
+(for $T$: an interaction or truncation that breaks isospin, see {doc}`../how-it-works/observables`).
+With a Lawson term an `N_cm` column is added, and for a CoSMo XML system the energies and $T$
+CoSMo stored (`CoSMo E`, `CoSMo T`). On several GPUs the eigenvectors stay sharded, and the
+`T` column is left out.
 
 ## `transitions`
 

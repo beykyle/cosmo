@@ -12,33 +12,33 @@ import pytest
 
 from cosmo_gpu.cli import main
 
-# k, E (MeV), Ex, J^pi: the level lines of the pages, residual column left out
+# k, E (MeV), Ex, J^pi, T: the level lines of the pages, residual column left out
 MG24_LEVELS = [
-    ("1", "-87.104449", "0.0000", "0+"),
-    ("2", "-85.602148", "1.5023", "2+"),
-    ("3", "-82.988299", "4.1161", "2+"),
-    ("4", "-82.732013", "4.3724", "4+"),
+    ("1", "-87.104449", "0.0000", "0+", "0"),
+    ("2", "-85.602148", "1.5023", "2+", "0"),
+    ("3", "-82.988299", "4.1161", "2+", "0"),
+    ("4", "-82.732013", "4.3724", "4+", "0"),
 ]
 CA40_NEG = [
-    ("1", "-348.518327", "0.0000", "3-"),
-    ("2", "-347.597207", "0.9211", "5-"),
-    ("3", "-346.766413", "1.7519", "0-"),
-    ("4", "-346.428561", "2.0898", "4-"),
+    ("1", "-348.518327", "0.0000", "3-", "0"),
+    ("2", "-347.597207", "0.9211", "5-", "0"),
+    ("3", "-346.766413", "1.7519", "0-", "0"),
+    ("4", "-346.428561", "2.0898", "4-", "0"),
 ]
 AL33_POS = [
-    ("1", "-303.078627", "0.0000", "5/2+"),
-    ("2", "-299.350467", "3.7282", "1/2+"),
-    ("3", "-298.547831", "4.5308", "3/2+"),
+    ("1", "-303.078627", "0.0000", "5/2+", "7/2"),
+    ("2", "-299.350467", "3.7282", "1/2+", "7/2"),
+    ("3", "-298.547831", "4.5308", "3/2+", "7/2"),
 ]
 AL33_NEG = [
-    ("1", "-301.131922", "0.0000", "1/2-"),
-    ("2", "-299.927764", "1.2042", "7/2-"),
-    ("3", "-299.874292", "1.2576", "5/2-"),
+    ("1", "-301.131922", "0.0000", "1/2-", "7/2"),
+    ("2", "-299.927764", "1.2042", "7/2-", "7/2"),
+    ("3", "-299.874292", "1.2576", "5/2-", "7/2"),
 ]
 NE20_NEG = [
-    ("1", "-179.396476", "0.0000", "2-"),
-    ("2", "-179.059259", "0.3372", "3-"),
-    ("3", "-178.152098", "1.2444", "1-"),
+    ("1", "-179.396476", "0.0000", "2-", "0"),
+    ("2", "-179.059259", "0.3372", "3-", "0"),
+    ("3", "-178.152098", "1.2444", "1-", "0"),
 ]
 # tutorial 1, B(E2) in e^2 fm^4 with b = 1.708 fm
 MG24_BE2 = {
@@ -54,12 +54,12 @@ def _run(capsys: pytest.CaptureFixture[str], argv: list[str]) -> str:
     return capsys.readouterr().out
 
 
-def _levels(out: str) -> list[tuple[str, str, str, str]]:
+def _levels(out: str) -> list[tuple[str, str, str, str, str]]:
     rows = []
     for line in out.splitlines():
         tok = line.split()
         if tok and tok[0].isdigit():
-            rows.append((tok[0], tok[1], tok[2], tok[3]))
+            rows.append((tok[0], tok[1], tok[2], tok[3], tok[4]))
     return rows
 
 
@@ -99,7 +99,7 @@ def test_tutorial1_strength(capsys: pytest.CaptureFixture[str]) -> None:
     [
         ("33Al", "1", "0:0", "10", "119  blocks 14", AL33_POS),
         ("33Al", "-1", "1:1", "10", "23842  blocks 1220", AL33_NEG),
-        ("20Ne", "1", "0:0", "1", "640  blocks 162", [("1", "-185.134299", "0.0000", "0+")]),
+        ("20Ne", "1", "0:0", "1", "640  blocks 162", [("1", "-185.134299", "0.0000", "0+", "0")]),
         ("20Ne", "-1", "1:1", "10", "26600  blocks 1984", NE20_NEG),
     ],
 )
@@ -110,7 +110,7 @@ def test_tutorial2_fsu(
     hw: str,
     nev: str,
     dim: str,
-    levels: list[tuple[str, str, str, str]],
+    levels: list[tuple[str, str, str, str, str]],
 ) -> None:
     argv = ["levels", nucleus, "spsdpf", "fsu9", "--parity", parity, "--hw", hw, "-n", nev]
     out = _run(capsys, argv)
@@ -123,7 +123,7 @@ def test_tutorial2_fsu(
 def test_tutorial3_16o(capsys: pytest.CaptureFixture[str]) -> None:
     argv = ["levels", "16O", "psdpf", "psdpf", "--parity", "1", "--hw", "0:0", "-n", "1"]
     out = _run(capsys, argv)
-    assert _levels(out) == [("1", "-118.703142", "0.0000", "0+")]
+    assert _levels(out) == [("1", "-118.703142", "0.0000", "0+", "0")]
     assert out.splitlines()[-1].split()[-1] == "0.0000"  # N_cm
 
 

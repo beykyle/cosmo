@@ -46,6 +46,7 @@ class CosmoState:
     j2: int
     parity: int
     energy: float
+    t2: int | None = None  # 2T; None without T or for CoSMo's bad spin ("-1/2")
 
 
 @dataclass(frozen=True)
@@ -121,6 +122,14 @@ def _rejection(rej: ET.Element, space: ModelSpace) -> OccupationRule:
         nmin=int(rej.get("NMIN", "0")),
         nmax=int(_required(rej, "NMAX")),
     )
+
+
+def _state_t2(text: str | None) -> int | None:
+    """2T of a ``<state>``: None without ``T`` or for CoSMo's bad spin (negative, "-1/2")."""
+    if text is None:
+        return None
+    t2 = spin2(text)
+    return t2 if t2 >= 0 else None
 
 
 def _dimension(sysnode: ET.Element) -> int | None:
@@ -249,6 +258,7 @@ def read_cosmo_xml(
             j2=spin2(st.get("J", "0")),
             parity=_parity(st.get("P", "+")),
             energy=float(st.get("E", "nan")),
+            t2=_state_t2(st.get("T")),
         )
         for st in sysnode.findall("state")
     )

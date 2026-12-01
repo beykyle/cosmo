@@ -63,6 +63,18 @@ the `com.int` file of PSDPF do; excitations out of the core are not in the space
 separation is then approximate. In general the separation is exact only in a complete Nħω
 space; otherwise read $N_\mathrm{cm}$ per level (see {doc}`../user-guide/cross-shell`).
 
+## Isospin
+
+Every level's isospin comes from the expectation value of $T_-T_+ = T^2 - T_z(T_z+1)$, with
+CoSMo's convention $t_z = +1/2$ for a neutron, so $T_+$ turns a proton into a neutron and
+$2T_z = N - Z$ (valence nucleons). As a two-body operator,
+$T_-T_+ = N_p - \sum_{kl} a^\dagger_{p,l} a_{p,k} a^\dagger_{n,k} a_{n,l}$ over the m-orbits,
+and $2T = \sqrt{4\langle T_-T_+\rangle + 2T_z(2T_z+2) + 1} - 1$, as CoSMo computes it.
+$T$ is a good quantum number only when both the Hamiltonian and the basis respect isospin: an
+interaction with a Coulomb or other charge-dependent term, or a truncation that treats protons
+and neutrons differently (an occupation window on one species), mixes isospins, and the printed
+$T$ is then in general not a half-integer (shown with `?`).
+
 ## Every state of a small space: the test reference
 
 The tests check strength functions and transfer amplitudes against every eigenstate of small

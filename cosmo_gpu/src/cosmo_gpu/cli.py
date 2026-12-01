@@ -180,17 +180,22 @@ def _print_levels(args: argparse.Namespace, system: CosmoSystem | None, lev: Lev
     print("# timings " + "  ".join(f"{k}={v:.2f}s" for k, v in lev.timings.items()))
     if lev.info:
         print("# rank 0 " + "  ".join(f"{k}={v:.6g}" for k, v in lev.info.items()))
-    cosmo_e = [st.energy for st in system.cosmo_states] if system is not None else []
-    extra = f" {'CoSMo E':>11}" if cosmo_e else ""
+    cosmo = system.cosmo_states if system is not None else ()
+    extra = f" {'CoSMo E':>11} {'CoSMo T':>7}" if cosmo else ""
     extra += f" {'N_cm':>8}" if lev.n_cm is not None else ""
+    t_head = f" {'T':>6}" if lev.isospins is not None else ""
     if args.lawson and lev.n_cm is None:
         print("# energies are eigenvalues of H + beta_cm O (N_cm not computed)")
-    print(f"# {'k':>3} {'E (MeV)':>14} {'Ex':>10} {'J':>6} {'residual':>10}{extra}")
+    print(f"# {'k':>3} {'E (MeV)':>14} {'Ex':>10} {'J':>6}{t_head} {'residual':>10}{extra}")
     for i, (e, j, r) in enumerate(zip(lev.energies, lev.spins, lev.residuals, strict=True)):
         ex = e - lev.energies[0]
-        col = f" {cosmo_e[i]:11.3f}" if i < len(cosmo_e) else ""
+        t_col = f" {_format_j(lev.isospins[i]):>6}" if lev.isospins is not None else ""
+        col = ""
+        if i < len(cosmo):
+            t2 = cosmo[i].t2
+            col = f" {cosmo[i].energy:11.3f} {'?' if t2 is None else _j_label(t2):>7}"
         col += f" {lev.n_cm[i]:8.4f}" if lev.n_cm is not None else ""
-        print(f"  {i + 1:>3} {e:14.6f} {ex:10.4f} {_format_j(j) + sign:>6} {r:10.2e}{col}")
+        print(f"  {i + 1:>3} {e:14.6f} {ex:10.4f} {_format_j(j) + sign:>6}{t_col} {r:10.2e}{col}")
 
 
 def _operator(args: argparse.Namespace, space: ModelSpace) -> tuple[Tensor, float, str]:

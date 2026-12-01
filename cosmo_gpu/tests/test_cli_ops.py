@@ -175,7 +175,8 @@ def test_transfer_flags_final_j_below_m(capsys: pytest.CaptureFixture[str]):
 
 
 def test_transfer_builds_the_final_h_once(monkeypatch, capsys: pytest.CaptureFixture[str]):
-    """The final solve's H is reused for the strength runs (on the dst basis: H and J^2 only);
+    """The final solve's H is reused for the strength runs (on the dst basis: H, T-T+ for the
+    levels' T, and J^2 only);
     --resolved 0 skips the final solve and gives the same sums."""
     from cosmo_gpu.operator_tables import hamiltonian_tables as real
 
@@ -191,7 +192,7 @@ def test_transfer_builds_the_final_h_once(monkeypatch, capsys: pytest.CaptureFix
     assert main(argv) == 0
     out_resolved = capsys.readouterr().out
     dst_dim = max(built)  # 22Ne (4206) > 21Ne (1935)
-    assert built.count(dst_dim) == 2  # H by the solve (reused), J^2 for the split
+    assert built.count(dst_dim) == 3  # H by the solve (reused), T-T+ for T, J^2 for the split
     built.clear()
     assert main([*argv[:5], "--resolved", "0"]) == 0
     out_basis_only = capsys.readouterr().out
@@ -306,13 +307,28 @@ def test_lawson_levels_survive_a_failed_n_cm(monkeypatch, capsys: pytest.Capture
     def oom(*args, **kw):
         raise MemoryError("out of device memory")
 
-    monkeypatch.setattr("cosmo_gpu.solve._cm_expectation", oom)
+    monkeypatch.setattr("cosmo_gpu.solve.cm_interaction", oom)
     assert main(["levels", "20Ne", "sd", "usdb", "--lawson", "1", "-n", "3"]) == 0
     out, err = capsys.readouterr()
     assert "N_cm not computed (out of device memory)" in err
     assert "H + beta_cm O" in out
     header = next(x for x in out.splitlines() if "residual" in x)
     assert "N_cm" not in header
+    assert len([x for x in out.splitlines() if not x.startswith("#")]) == 3
+
+
+def test_levels_survive_a_failed_t(monkeypatch, capsys: pytest.CaptureFixture[str]):
+    """Out of memory for T after the solve: the levels are printed without the T column."""
+
+    def oom(*args, **kw):
+        raise MemoryError("out of device memory")
+
+    monkeypatch.setattr("cosmo_gpu.solve.t_lowering_raising", oom)
+    assert main(["levels", "20Ne", "sd", "usdb", "-n", "3"]) == 0
+    out, err = capsys.readouterr()
+    assert "T not computed (out of device memory)" in err
+    header = next(x for x in out.splitlines() if "residual" in x)
+    assert header.split()[5:7] == ["J", "residual"]  # "#", "k", "E", "(MeV)", "Ex", "J"
     assert len([x for x in out.splitlines() if not x.startswith("#")]) == 3
 
 

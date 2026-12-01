@@ -28,6 +28,7 @@ from cosmo_gpu.center_of_mass import cm_interaction, with_lawson
 from cosmo_gpu.cosmo_xml import CosmoSystem
 from cosmo_gpu.distributed import RunOptions, slurm_world
 from cosmo_gpu.interaction import MSchemeInteraction, read_interaction, to_mscheme
+from cosmo_gpu.isospin import t_from_expectation, t_lowering_raising
 from cosmo_gpu.lanczos import SolverOptions, block_lanczos, cliff_warning
 from cosmo_gpu.modelspace import ModelSpace, load_hamiltonian_spec, load_model_space, parse_nucleus
 from cosmo_gpu.onthefly import OnTheFlyOperator, j_expectation, jplus_operator
@@ -62,6 +63,7 @@ class Levels:
     info: dict[str, float] = field(default_factory=dict)
     n_cm: NDArray[np.float64] | None = None  # <O>/A per level with the Lawson term (N_cm)
     cm_shift: NDArray[np.float64] | None = None  # beta_cm <O> taken off each energy (--lawson)
+    isospins: NDArray[np.float64] | None = None  # T per level from <T-T+> (None: not computed)
 
     def matvec(self, X: NDArray[np.float64]) -> NDArray[np.float64]:
         """``X H^T`` for a block of row vectors, with whichever H was used."""
@@ -309,17 +311,26 @@ def solve_system(
     solver: SolverOptions | None = None,
     run: RunOptions | None = None,
 ) -> Levels:
-    """Diagonalize a ``setup_system`` result; Lawson-shifted energies and N_cm as KSHELL."""
+    """Diagonalize a ``setup_system`` result; T, Lawson-shifted energies and N_cm as KSHELL.
+
+    Where the eigenvectors are at hand (not on the sharded multi-GPU path), every level gets
+    its isospin ``Levels.isospins`` from ``<T-T+>`` (``isospin``).
+    """
     basis, t = su.basis, dict(su.timings)
     lev = _solve_levels(
         basis, su.inter, nev, matvec, solver or SolverOptions(), run or RunOptions(), t
     )
     beta_cm, zv, nv, space = su.beta_cm, su.z_val, su.n_val, su.space
+    on_gpu = matvec == "gpu" and basis.dim > DENSE_LIMIT
+    if lev.vectors is not None:  # not on the sharded multi-GPU path
+        try:
+            x = _expectation(basis, lev.vectors, t_lowering_raising(space), on_gpu)
+            lev.isospins = t_from_expectation(x, nv - zv)
+        except MemoryError as err:  # cupy's OutOfMemoryError is one: keep the solve
+            print(f"# WARNING: T not computed ({err})", file=sys.stderr)
     if (beta_cm or su.builtin_lawson) and lev.vectors is not None:
         try:
-            expect = _cm_expectation(
-                basis, lev.vectors, matvec == "gpu" and basis.dim > DENSE_LIMIT
-            )
+            expect = _expectation(basis, lev.vectors, cm_interaction(space), on_gpu)
         except MemoryError as err:  # cupy's OutOfMemoryError is one: keep the solve
             unshifted = "; the energies are of H + beta_cm O, unshifted" if beta_cm else ""
             print(f"# WARNING: N_cm not computed ({err}){unshifted}", file=sys.stderr)
@@ -349,11 +360,13 @@ def device(
     return OnTheFlyOperator, NumpyBackend(), np.asarray
 
 
-def _cm_expectation(basis: MBasis, vectors: NDArray[np.float64], gpu: bool) -> NDArray[np.float64]:
-    """``<O>`` of every row of ``vectors`` (on the device when the solve was)."""
+def _expectation(
+    basis: MBasis, vectors: NDArray[np.float64], inter: MSchemeInteraction, gpu: bool
+) -> NDArray[np.float64]:
+    """``<O>`` of every row of ``vectors`` for an m-scheme operator (on the device if ``gpu``)."""
     make, backend, to_device = device(gpu)
     v = to_device(vectors)
-    ov = make(hamiltonian_tables(basis, cm_interaction(basis.space))).matvec(v)
+    ov = make(hamiltonian_tables(basis, inter)).matvec(v)
     return backend.to_host(np.einsum("ij,ij->i", v, ov))  # CuPy's einsum for device arrays
 
 

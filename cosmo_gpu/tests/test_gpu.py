@@ -200,6 +200,9 @@ def test_compute_levels_gpu_equals_cpu(nucleus, space, ham, parity, hw):
     b = compute_levels(nucleus, space, ham, matvec="gpu", **kw)
     np.testing.assert_allclose(b.energies, a.energies, atol=1e-10)
     np.testing.assert_allclose(b.spins, a.spins, atol=1e-8)
+    assert a.isospins is not None
+    assert b.isospins is not None
+    np.testing.assert_allclose(b.isospins, a.isospins, atol=1e-8)
     assert isinstance(b.vectors, np.ndarray)
     X = np.random.default_rng(13).standard_normal((2, a.basis.dim))
     assert float(np.max(np.abs(b.matvec(X) - a.matvec(X)))) < 1e-10
@@ -378,3 +381,19 @@ def test_restricted_matvec_zeroes_rows_it_does_not_own():
     np.testing.assert_array_equal(part[:, lo:hi], full[:, lo:hi])
     assert np.all(part[:, :lo] == 0.0)
     assert np.all(part[:, hi:] == 0.0)
+
+
+def test_isospin_on_gpu_equals_cpu():
+    """``<T-T+>`` on the device (the GPU solve path) equals the CPU kernel's; T per level too."""
+    from cosmo_gpu.isospin import t_lowering_raising
+    from cosmo_gpu.solve import _expectation, compute_levels
+
+    lev = compute_levels("22Na", "sd", "usdb", nev=6, matvec="gpu", solver=SolverOptions(tol=1e-10))
+    assert lev.vectors is not None
+    assert lev.isospins is not None
+    np.testing.assert_allclose(2 * lev.isospins, [0, 0, 2, 0, 0, 0], atol=1e-6)
+    X = np.random.default_rng(17).standard_normal((3, lev.basis.dim))
+    t_op = t_lowering_raising(lev.basis.space)
+    gpu = _expectation(lev.basis, X, t_op, True)
+    cpu = _expectation(lev.basis, X, t_op, False)
+    np.testing.assert_allclose(gpu, cpu, rtol=1e-12)

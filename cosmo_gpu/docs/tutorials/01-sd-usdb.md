@@ -18,11 +18,11 @@ The sd space has a 16O core, so 24Mg has four valence protons and four valence n
 ```text
 # 24Mg sd usdb  2M=0 parity=+
 # dimension 28503  blocks 1020  matvecs 324
-#   k        E (MeV)         Ex      J   residual
-    1     -87.104449     0.0000     0+   0.00e+00
-    2     -85.602148     1.5023     2+   9.77e-15
-    3     -82.988299     4.1161     2+   1.08e-14
-    4     -82.732013     4.3724     4+   5.98e-14
+#   k        E (MeV)         Ex      J      T   residual
+    1     -87.104449     0.0000     0+      0   0.00e+00
+    2     -85.602148     1.5023     2+      0   9.77e-15
+    3     -82.988299     4.1161     2+      0   1.08e-14
+    4     -82.732013     4.3724     4+      0   5.98e-14
 ```
 
 The ground state is 0⁺ and the first excited state a 2⁺ at 1.50 MeV, the start of the
