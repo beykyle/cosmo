@@ -18,10 +18,11 @@ from cosmo_gpu.angular import doubled_j
 from cosmo_gpu.backend import Array, NumpyBackend, VectorBackend
 from cosmo_gpu.basis import MBasis
 from cosmo_gpu.beta import GA_GV, LOGFT_K, cosmo_log_ft, log_ft
-from cosmo_gpu.center_of_mass import j2_interaction
+from cosmo_gpu.center_of_mass import cm_interaction, j2_interaction
 from cosmo_gpu.cosmo_xml import CosmoSystem, read_cosmo_xml
 from cosmo_gpu.distributed import RunOptions, slurm_world
 from cosmo_gpu.interaction import MSchemeInteraction
+from cosmo_gpu.isospin import t_lowering_raising
 from cosmo_gpu.lanczos import SolverOptions, planned_basis
 from cosmo_gpu.modelspace import ELEMENTS, ModelSpace, parse_nucleus
 from cosmo_gpu.one_nucleon import Channel, one_nucleon_strength
@@ -866,6 +867,10 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         f"{time.perf_counter() - t0:.1f} s; every rank builds them on the host: about "
         f"{HOST_BUILD_FACTOR * host / 1e9:.1f} GB of host memory per rank at the build"
     )
+    # one GPU then takes <T-T+> (and <O> with a Lawson term) with H's tables still resident
+    after = [hamiltonian_counts(su.basis, t_lowering_raising(su.space))]
+    if su.beta_cm or su.builtin_lawson:
+        after.append(hamiltonian_counts(su.basis, cm_interaction(su.space)))
     label = f"{args.gpu_mem:g} GB" if args.gpu_mem is not None else f"{args.device}"
     print(
         f"# per GPU: {label}, {total / 1e9:.1f} GB, of which {usable_bytes(total) / 1e9:.1f} GB "
@@ -874,11 +879,14 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     ncv0, kept0 = planned_basis(nev, args.block, dim, args.ncv, args.n_keep)
     print(f"# requested: {nev} states, block {args.block}, ncv {ncv0}, {kept0} kept at restart")
     print("#  GPUs  tables/GPU  vector/GPU  peak/GPU  fits  recommendation")
+    terms = f"CoSMo's TT/JJ terms (TT = {su.tt:g}, JJ = {su.jj:g})" if su.tt or su.jj else ""
     for n in gpus:
-        lay = rank_shares(h, j, n)
+        lay = rank_shares(h, j, n, tuple(after))
         req = option(lay, total, nev, dim, args.block, args.ncv, args.n_keep)
         rec = recommend(lay, total, nev, dim, args.block)
-        if lay.idle:
+        if terms and n > 1:
+            advice = "refused: the TT/JJ terms need one GPU"
+        elif lay.idle:
             advice = f"{lay.idle} GPU(s) would own no work: use at most {n - lay.idle}"
         elif req.fits and not req.stall:
             advice = "as requested"
@@ -895,12 +903,17 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         )
         if req.fits and req.stall:
             print(f"#        requested setting fits but stalls: {req.stall}")
-    need = min_gpus(h, j, total, nev, args.block, args.ncv, args.n_keep)
+    need = min_gpus(h, j, total, nev, args.block, args.ncv, args.n_keep, after=tuple(after))
     print(
         f"# the requested setting needs at least {need} GPU(s)"
         if need is not None
         else "# the requested setting does not fit on up to 64 GPUs"
     )
+    if terms:
+        print(
+            f"# {terms}: multi-GPU runs refuse them (the eigenvectors stay sharded); "
+            "run on one GPU or without the terms"
+        )
     return 0
 
 

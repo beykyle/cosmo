@@ -11,6 +11,11 @@ runs the per-block task pass and keeps only counts and costs, and
 ``TableCounts.device_bytes`` mirrors ``CudaOperator``'s upload. The blocks are dealt to ranks
 as the solver deals them (``distributed.deal_blocks``), so each rank's share of the tables and
 of the basis is the one the run will have.
+
+On one GPU the eigenvectors stay at hand, and after the solve each level's ``<T-T+>`` (and,
+with a Lawson term, ``<O>``) is taken with its own operator tables, built on the same device
+while H's are still resident (``solve._expectation``); the peak is then the larger of the
+solve's and that step's (``RankShares.after_bytes``). Several GPUs compute neither.
 """
 
 from __future__ import annotations
@@ -29,6 +34,7 @@ from cosmo_gpu.operator_tables import TableCounts
 WORK_BLOCKS = 6
 MARGIN_BYTES = 4e9  # kept free on every device, plus MARGIN_SHARE of it (cuBLAS, CuPy pool)
 MARGIN_SHARE = 0.04
+EXPECT_BLOCKS = 3  # an expectation value: the vectors, the operator on them, their product
 CONTEXT_BYTES = 0.6e9  # CUDA context and kernels, not visible to the solver's own check
 HOST_BUILD_FACTOR = 2.7  # peak host memory of a table build / table bytes (28Si 1-3hw: 90/33.5 GB)
 
@@ -106,6 +112,7 @@ class RankShares:
     table_bytes: NDArray[np.float64]
     width: NDArray[np.int64]
     idle: int = 0  # GPUs beyond the blocks with work: the solver refuses such a run
+    after_bytes: float = 0.0  # one GPU: H's tables and the largest expectation tables after it
 
     @property
     def max_width(self) -> int:
@@ -113,20 +120,25 @@ class RankShares:
         return int(self.width.max())
 
 
-def rank_shares(h: TableCounts, j: TableCounts, n_gpus: int) -> RankShares:
+def rank_shares(
+    h: TableCounts, j: TableCounts, n_gpus: int, after: tuple[TableCounts, ...] = ()
+) -> RankShares:
     """Per-rank device table bytes and basis share on ``n_gpus``, as the solver deals them.
 
     One GPU holds H and J+ together during the solve (``solve._solve_levels``). Several GPUs deal
     H's blocks by cost (``deal_blocks``), each rank uploading its blocks' tasks split by
     source owner; J+ comes after H is freed and is far smaller, so it does not set the peak.
     ``idle`` counts the GPUs beyond the blocks with work (``distributed.idle_ranks``); the
-    solver refuses such a run, and ``option`` marks it as not fitting.
+    solver refuses such a run, and ``option`` marks it as not fitting. ``after`` are the
+    tables of the expectation values one GPU takes after the solve, one at a time, with H's
+    tables still resident (``<T-T+>``, ``<O>``): ``after_bytes`` is H's and the largest.
     """
     b = h.dst
     sizes = np.diff(b.block_offset)
     if n_gpus == 1:
         tables = np.array([float(h.device_bytes() + j.device_bytes())])
-        return RankShares(1, tables, np.array([int(sizes.sum())]))
+        late = float(h.device_bytes() + max(t.device_bytes() for t in after)) if after else 0.0
+        return RankShares(1, tables, np.array([int(sizes.sum())]), after_bytes=late)
     owner = deal_blocks(h.block_cost, n_gpus)
     tables = np.zeros(n_gpus)
     width = np.zeros(n_gpus, np.int64)
@@ -160,7 +172,9 @@ def option(
 ) -> Option:
     """Peak memory and fit of one setting (``ncv``/``n_keep`` None: the solver's defaults).
 
-    A split with idle GPUs (``RankShares.idle``) never fits: the solver refuses it.
+    A split with idle GPUs (``RankShares.idle``) never fits: the solver refuses it. On one GPU
+    the peak is the larger of the solve's and that of the expectation values after it
+    (``RankShares.after_bytes`` and ``EXPECT_BLOCKS`` blocks of ``nev`` vectors).
 
     Raises
     ------
@@ -175,6 +189,8 @@ def option(
         ]
     )
     need = lay.table_bytes + vec
+    if lay.after_bytes:
+        need = np.maximum(need, lay.after_bytes + EXPECT_BLOCKS * nev * 8.0 * lay.width)
     worst = int(np.argmax(need))
     fits = bool(np.all(need <= usable_bytes(total))) and lay.idle == 0
     stall = cliff_warning(nev, block, dim, ncv_eff, n_keep) or ""
@@ -213,11 +229,15 @@ def min_gpus(
     ncv: int | None,
     n_keep: int | None,
     limit: int = 64,
+    after: tuple[TableCounts, ...] = (),
 ) -> int | None:
-    """Fewest GPUs on which this exact setting fits (None if more than ``limit``)."""
+    """Fewest GPUs on which this exact setting fits (None if more than ``limit``).
+
+    ``after``: the expectation values' tables on one GPU (``rank_shares``).
+    """
     for n in range(1, limit + 1):
         try:
-            if option(rank_shares(h, j, n), total, nev, h.dst.dim, block, ncv, n_keep).fits:
+            if option(rank_shares(h, j, n, after), total, nev, h.dst.dim, block, ncv, n_keep).fits:
                 return n
         except ValueError:
             return None

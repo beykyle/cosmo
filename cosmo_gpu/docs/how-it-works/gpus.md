@@ -52,7 +52,11 @@ $$
 with $w$ the GPU's share of the basis (amplitudes), $w_\mathrm{max}$ the largest share, $b$
 the block size: $n_\mathrm{cv}$ Lanczos basis vectors, 6 working blocks and, on several GPUs
 only, 3 receive buffers for the ring ($3b\,w_\mathrm{max}$). The solver keeps a margin of 4 GB + 4% of
-the device memory free. Multi-GPU runs check this after uploading the tables and stop if it
+the device memory free. On one GPU the eigenvectors stay at hand, and after the solve each
+level's $\langle T_-T_+\rangle$ (and, with a Lawson term, $\langle O\rangle$) is taken with
+that operator's own tables, built while the Hamiltonian's are still resident: the peak is the
+larger of the solve's and $\text{H tables} + \text{largest expectation tables} + 8\,\text{B}
+\times 3\,n_\mathrm{ev}\,D$. Multi-GPU runs check this after uploading the tables and stop if it
 does not fit; `cosmo-gpu plan` evaluates the same formula beforehand (see
 {doc}`../user-guide/gpu-runs`).
 

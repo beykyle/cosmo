@@ -119,7 +119,10 @@ whether it fits. When it does not, the plan recommends the largest Lanczos basis
 without stalling the restarts, first at the requested block size, then at 2, then at 1. Here 8
 H200 hold the default settings, and 4 H200 need a smaller basis at block size 2 (see
 {doc}`../tutorials/05-multi-gpu`). The printed peak is an upper bound, typically 1–17% above
-the measured one.
+the measured one. On one GPU it includes the tables of $T$ (and $N_\mathrm{cm}$ with a Lawson
+term), computed after the solve while the Hamiltonian's tables are still on the device. With
+CoSMo's TT or JJ terms (`--add tt=`, `jj=` or a system file's), the rows of several GPUs read
+`refused`: a multi-GPU run keeps the eigenvectors sharded and cannot take the terms off.
 
 `plan` takes the system options of `levels`, the solver settings `--m2`, `--block`, `--ncv`
 and `--n-keep`, the GPU counts `--gpus` (default `1,2,4,8`), and either a GPU model with
