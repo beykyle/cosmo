@@ -219,3 +219,25 @@ def test_other_catalogue_cm_files_equal_the_folded_operator(ham, space_name, nuc
     got = hamiltonian_operator(b, cm_interaction(space)).matvec(x)
     want = hamiltonian_operator(b, to_mscheme(read_interaction(one, space, z + n))).matvec(x)
     assert float(np.abs(got - want).max() / np.abs(want).max()) < 1e-6
+
+
+def test_lawson_attribute_with_a_core_warns_at_the_caller(monkeypatch: pytest.MonkeyPatch):
+    """A Lawson attribute in a space with a core warns (CoSMo does not fold the core), and the
+    warning points at the caller of load_interaction or setup_system, here this file."""
+    import dataclasses
+    from pathlib import Path
+
+    from cosmo_gpu import solve
+    from cosmo_gpu.cosmo_xml import read_cosmo_xml
+
+    usdb = dataclasses.replace(load_hamiltonian_spec("usdb", "sd"), lawson=1.0)
+    monkeypatch.setattr(solve, "load_hamiltonian_spec", lambda name, space: usdb)
+    with pytest.warns(UserWarning, match="sd has a core") as rec:
+        solve.load_interaction("20Ne", "sd", "usdb")
+    assert [w.filename for w in rec if "has a core" in str(w.message)] == [__file__]
+    xml = Path(__file__).parent / "data" / "cosmo_usdb" / "22Na_usdb+.xml"
+    system = read_cosmo_xml(xml)
+    system = dataclasses.replace(system, hamiltonian=usdb)
+    with pytest.warns(UserWarning, match="sd has a core") as rec:
+        solve.setup_system("", None, None, system=system)
+    assert [w.filename for w in rec if "has a core" in str(w.message)] == [__file__]
