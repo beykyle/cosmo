@@ -130,3 +130,47 @@ def test_memory_shortfall_message():
     assert "on rank 1" in msg
     assert "cosmo-gpu plan" in msg
     assert "at least" not in msg
+
+
+def test_one_gpu_peak_counts_the_expectation_tables():
+    """One GPU takes <T-T+> (and <O> with a Lawson term) after the solve with H's tables
+    still resident: the peak is the larger of the solve's and that step's; several GPUs
+    compute neither, so their peak is unchanged."""
+    from cosmo_gpu.center_of_mass import cm_interaction
+    from cosmo_gpu.isospin import t_lowering_raising
+    from cosmo_gpu.plan import CONTEXT_BYTES, EXPECT_BLOCKS
+
+    su = _setup(CASES[1])
+    h, j = hamiltonian_counts(su.basis, su.inter), jplus_counts(su.basis)
+    t = hamiltonian_counts(su.basis, t_lowering_raising(su.space))
+    cm = hamiltonian_counts(su.basis, cm_interaction(su.space))
+    dim = su.basis.dim
+    solve = option(rank_shares(h, j, 1), 1e12, 10, dim, 4).peak_bytes
+    after = h.device_bytes() + t.device_bytes() + EXPECT_BLOCKS * 10 * 8.0 * dim + CONTEXT_BYTES
+    assert after > solve  # 33Al 1hw: T's tables outweigh the Lanczos vectors
+    got = option(rank_shares(h, j, 1, (t,)), 1e12, 10, dim, 4).peak_bytes
+    assert got == pytest.approx(after, rel=1e-12)
+    both = option(rank_shares(h, j, 1, (t, cm)), 1e12, 10, dim, 4).peak_bytes
+    assert both == pytest.approx(after + max(0, cm.device_bytes() - t.device_bytes()))
+    two = option(rank_shares(h, j, 2, (t,)), 1e12, 10, dim, 4)
+    assert two.peak_bytes == option(rank_shares(h, j, 2), 1e12, 10, dim, 4).peak_bytes
+    # a device that holds the solve but not the expectation step after it
+    total = (solve + 4e9) / (1 - 0.04)
+    assert option(rank_shares(h, j, 1), total, 10, dim, 4).fits
+    assert not option(rank_shares(h, j, 1, (t,)), total, 10, dim, 4).fits
+
+
+def test_plan_says_multi_gpu_refuses_tt_jj(capsys: pytest.CaptureFixture[str]):
+    """TT/JJ terms (--add or a CoSMo file): the multi-GPU rows are marked refused and a note
+    follows the table; without them the rows are as before."""
+    argv = ["plan", "33Al", "spsdpf", "fsu9", "--parity", "-1", "--hw", "1:1", "--gpus", "1,2"]
+    assert main([*argv, "--add", "tt=1"]) == 0
+    out = capsys.readouterr().out
+    rows = [x for x in out.splitlines() if x.startswith("      ")]
+    assert rows[0].endswith("as requested")
+    assert rows[1].endswith("refused: the TT/JJ terms need one GPU")
+    assert "# CoSMo's TT/JJ terms (TT = 1, JJ = 0): multi-GPU runs refuse them" in out
+    assert main(argv) == 0
+    out = capsys.readouterr().out
+    assert "refuse" not in out
+    assert out.count("as requested") == 2
