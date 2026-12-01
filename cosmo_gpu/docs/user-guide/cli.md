@@ -121,29 +121,60 @@ CoSMo stored (`CoSMo E`, `CoSMo T`). On several GPUs the eigenvectors stay shard
 
 ## `transitions`
 
-B(E2) or B(M1) among the lowest levels.
+$B(E\lambda)$ or $B(M\lambda)$ among the lowest levels, and optionally the static moments.
 
 ```console
 $ cosmo-gpu transitions 24Mg sd usdb --op E2 --charges 1.5,0.5 --b 1.708 -n 6
+$ cosmo-gpu transitions 20Ne sd usdb --op E2 --b A --wu --moments -n 6
+$ cosmo-gpu transitions 25Mg sd usdb --op M1 --moments -n 6
 ```
 
-`--op {E2,M1}`
-: The operator (default E2).
+`--op E<λ>|M<λ>`
+: The operator: an electric or magnetic multipole of any $\lambda \ge 1$, e.g. `E2` (default),
+  `M1`, `E1`, `E3`, `E4`, `M2`, `M3` (Bohr-Mottelson's single-particle operators, see
+  {doc}`../how-it-works/observables`).
 
 `--charges EP,EN`
-: E2 effective charges (default `1.5,0.5`).
+: Effective charges of the electric multipoles (default `1.5,0.5`; for E1 the recoil charges
+  $e_p = N/A$, $e_n = -Z/A$ of the nucleus, as CoSMo).
 
 `--g GLP,GSP,GLN,GSN`
-: M1 g factors (default free nucleons).
+: g factors of the magnetic multipoles (default free nucleons, `1,5.5857,0,-3.82608`).
 
-`--b B`
-: Oscillator length in fm (default 1, i.e. results in $e^2b^4$).
+`--b B|A`
+: Oscillator length in fm, or `A` for CoSMo's
+  $\hbar\omega = 45A^{-1/3} - 25A^{-2/3}$ MeV and $b = \hbar c/\sqrt{\hbar\omega\, m_N}$
+  (1.7735 fm for $A = 20$). Without it $B$ is in oscillator units: $e^2b^{2\lambda}$ (E),
+  $\mu_N^2 b^{2\lambda-2}$ (M); with it in $e^2\mathrm{fm}^{2\lambda}$ and
+  $\mu_N^2\mathrm{fm}^{2\lambda-2}$.
 
-$B(k;\,i\to f) = |\langle f\Vert T^k\Vert i\rangle|^2/(2J_i+1)$.
+`--wu`
+: Add a column with $B$ in Weisskopf units (needs `--b`, except for M1).
+
+`--moments`
+: Add the static moments of the levels after the transitions: the quadrupole moment
+  $Q = \sqrt{16\pi/5}\,\langle JJ|E2_0|JJ\rangle$ (in $e\,b^2$, or $e\,\mathrm{fm}^2$
+  with `--b`) for `--op E2`, the magnetic moment
+  $\mu = \sqrt{4\pi/3}\,\langle JJ|M1_0|JJ\rangle$ ($\mu_N$) for `--op M1`. These are
+  CoSMo's `<moment>` values.
+
+`--final-hw MIN:MAX`
+: For a parity-changing operator: the truncation of the other parity (default `--hw`).
+
+$B(\lambda;\,i\to f) = |\langle f\Vert T^\lambda\Vert i\rangle|^2/(2J_i+1)$.
+
+An operator that changes parity (E1, M2, E3, ...) connects the lowest `-n` levels of the
+nucleus to the lowest `-n` levels of the other parity, which are solved as well; both
+directions are printed. A space of one parity (`sd`, `fp`) has no such states: that is a usage
+error. For example, the isovector E1 from the 0ħω ground state of $^{16}$O to its 1ħω states:
+
+```console
+$ cosmo-gpu transitions 16O spsdpf fsu9 --parity 1 --hw 0:0 --final-hw 1:1 --op E1 -n 8
+```
 
 ## `strength`
 
-An E2 or M1 strength function from the ground state: the distribution of $B$ over all final
+A strength function from the ground state (any `--op` that keeps the parity): the distribution of $B$ over all final
 states, from a short Lanczos run.
 
 ```console

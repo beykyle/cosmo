@@ -17,7 +17,7 @@ Installing the package provides one command, `cosmo-gpu`, with five subcommands:
 | Command | Computes |
 | --- | --- |
 | `levels` | the lowest levels of a nucleus, with $J$ |
-| `transitions` | B(E2) or B(M1) among the lowest levels |
+| `transitions` | B(Eλ) or B(Mλ) among the lowest levels, static moments |
 | `strength` | an E2 or M1 strength function from the ground state |
 | `transfer` | one-nucleon addition or removal strength, with spectroscopic factors |
 | `plan` | whether a large run fits on a given number of GPUs |
