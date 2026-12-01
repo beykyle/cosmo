@@ -1,20 +1,21 @@
-"""Stage-7 observables against CoSMo: EM units, any multipole, moments, beta decay, TT/JJ.
+"""Stage-7 observables against CoSMo: EM units, multipoles, moments, beta, TT/JJ, SDI, Coulomb.
 
 References: ``tests/data/cosmo_stage7_reference.json`` (CoSMo ``XSHLEMB`` runs on the systems in
 ``tests/data/cosmo_stage7/*.xml``; its ``notes`` give the columns and units) and
-``tests/data/cosmo_stage7_levels.json`` (6-decimal energies of the TT/JJ systems from the
-``DEXHVJTcsb`` logs). Our states come from the same XML files (``read_cosmo_xml``, inputs
-rounded to float32 as CoSMo reads them), are named like CoSMo's (``J+(k)``: J, parity, order
-within J) and checked against CoSMo's energy; only states CoSMo converged (eigenvector error
-below ``vector_tol``) and only pairs CoSMo printed are compared. ``XSHLEMB`` leaves out pairs
-whose ``C(J_D M_D; K dM|J_P M_P)`` vanishes at the run's M (at M = 0, every odd
-``J_i + K + J_f``), hence the 2M = 2 systems ``20F_M2`` and ``22Na_M2``.
+``tests/data/cosmo_stage7_levels.json`` (6-decimal energies of the TT/JJ, SDI and Coulomb
+systems from the ``DEXHVJTcsb`` logs). Our states come from the same XML files
+(``read_cosmo_xml``, inputs rounded to float32 as CoSMo reads them), are named like CoSMo's
+(``J+(k)``: J, parity, order within J) and checked against CoSMo's energy; only states CoSMo
+converged (eigenvector error below ``vector_tol``) and only pairs CoSMo printed are compared.
+``XSHLEMB`` leaves out pairs whose ``C(J_D M_D; K dM|J_P M_P)`` vanishes at the run's M (at
+M = 0, every odd ``J_i + K + J_f``), hence the 2M = 2 systems ``20F_M2`` and ``22Na_M2``.
 
 B is ``|<f||O||i>|^2 / (2 J_i + 1)`` with ``i`` CoSMo's parent. CoSMo prints 6 significant
 digits; the tolerances are 2e-5 (E, GT, F) and 5e-5 (M, as in ``test_cosmo_ops``), although
 with CoSMo's own nucleon moments (``units.MU_PROTON``, ``MU_NEUTRON``) every B of these runs,
 M1 and M3 included, agrees to 5e-6 (the printed precision).
-SDI and Coulomb systems are not compared here.
+The SDI (``Delta``) and Coulomb systems compare energies to 6 decimals, J and (without
+Coulomb) T.
 """
 
 from __future__ import annotations
@@ -262,3 +263,53 @@ def test_tt_jj_levels_match_cosmo(key: str):
     assert len(xml) == len(LEVELS6[key])
     assert sorted(xml.values()) == pytest.approx(sorted(r[2] for r in LEVELS6[key]), abs=5e-5)
     assert np.all(np.diff(lev.energies) >= 0)
+
+
+SDI_COULOMB = [
+    "18Ne_C",
+    "20Ne_C",
+    "20Ne_1hw-_C",
+    "20Ne_SDI",
+    "20Ne_SDIsp",
+    "22Na_SDI",
+    "22Na_SDIprec",
+]
+
+
+@pytest.mark.parametrize("key", SDI_COULOMB)
+def test_sdi_and_coulomb_levels_match_cosmo(key: str):
+    """CoSMo's ``Delta`` (SDI, its normalization) and ``Coulomb`` (e^2/b times |r1 - r2|^-1,
+    pp only) attributes: the 14 lowest energies to 6 decimals; J and T matched by (J, T, order)
+    where CoSMo's are good. ``20Ne_SDI`` (SDI alone, zero s.p. energies) has a 7-fold
+    degenerate level whose states are arbitrary mixtures: only its energies are compared."""
+    lev = _levels(key)
+    theirs = LEVELS6[key]
+    assert all(r[3] < CONVERGED for r in theirs)
+    ours = np.sort(lev.energies)[: len(theirs)]
+    assert ours == pytest.approx(sorted(r[2] for r in theirs), abs=E_TOL)
+    if key == "20Ne_SDI":
+        return
+    assert lev.isospins is not None
+    coulomb = read_cosmo_xml(DATA / f"{key}.xml").hamiltonian.coulomb > 0
+    by_j: dict[int, list[tuple[float, float]]] = {}
+    for e, j, t in zip(lev.energies, lev.spins, lev.isospins, strict=True):
+        by_j.setdefault(int(doubled_j(j)), []).append((float(e), float(t)))
+    n = 0
+    for j2 in sorted({r[0] for r in theirs if r[0] >= 0}):
+        rows = sorted((r for r in theirs if r[0] == j2), key=lambda r: r[2])
+        for k, (_, t2, e, _) in enumerate(rows):
+            if k >= len(by_j[j2]):
+                continue
+            mine, t = by_j[j2][k]
+            assert mine == pytest.approx(e, abs=E_TOL), (j2, k)
+            if t2 >= 0 and not coulomb:
+                assert int(doubled_j(t)) == t2, (j2, k)
+            n += 1
+    assert n >= 12
+
+
+def test_delta_on_matrix_takes_precedence():
+    """``22Na_SDIprec``: ``<matrix Delta=0.3>`` over ``<hamiltonian Delta=1>``, as ``22Na_SDI``."""
+    assert read_cosmo_xml(DATA / "22Na_SDIprec.xml").hamiltonian.delta == 0.3
+    assert read_cosmo_xml(DATA / "22Na_SDI.xml").hamiltonian.delta == 0.3
+    assert np.array_equal(_levels("22Na_SDIprec").energies, _levels("22Na_SDI").energies)

@@ -140,27 +140,8 @@ class HamiltonianSpec:
     valence_space: str
     files: tuple[InteractionFile, ...]
     lawson: float = 0.0  # CoSMo's ``Lawson="beta"`` attribute: beta_cm O added on reading
-    coulomb: float = 0.0  # CoSMo's ``Coulomb="e^2"`` attribute (pp Coulomb force; refused)
-    delta: float = 0.0  # CoSMo's ``Delta="a"`` attribute (surface delta force; refused)
-
-    def refuse_unsupported_terms(self) -> None:
-        """Refuse the analytic terms CoSMo adds on reading that this code lacks.
-
-        Raises
-        ------
-        NotImplementedError
-            For a nonzero ``Coulomb`` or ``Delta`` (zero adds nothing, as in CoSMo).
-        """
-        for attr, value, what in (
-            ("Coulomb", self.coulomb, "Coulomb force"),
-            ("Delta", self.delta, "surface delta force"),
-        ):
-            if value != 0.0:
-                msg = (
-                    f"hamiltonian {self.name}: CoSMo's {attr}={value:g} ({what}) is not "
-                    "implemented yet"
-                )
-                raise NotImplementedError(msg)
+    coulomb: float = 0.0  # CoSMo's ``Coulomb="e^2/b"`` attribute (MeV): pp Coulomb force
+    delta: float = 0.0  # CoSMo's ``Delta="A"`` attribute (MeV): surface delta force
 
     @property
     def builtin_lawson(self) -> float:
@@ -267,8 +248,8 @@ def parse_hamiltonian(h: ET.Element, interactions_dir: Path | None = None) -> Ha
     ``<scale rank="1|2">`` factors are kept; ``<formulascale>`` is ignored, as CoSMo does.
     CoSMo's ``<tagfile>`` (extra s.p. energies and particle-hole terms added to the files) and
     ``<jispfile>`` (JISP-format) inputs raise ``NotImplementedError``. The ``Lawson``,
-    ``Coulomb`` and ``Delta`` attributes are kept (``read_interaction`` refuses the last two
-    when nonzero).
+    ``Coulomb`` and ``Delta`` attributes are kept (``solve.build_interaction`` applies them).
+    A Hamiltonian without ``<file>`` is one of formula terms only (zero s.p. energies).
     """
     name = h.get("name", "")
     for tag in UNSUPPORTED_HAMILTONIAN_CHILDREN:
@@ -292,9 +273,6 @@ def parse_hamiltonian(h: ET.Element, interactions_dir: Path | None = None) -> Ha
                 tbme_scale=scales[2],
             )
         )
-    if not files:
-        msg = f"hamiltonian {name}: only OXBASH <file> entries are supported"
-        raise NotImplementedError(msg)
     return HamiltonianSpec(
         name=name,
         valence_space=h.get("valencespace", ""),
