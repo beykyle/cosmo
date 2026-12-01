@@ -21,8 +21,8 @@ $ uv run cosmo-gpu levels 16O psdpf psdpf --parity 1 --hw 0:0 -n 1
 ```
 
 ```text
-#   k        E (MeV)         Ex      J   residual     N_cm
-    1    -118.703142     0.0000     0+   0.00e+00   0.0000
+#   k        E (MeV)         Ex      J      T   residual     N_cm
+    1    -118.703142     0.0000     0+      0   0.00e+00   0.0000
 ```
 
 Repeating this for the neighbours (15O and 41Ca need `--parity -1`) gives:
@@ -51,11 +51,11 @@ $ uv run cosmo-gpu levels 40Ca psdpf psdpf --parity -1 --hw 1:1 -n 10
 
 ```text
 # dimension 80  blocks 24  matvecs 0
-#   k        E (MeV)         Ex      J   residual     N_cm
-    1    -348.518327     0.0000     3-   0.00e+00  -0.0000
-    2    -347.597207     0.9211     5-   0.00e+00  -0.0000
-    3    -346.766413     1.7519     0-   0.00e+00  -0.0000
-    4    -346.428561     2.0898     4-   0.00e+00  -0.0000
+#   k        E (MeV)         Ex      J      T   residual     N_cm
+    1    -348.518327     0.0000     3-      0   0.00e+00  -0.0000
+    2    -347.597207     0.9211     5-      0   0.00e+00  -0.0000
+    3    -346.766413     1.7519     0-      0   0.00e+00  -0.0000
+    4    -346.428561     2.0898     4-      0   0.00e+00  -0.0000
 ```
 
 Measured from the 0⁺ ground state at −352.139471 MeV, the first 3⁻ lies at 3.621 MeV and the
