@@ -397,3 +397,19 @@ def test_isospin_on_gpu_equals_cpu():
     gpu = _expectation(lev.basis, X, t_op, True)
     cpu = _expectation(lev.basis, X, t_op, False)
     np.testing.assert_allclose(gpu, cpu, rtol=1e-12)
+
+
+def test_formula_terms_on_gpu_equal_cpu():
+    """Coulomb (pp only: pp and nn tables differ) and Q.Q added to usdb: GPU solve = CPU."""
+    from cosmo_gpu.solve import FormulaTerms, compute_levels
+
+    terms = FormulaTerms(coulomb=0.8, qq=0.05)
+    kw: dict[str, Any] = {"nev": 6, "terms": terms, "solver": SolverOptions(tol=1e-10)}
+    a = compute_levels("24Mg", "sd", "usdb", matvec="auto", **kw)
+    b = compute_levels("24Mg", "sd", "usdb", matvec="gpu", **kw)
+    plain = compute_levels("24Mg", "sd", "usdb", matvec="auto", nev=6)
+    np.testing.assert_allclose(b.energies, a.energies, atol=1e-10)
+    np.testing.assert_allclose(b.spins, a.spins, atol=1e-8)
+    X = np.random.default_rng(19).standard_normal((2, a.basis.dim))
+    assert float(np.max(np.abs(b.matvec(X) - a.matvec(X)))) < 1e-10
+    assert float(np.max(np.abs(a.matvec(X) - plain.matvec(X)))) > 1.0  # the terms are in
