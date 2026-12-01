@@ -158,6 +158,12 @@ CoSMo's convention $t_z = +1/2$ for a neutron, so $T_+$ turns a proton into a ne
 $2T_z = N - Z$ (valence nucleons). As a two-body operator,
 $T_-T_+ = N_p - \sum_{kl} a^\dagger_{p,l} a_{p,k} a^\dagger_{n,k} a_{n,l}$ over the m-orbits,
 and $2T = \sqrt{4\langle T_-T_+\rangle + 2T_z(2T_z+2) + 1} - 1$, as CoSMo computes it.
+Computing it costs one extra operator-table build per solve, of the pn term only (no pp or
+nn terms), which is small next to the Hamiltonian's, and one application to the eigenvectors;
+if those tables do not fit in memory, $T$ is skipped with a warning and the levels are printed
+without it (a TT term then stays in the energies, also with a warning). The multi-GPU path,
+whose eigenvectors stay sharded, does not compute $T$.
+
 $T$ is a good quantum number only when both the Hamiltonian and the basis respect isospin: an
 interaction with a Coulomb or other charge-dependent term, or a truncation that treats protons
 and neutrons differently (an occupation window on one species), mixes isospins, and the printed
