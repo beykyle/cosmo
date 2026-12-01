@@ -60,16 +60,25 @@ from cosmo_gpu.plan import (
 from cosmo_gpu.solve import (
     BAD_SPIN_TOL,
     DENSE_LIMIT,
+    NO_INTERACTION,
+    FormulaTerms,
     Levels,
     MatVecFn,
     SystemSetup,
+    _spec_terms,
     device,
     setup_system,
     solve_system,
 )
 from cosmo_gpu.strength import lanczos_strength
 from cosmo_gpu.truncation import parse_hw
-from cosmo_gpu.units import b_power, oscillator_length, recoil_charges, weisskopf
+from cosmo_gpu.units import (
+    b_power,
+    coulomb_strength,
+    oscillator_length,
+    recoil_charges,
+    weisskopf,
+)
 
 
 def _j_label(j2: int) -> str:
@@ -131,7 +140,84 @@ def _system_for(
         system=system,
         cosmo_float32=args.cosmo_float32,
         beta_cm=args.lawson,
+        tt=args.added.tt,
+        jj=args.added.jj,
+        terms=args.added.terms,
     )
+
+
+#: ``--add`` terms: the formula forces (``solve.FormulaTerms``) and CoSMo's TT and JJ.
+ADD_TERMS = ("delta", "coulomb", "pairing", "qq", "tt", "jj")
+
+
+@dataclass(frozen=True)
+class _Added:
+    """The ``--add`` terms: formula forces, and TT, JJ (None: none given)."""
+
+    terms: FormulaTerms | None = None
+    tt: float | None = None
+    jj: float | None = None
+
+    def describe(self) -> str:
+        """Return the header line's terms, "" for none."""
+        parts = self.terms.describe() if self.terms else []
+        parts += [f"{n} = {v:.6g}" for n, v in (("tt", self.tt), ("jj", self.jj)) if v]
+        return ", ".join(parts)
+
+
+def _added_terms(args: argparse.Namespace) -> _Added:
+    """Collect ``--add``: refuse a repeated term or a CoSMo system file (it sets its own).
+
+    ``coulomb`` without a value is ``e^2/b`` with ``b`` of the nucleus's A (``units``).
+    """
+    given: list[tuple[str, float | None]] = getattr(args, "add", None) or []
+    formula = [n for n, _ in given if n not in ("tt", "jj")]
+    if getattr(args, "hamiltonian", None) == NO_INTERACTION and not formula:
+        msg = (
+            f"Hamiltonian {NO_INTERACTION}: give its terms with --add delta, coulomb, pairing or qq"
+        )
+        raise ValueError(msg)
+    if not given:
+        return _Added()
+    if args.nucleus.endswith(".xml"):
+        msg = "--add: a CoSMo system file sets its own terms (Coulomb, Delta, TT, JJ)"
+        raise ValueError(msg)
+    names = [n for n, _ in given]
+    for n in names:
+        if names.count(n) > 1:
+            msg = f"--add {n} given more than once"
+            raise ValueError(msg)
+    values = dict(given)
+    if "coulomb" in values and values["coulomb"] is None:
+        values["coulomb"] = coulomb_strength(sum(parse_nucleus(args.nucleus)))
+
+    def get(name: str) -> float:
+        return values.get(name) or 0.0
+
+    terms = FormulaTerms(
+        delta=get("delta"), coulomb=get("coulomb"), pairing=get("pairing"), qq=get("qq")
+    )
+    return _Added(terms or None, values.get("tt"), values.get("jj"))
+
+
+def _add_term(text: str) -> tuple[str, float | None]:
+    """Return ``--add TERM=VALUE`` as (term, value); ``coulomb`` may omit it (an argparse type)."""
+    name, eq, value = text.partition("=")
+    name = name.strip()
+    if name not in ADD_TERMS:
+        msg = f"unknown term {name!r} in {text!r}: expected one of {', '.join(ADD_TERMS)}"
+        raise argparse.ArgumentTypeError(msg)
+    if not eq and name == "coulomb":
+        return name, None
+    try:
+        x = float(value)
+    except ValueError:
+        x = math.nan
+    if not math.isfinite(x):
+        need = "e^2/b in MeV, or no value for 1.44 MeV fm / b(A)" if name == "coulomb" else "MeV"
+        msg = f"--add {name}=VALUE needs a finite number ({need}), not {text!r}"
+        raise argparse.ArgumentTypeError(msg)
+    return name, x
 
 
 def _cosmo_system(args: argparse.Namespace) -> CosmoSystem | None:
@@ -189,6 +275,10 @@ def _print_levels(
         source = f"{nucleus} {args.space} {args.hamiltonian}"
     print(f"# {source}  2M={b.m2} parity={sign}")
     print(f"# truncation {trunc}")
+    if system is not None:
+        terms = _spec_terms(system.hamiltonian, None)
+        if terms:
+            print(f"# H + {', '.join(terms.describe())} MeV (the file's Coulomb and Delta)")
     if lev.term_shift is not None and system is not None:
         print(
             f"# H + {system.tt:g} T-T+ + {system.jj:g} J^2 solved (CoSMo's TT, JJ); the terms "
@@ -882,6 +972,17 @@ def _system_args(p: argparse.ArgumentParser, adv: Group) -> None:
         "beta_cm (= beta hw / A; Gloeckner-Lawson beta = 10 with hw = 41 A^-1/3 is "
         "410 A^-4/3); an inert core is folded in as KSHELL does",
     )
+    p.add_argument(
+        "--add",
+        type=_add_term,
+        action="append",
+        default=[],
+        metavar="TERM=VALUE",
+        help="add a term to H (repeatable; MeV): delta=A (surface delta), coulomb=E2B (e^2/b "
+        "between protons; bare coulomb: 1.44 MeV fm / b(A)), pairing=G (-G P+P), qq=CHI "
+        "(-chi Q.Q, Q = r^2 Y2, b = 1), tt=TT, jj=JJ (TT T-T+ and JJ J^2, subtracted per "
+        "level); HAMILTONIAN none: these terms alone",
+    )
     adv.add_argument(
         "--cosmo-float32",
         action="store_true",
@@ -1133,6 +1234,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.matvec != "gpu":
             parser.error("several tasks in this srun step: use --matvec gpu (one per GPU)")
     try:  # bad input (space, Hamiltonian, parity, truncation, file) is a usage error: exit 2
+        args.added = _added_terms(args)
+        added = args.added.describe()
+        if added and slurm_world()[0] == 0:
+            sub = " and ".join(n for n in ("tt", "jj") if getattr(args.added, n))
+            print(f"# --add: H + {added} MeV" + (f"; {sub} subtracted per level" if sub else ""))
         return int(args.func(args))
     except (ValueError, FileNotFoundError, NotImplementedError) as e:
         parser.error(str(e))

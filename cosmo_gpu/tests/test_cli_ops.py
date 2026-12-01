@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import pytest
@@ -458,7 +459,7 @@ def test_strength_and_transfer_refuse_tt_jj_terms(argv: list[str], monkeypatch, 
     from cosmo_gpu.solve import setup_system
 
     def with_tt(*args, **kw):
-        return setup_system(*args, **kw, tt=1.0)
+        return setup_system(*args, **(kw | {"tt": 1.0}))
 
     monkeypatch.setattr(cli, "setup_system", with_tt)
     with pytest.raises(SystemExit) as e:
@@ -536,3 +537,105 @@ def test_strength_refuses_beta_operators(capsys: pytest.CaptureFixture[str]):
         main(["strength", "20Ne", "sd", "usdb", "--op", "GT"])
     assert e.value.code == 2
     assert "electromagnetic operator" in capsys.readouterr().err
+
+
+# ------------------------------------------------------------------ --add and Hamiltonian none
+
+STAGE7 = Path(__file__).parent / "data" / "cosmo_stage7"
+
+
+def _levels_table(out: str) -> list[tuple[float, str, str]]:
+    """(E, J, T) of each row of the levels table."""
+    rows = [x.split() for x in out.splitlines() if x[:1] == " " and len(x.split()) >= 6]
+    return [(float(r[1]), r[3], r[4]) for r in rows]
+
+
+def test_add_terms_header_and_values(capsys: pytest.CaptureFixture[str]):
+    """``--add coulomb`` is 1.44 MeV fm / b(A); ``coulomb=0.8 --add tt=1`` is CoSMo's 18Ne_C."""
+    from cosmo_gpu.units import coulomb_strength
+
+    assert main(["levels", "18Ne", "sd", "usdb", "-n", "3", "--add", "coulomb"]) == 0
+    out = capsys.readouterr().out
+    assert f"# --add: H + coulomb e^2/b = {coulomb_strength(18):.6g} MeV\n" in out
+    argv = ["levels", "18Ne", "sd", "usdb", "-n", "3", "--add", "coulomb=0.8", "--add", "tt=1"]
+    assert main(argv) == 0
+    out = capsys.readouterr().out
+    assert "# --add: H + coulomb e^2/b = 0.8, tt = 1 MeV; tt subtracted per level" in out
+    e = [r[0] for r in _levels_table(out)]
+    assert e == pytest.approx([-11.406038, -9.489786, -8.018833], abs=1e-5)  # CoSMo's 18Ne_C
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["--add", "foo=1"], "unknown term 'foo'"),
+        (["--add", "qq"], "--add qq=VALUE needs a finite number (MeV)"),
+        (["--add", "delta=x"], "needs a finite number"),
+        (["--add", "pairing=nan"], "needs a finite number"),
+        (["--add", "qq=1", "--add", "qq=2"], "--add qq given more than once"),
+    ],
+)
+def test_add_usage_errors(argv: list[str], message: str, capsys):
+    with pytest.raises(SystemExit) as e:
+        main(["levels", "20Ne", "sd", "usdb", *argv])
+    assert e.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (
+            [
+                "levels",
+                str(Path(__file__).parent / "data/cosmo_stage7/18Ne_C.xml"),
+                "--add",
+                "qq=1",
+            ],
+            "a CoSMo system file sets its own terms",
+        ),
+        (["levels", "20Ne", "sd", "none"], "Hamiltonian none: give its terms with --add"),
+        (["levels", "20Ne", "sd", "none", "--add", "jj=1"], "give its terms with --add"),
+        (["strength", "20Ne", "sd", "usdb", "--add", "tt=1"], "strength prints energies of H"),
+        (["transfer", "20Ne", "21Ne", "sd", "usdb", "--add", "jj=1"], "transfer prints"),
+    ],
+)
+def test_add_refusals(argv: list[str], message: str, capsys):
+    with pytest.raises(SystemExit) as e:
+        main(argv)
+    assert e.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+def test_xml_system_prints_its_formula_terms(capsys: pytest.CaptureFixture[str]):
+    assert main(["levels", str(STAGE7 / "18Ne_C.xml"), "-n", "1"]) == 0
+    assert "# H + coulomb e^2/b = 0.8 MeV (the file's Coulomb and Delta)" in capsys.readouterr().out
+
+
+def test_elliott_su3_band_with_hamiltonian_none(capsys: pytest.CaptureFixture[str]):
+    """20Ne in sd with -chi Q.Q alone (degenerate s.p. energies): the lowest level of each
+    L = 0..8 is Elliott's (8,0) band, E(L) = -chi (5/16pi) (4 C2 - 3 L(L+1)), 4 C2 = 352."""
+    chi = 0.5
+    assert main(["levels", "20Ne", "sd", "none", "--add", f"qq={chi}", "-n", "200"]) == 0
+    out = capsys.readouterr().out
+    assert "# 20Ne sd none" in out
+    lowest: dict[str, float] = {}
+    for e, j, t in _levels_table(out):
+        lowest.setdefault(j, e)
+        if j in ("0+", "2+", "4+", "6+", "8+") and lowest[j] == e:
+            assert t == "0"
+    for L in range(0, 10, 2):
+        want = -chi * 5 / (16 * math.pi) * (352 - 3 * L * (L + 1))
+        assert lowest[f"{L}+"] == pytest.approx(want, abs=1e-6), L  # printed to 6 decimals
+
+
+@pytest.mark.parametrize(("nucleus", "pairs"), [("18O", 1), ("20O", 2)])
+def test_pairing_seniority_zero_with_hamiltonian_none(nucleus, pairs, capsys):
+    """Neutrons in sd (degenerate: one shell of Omega = 6) with -G P+P alone: the ground state
+    is seniority 0, E = -(G/4) n (2 Omega - n + 2) with n = 2 * pairs."""
+    g = 0.3
+    assert main(["levels", nucleus, "sd", "none", "--add", f"pairing={g}", "-n", "2"]) == 0
+    rows = _levels_table(capsys.readouterr().out)
+    n = 2 * pairs
+    assert rows[0][0] == pytest.approx(-(g / 4) * n * (12 - n + 2), abs=1e-10)
+    assert rows[0][1] == "0+"
