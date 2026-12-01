@@ -96,16 +96,18 @@ class Levels:
         return np.ascontiguousarray((self.H @ np.atleast_2d(X).T).T)
 
     def ground_of_h(self) -> float:
-        """Lowest eigenvalue of the operator diagonalized (``energies[0]`` before the shifts).
+        """Lowest eigenvalue of the operator diagonalized (``energies + cm_shift + term_shift``).
 
-        That is ``energies[0]`` plus ``cm_shift[0]`` and ``term_shift[0]``. Strength functions
-        are eigenvalues of that operator (with ``--lawson``, of ``H + beta_cm O``; with CoSMo's
-        TT and JJ terms, of ``H + TT T-T+ + JJ J^2``), so their Ex count from here.
+        Strength functions are eigenvalues of that operator (with ``--lawson``, of ``H +
+        beta_cm O``; with CoSMo's TT and JJ terms, of ``H + TT T-T+ + JJ J^2``), so their Ex
+        count from here. Without TT/JJ terms the levels are in the solve's order and this is
+        level 0's; with them they are sorted by the shifted energy, so it is the minimum over
+        the levels, not necessarily level 0's.
         """
-        shift = 0.0 if self.cm_shift is None else float(self.cm_shift[0])
-        if self.term_shift is not None:  # the levels may be sorted by energy under H
+        if self.term_shift is not None:  # the levels are sorted by energy under H
             cm = 0.0 if self.cm_shift is None else self.cm_shift
             return float(np.min(self.energies + cm + self.term_shift))
+        shift = 0.0 if self.cm_shift is None else float(self.cm_shift[0])
         return float(self.energies[0]) + shift
 
     def states(self) -> list[State]:
@@ -474,7 +476,8 @@ def solve_system(
     its isospin ``Levels.isospins`` from ``<T-T+>`` (``isospin``). CoSMo's TT and JJ terms
     (``SystemSetup.tt``, ``jj``) come off each energy again as their expectation values
     (``Levels.term_shift``), so a level is reported at ``<H>`` in its eigenvector, and the
-    levels are sorted by it (``_subtract_terms``). The multi-GPU path, whose eigenvectors stay
+    levels are sorted by it once every shift (with ``--lawson``, ``beta_cm <O>`` too) is off
+    (``_subtract_terms``, ``_sort_levels``). The multi-GPU path, whose eigenvectors stay
     sharded, refuses the terms (``ValueError``).
     """
     basis, t = su.basis, dict(su.timings)
@@ -505,10 +508,12 @@ def solve_system(
         except MemoryError as err:  # cupy's OutOfMemoryError is one: keep the solve
             unshifted = "; the energies are of H + beta_cm O, unshifted" if beta_cm else ""
             print(f"# WARNING: N_cm not computed ({err}){unshifted}", file=sys.stderr)
-            return lev
-        lev.cm_shift = beta_cm * expect  # a built-in term stays in E, as CoSMo
-        lev.energies = lev.energies - lev.cm_shift
-        lev.n_cm = expect / (zv + nv + space.core_z + space.core_n)  # <O>/A, A with the core
+        else:
+            lev.cm_shift = beta_cm * expect  # a built-in term stays in E, as CoSMo
+            lev.energies = lev.energies - lev.cm_shift
+            lev.n_cm = expect / (zv + nv + space.core_z + space.core_n)  # <O>/A, A with the core
+    if su.tt or su.jj:  # every shift is off: sort once, as CoSMo lists the levels
+        _sort_levels(lev)
     return lev
 
 
@@ -524,7 +529,8 @@ def _subtract_terms(
     ``XSHLJT``, which subtracts ``JJ J(J+1)`` and ``TT [T(T+1) - Tz(Tz+1)]`` with J and T
     rounded; where they are not good (Coulomb breaks isospin), the rounded form would leave
     an error of the order of TT, ``<H>`` none. ``Levels.term_shift`` holds what came off;
-    the levels are then sorted by energy, as CoSMo lists them. Without ``<T-T+>`` (T not
+    ``solve_system`` then sorts the levels by energy (``_sort_levels``, after the Lawson
+    term's shift too), as CoSMo lists them. Without ``<T-T+>`` (T not
     computed for lack of memory) the energies keep the TT term, with a warning.
     """
     if lev.vectors is None:
@@ -542,15 +548,23 @@ def _subtract_terms(
         else:
             shift += su.tt * t_minus_t_plus
     lev.energies = lev.energies - shift
+    lev.term_shift = shift
+
+
+def _sort_levels(lev: Levels) -> None:
+    """Sort the levels by energy (after every shift), permuting each per-level array."""
     order = np.argsort(lev.energies, kind="stable")
     lev.energies, lev.spins, lev.residuals = (
         lev.energies[order],
         lev.spins[order],
         lev.residuals[order],
     )
-    lev.term_shift, lev.vectors = shift[order], np.ascontiguousarray(lev.vectors[order])
-    if lev.isospins is not None:
-        lev.isospins = lev.isospins[order]
+    if lev.vectors is not None:
+        lev.vectors = np.ascontiguousarray(lev.vectors[order])
+    for name in ("isospins", "n_cm", "cm_shift", "term_shift"):
+        values = getattr(lev, name)
+        if values is not None:
+            setattr(lev, name, values[order])
 
 
 def device(

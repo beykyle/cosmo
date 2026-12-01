@@ -214,3 +214,26 @@ def test_tt_and_jj_are_refused_on_the_multi_gpu_path(monkeypatch: pytest.MonkeyP
         assert su.basis.dim > solve.DENSE_LIMIT
         with pytest.raises(ValueError, match="multi-GPU path"):
             solve.solve_system(su, 5, "gpu")
+
+
+def test_lawson_with_jj_sorts_after_every_shift():
+    """6Li (1hw, psdpf .snt) with --lawson 1 and JJ 0.3: beta_cm <O> reorders the levels too,
+    so they are sorted once both shifts are off; every per-level array follows the order and
+    each energy is still the solve's eigenvalue minus both shifts."""
+    from cosmo_gpu.solve import setup_system, solve_system
+
+    snt = DATA / "kshell" / "snt" / "psdpf_A17.snt"
+    su = setup_system("6Li", None, None, snt=snt, parity=-1, hw=(1, 1), beta_cm=1.0, jj=0.3)
+    lev = solve_system(su, 10, solver=TIGHT)
+    assert lev.vectors is not None
+    assert lev.cm_shift is not None
+    assert lev.term_shift is not None
+    assert lev.n_cm is not None
+    assert lev.isospins is not None
+    np.testing.assert_array_equal(np.diff(lev.energies) >= 0, True)
+    np.testing.assert_allclose(lev.term_shift, 0.3 * lev.spins * (lev.spins + 1), atol=1e-12)
+    eig = lev.energies + lev.cm_shift + lev.term_shift  # eigenvalues of the operator solved
+    np.testing.assert_allclose(eig, _expectation(su.basis, lev.vectors, su.inter, False), atol=1e-9)
+    np.testing.assert_allclose(lev.n_cm, lev.cm_shift / 6, atol=1e-12)
+    assert lev.ground_of_h() == pytest.approx(float(np.min(eig)), abs=1e-12)
+    assert not np.all(np.diff(eig) >= 0)  # the solve's order is not the reported one
