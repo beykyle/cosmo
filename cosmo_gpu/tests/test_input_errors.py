@@ -145,10 +145,48 @@ def test_tt_shift_is_rejected(tmp_path):
     ],
 )
 def test_lawson_from_first_matrix_as_cosmo(tmp_path, ham, matrices, beta):
+    path = _ham_variant(tmp_path, ham, matrices)
+    assert read_cosmo_xml(path).hamiltonian.lawson == beta
+
+
+def _ham_variant(tmp_path: Path, ham: str, matrices: str) -> Path:
     path = _xml_variant(tmp_path, MATRIX, matrices)
     text = path.read_text(encoding="utf-8")
     path.write_text(text.replace('<hamiltonian name="usdb"', f'<hamiltonian {ham} name="usdb"', 1))
-    assert read_cosmo_xml(path).hamiltonian.lawson == beta
+    return path
+
+
+@pytest.mark.parametrize("attr", ["Coulomb", "Delta"])
+@pytest.mark.parametrize(
+    ("ham", "matrices", "refused"),
+    [
+        ('{a}="0.5"', "<matrix/>", True),
+        ("", '<matrix {a}="0.5"/>', True),
+        ('{a}="0.5"', '<matrix {a}="0"/>', False),  # {a}="0" on <matrix> wins, as Lawson
+        ('{a}="0.5"', '<matrix/><matrix {a}="0"/>', True),  # only the first <matrix> counts
+        ("", '<matrix/><matrix {a}="0.5"/>', False),
+        ('{a}="0"', '<matrix {a}=""/>', False),
+    ],
+)
+def test_coulomb_and_delta_as_cosmo(tmp_path, attr, ham, matrices, refused):
+    path = _ham_variant(tmp_path, ham.format(a=attr), matrices.format(a=attr))
+    if refused:
+        with pytest.raises(NotImplementedError, match=f"{attr}=0.5 .* not implemented yet"):
+            read_cosmo_xml(path)
+    else:
+        h = read_cosmo_xml(path).hamiltonian
+        assert (h.coulomb, h.delta) == (0.0, 0.0)
+
+
+def test_coulomb_from_the_catalogue_entry_is_refused(sd_space):
+    h = ET.fromstring(
+        '<hamiltonian name="c" valencespace="sd" Coulomb="1.44" Delta="0">'
+        "<file><name>usdb.int</name></file></hamiltonian>"
+    )
+    spec = parse_hamiltonian(h)
+    assert (spec.coulomb, spec.delta) == (1.44, 0.0)
+    with pytest.raises(NotImplementedError, match="Coulomb=1.44 .* not implemented yet"):
+        read_interaction(spec, sd_space, 2)
 
 
 # ------------------------------------------------------------------ .snt counts and duplicates

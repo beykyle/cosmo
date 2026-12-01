@@ -262,7 +262,13 @@ def read_interaction(
     With ``cosmo_float32`` every number in the files is rounded to single precision first, as
     CoSMo's ``std::stof`` parser does. This reproduces CoSMo energies to about 1e-7 MeV instead
     of about 1e-6 MeV and is meant for code-code comparisons only.
+
+    Raises
+    ------
+    NotImplementedError
+        For a nonzero ``Coulomb`` or ``Delta`` attribute (``refuse_unsupported_terms``).
     """
+    spec.refuse_unsupported_terms()
     num = _parse_float32 if cosmo_float32 else float
     spe = np.zeros(space.n_orbits)
     tbme: dict[JTKey, float] = {}
