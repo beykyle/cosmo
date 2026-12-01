@@ -17,12 +17,13 @@ from numpy.typing import NDArray
 from cosmo_gpu.angular import doubled_j
 from cosmo_gpu.backend import Array, NumpyBackend, VectorBackend
 from cosmo_gpu.basis import MBasis
+from cosmo_gpu.beta import GA_GV, LOGFT_K, cosmo_log_ft, log_ft
 from cosmo_gpu.center_of_mass import j2_interaction
 from cosmo_gpu.cosmo_xml import CosmoSystem, read_cosmo_xml
 from cosmo_gpu.distributed import RunOptions, slurm_world
 from cosmo_gpu.interaction import MSchemeInteraction
 from cosmo_gpu.lanczos import SolverOptions, planned_basis
-from cosmo_gpu.modelspace import ModelSpace, parse_nucleus
+from cosmo_gpu.modelspace import ELEMENTS, ModelSpace, parse_nucleus
 from cosmo_gpu.one_nucleon import Channel, one_nucleon_strength
 from cosmo_gpu.operator_tables import (
     OperatorTables,
@@ -37,6 +38,8 @@ from cosmo_gpu.operators import (
     e2,
     electric,
     expectation,
+    fermi,
+    gamow_teller,
     m1,
     magnetic,
     number,
@@ -100,6 +103,7 @@ def _system_for(
     final: bool = False,
     system: CosmoSystem | None = None,
     hw: tuple[int, int] | None = None,
+    default_m: bool = False,
 ) -> SystemSetup:
     """Set up ``nucleus`` (or a CoSMo ``system``) with the command's options.
 
@@ -107,9 +111,10 @@ def _system_for(
     given and whose 2M is whichever of ``--m2`` +- 1 has the smaller |M| (one nucleon connects
     the two bases either way; the smaller |M| keeps the most final J, since a basis at M lacks
     every J < |M|). ``hw`` (else ``--hw``) is the window of a same-nucleus system of the other
-    parity (``transitions`` with a parity-changing operator).
+    parity (``transitions`` with a parity-changing operator). ``default_m`` ignores ``--m2``
+    (the daughter of a beta decay, at its default M: ladders connect any two M).
     """
-    m2 = args.m2
+    m2 = None if default_m else args.m2
     hw = hw or args.hw
     if final:
         m2 = None if args.m2 is None else min(args.m2 + 1, args.m2 - 1, key=lambda x: (abs(x), -x))
@@ -168,16 +173,20 @@ def _cmd_levels(args: argparse.Namespace) -> int:
     return 0
 
 
-def _print_levels(args: argparse.Namespace, system: CosmoSystem | None, lev: Levels) -> None:
+def _print_levels(
+    args: argparse.Namespace, system: CosmoSystem | None, lev: Levels, nucleus: str | None = None
+) -> None:
+    """Print the level table of ``levels`` (``nucleus``: another than ``args.nucleus``)."""
+    nucleus = nucleus or args.nucleus
     b = lev.basis
     sign = "+" if b.parity > 0 else "-"
     trunc = b.truncation.describe() if b.truncation else "none"
     if system is not None:
         source = f"{system.name} ({system.space.name} {system.hamiltonian.name})"
     elif args.snt:
-        source = f"{args.nucleus} {args.snt}"
+        source = f"{nucleus} {args.snt}"
     else:
-        source = f"{args.nucleus} {args.space} {args.hamiltonian}"
+        source = f"{nucleus} {args.space} {args.hamiltonian}"
     print(f"# {source}  2M={b.m2} parity={sign}")
     print(f"# truncation {trunc}")
     if lev.term_shift is not None and system is not None:
@@ -312,23 +321,29 @@ def _print_pairs(
     final: tuple[Levels, list[State]],
     cache: MatrixCache,
     wu: bool = False,
+    logft: Callable[[float], float] | None = None,
+    min_b: float = 0.0,
 ) -> None:
     """Print B for every initial and final state the operator connects (in that order).
 
     Same-nucleus transitions pass the same levels twice; a parity-changing operator passes
-    the other parity as the final levels (and again with the roles swapped).
+    the other parity as the final levels (and again with the roles swapped); a beta decay
+    passes the daughter's levels, with ``logft`` adding a log ft column. Pairs with B at or
+    below ``min_b`` are left out.
     """
     (li, si), (lf, sf) = initial, final
-    unit_w = weisskopf(op.kind, op.lam, op.a)
+    unit_w = weisskopf(op.kind, op.lam, op.a) if wu else 1.0
     for a, st_i in enumerate(si):
         for b, st_f in enumerate(sf):
             bval = transition_strength(op.tensor, st_i, st_f, cache) * op.scale
-            if bval > 0.0:
+            if bval > min_b:
                 lab_i = _label(st_i, a, si, li.basis.parity)
                 lab_f = _label(st_f, b, sf, lf.basis.parity)
                 line = f"{lab_i:>8} -> {lab_f:<8} {bval:14.6f}"
                 if wu:
                     line += f" {bval / unit_w:12.4f}"
+                if logft is not None:
+                    line += f" {logft(bval):10.4f}"
                 print(line)
 
 
@@ -352,7 +367,122 @@ def _print_moments(op: _Op, lev: Levels, states: list[State]) -> None:
             print(f"{_label(st, a, states, lev.basis.parity):>8} {name:>3} {val:14.6f}")
 
 
+BETA_OPS = ("GT", "F", "beta")
+BETA_MIN_B = 1e-10  # beta pairs at or below this B (isospin-forbidden, round-off) are not printed
+
+
+def _nucleus_name(z: int, a: int) -> str:
+    """Return a label such as ``20Ne`` (``?`` outside the element table)."""
+    return f"{a}{ELEMENTS[z] if 0 <= z < len(ELEMENTS) else '?'}"
+
+
+def _beta_daughter(args: argparse.Namespace) -> tuple[str, str]:
+    """Return ``--final`` and the direction ("n->p": beta-minus, "p->n": beta-plus).
+
+    The daughter has the same A and Z one higher (beta-minus) or lower (beta-plus).
+    """
+    zi, ni = parse_nucleus(args.nucleus)
+    a = zi + ni
+    minus, plus = _nucleus_name(zi + 1, a), _nucleus_name(zi - 1, a)
+    if args.final is None:
+        msg = (
+            f"--op {args.op} goes to another nucleus: give --final {minus} (beta-minus, n -> p) "
+            f"or --final {plus} (beta-plus, p -> n)"
+        )
+        raise ValueError(msg)
+    zf, nf = parse_nucleus(args.final)
+    if zf + nf != a or abs(zf - zi) != 1:
+        msg = (
+            f"--final {args.final}: a beta decay of {args.nucleus} goes to {minus} (beta-minus) "
+            f"or {plus} (beta-plus)"
+        )
+        raise ValueError(msg)
+    return args.final, "n->p" if zf == zi + 1 else "p->n"
+
+
+def _beta_transitions(args: argparse.Namespace) -> int:
+    """``transitions --op GT|F|beta --final DAUGHTER``: B(F), B(GT) and log ft (``beta``)."""
+    for flag, given in (("--wu", args.wu), ("--moments", args.moments), ("--b", args.b)):
+        if given:
+            msg = f"{flag} is for electromagnetic operators, not --op {args.op}"
+            raise ValueError(msg)
+    if args.cosmo_logft and args.op == "beta":
+        msg = "--cosmo-logft: CoSMo's log ft of one operator (--op GT or F), not --op beta"
+        raise ValueError(msg)
+    final, direction = _beta_daughter(args)
+    ga = GA_GV if args.ga is None else args.ga
+    q = 1.0 if args.quench is None else args.quench
+    li = solve_system(_system_for(args, args.nucleus), args.nev, args.matvec, _solver_options(args))
+    si = _states_or_report(li)
+    if si is None:
+        return 1
+    su_f = _system_for(args, final, li.basis.parity, hw=args.final_hw, default_m=True)
+    lf = solve_system(su_f, args.nev, args.matvec, _solver_options(args))
+    sf = _states_or_report(lf)
+    if sf is None:
+        return 1
+    _print_levels(args, None, li)
+    _print_levels(args, None, lf, final)
+    space, a = su_f.space, sum(parse_nucleus(final))
+    kind = "beta-minus, n -> p" if direction == "n->p" else "beta-plus, p -> n"
+    print(f"# {args.nucleus} -> {final} ({kind}), B = |<f||O||i>|^2 / (2 J_i + 1)")
+    consts = f"K = {LOGFT_K:g} s, gA/gV = {ga:g}, q = {q:g}"
+    if args.op == "beta":
+        print(f"# log ft = log10(K / (B(F) + (gA/gV)^2 q^2 B(GT))), {consts}")
+        print(f"# {'i':>6} -> {'f':<8} {'B(F)':>14} {'B(GT)':>14} {'log ft':>10}")
+        f_op, gt_op = fermi(space, direction), gamow_teller(space, direction)
+        f_cache, gt_cache = MatrixCache(), MatrixCache()
+        for x, st_i in enumerate(si):
+            for y, st_f in enumerate(sf):
+                bf = transition_strength(f_op, st_i, st_f, f_cache)
+                bgt = transition_strength(gt_op, st_i, st_f, gt_cache)
+                if bf > BETA_MIN_B or bgt > BETA_MIN_B:
+                    lab_i = _label(st_i, x, si, li.basis.parity)
+                    lab_f = _label(st_f, y, sf, lf.basis.parity)
+                    lft = log_ft(bf, bgt, ga, q)
+                    print(f"{lab_i:>8} -> {lab_f:<8} {bf:14.6f} {bgt:14.6f} {lft:10.4f}")
+        return 0
+    gt = args.op == "GT"
+    tensor = gamow_teller(space, direction) if gt else fermi(space, direction)
+    formula = "log10(K / ((gA/gV)^2 q^2 B))" if gt else "log10(K / B)"
+
+    def fn(b: float) -> float:
+        return log_ft(0.0, b, ga, q) if gt else log_ft(b, 0.0, ga, q)
+
+    if not gt:
+        consts = f"K = {LOGFT_K:g} s"
+    if args.cosmo_logft:
+        fn, formula = cosmo_log_ft, "CoSMo's log10(6145 / (1.27^2 B))"
+        consts = "for any operator, as CoSMo's -ft"
+    print(f"# B({args.op}) and log ft = {formula}, {consts}")
+    print(f"# {'i':>6} -> {'f':<8} {'B(' + args.op + ')':>14} {'log ft':>10}")
+    op = _Op(tensor, args.op, tensor.k2 // 2, 1.0, "", None, a)
+    _print_pairs(op, (li, si), (lf, sf), MatrixCache(), logft=fn, min_b=BETA_MIN_B)
+    return 0
+
+
+def _electromagnetic_only(args: argparse.Namespace) -> None:
+    """Refuse the beta-decay options and another ``--final`` nucleus with an E/M operator."""
+    for flag, given in (
+        ("--ga", args.ga is not None),
+        ("--quench", args.quench is not None),
+        ("--cosmo-logft", args.cosmo_logft),
+    ):
+        if given:
+            msg = f"{flag} is for beta decay (--op GT, F or beta), not --op {args.op}"
+            raise ValueError(msg)
+    if args.final is not None and parse_nucleus(args.final) != parse_nucleus(args.nucleus):
+        msg = (
+            f"--final {args.final}: {args.op} keeps the nucleus; another final nucleus is for "
+            "beta decay (--op GT, F or beta)"
+        )
+        raise ValueError(msg)
+
+
 def _cmd_transitions(args: argparse.Namespace) -> int:
+    if args.op in BETA_OPS:
+        return _beta_transitions(args)
+    _electromagnetic_only(args)
     if args.moments and args.op not in ("E2", "M1"):
         msg = f"--moments: Q (E2) or mu (M1), not {args.op}"
         raise ValueError(msg)
@@ -388,6 +518,9 @@ def _cmd_transitions(args: argparse.Namespace) -> int:
 
 
 def _cmd_strength(args: argparse.Namespace) -> int:
+    if args.op in BETA_OPS:
+        msg = f"strength: an electromagnetic operator (E<lambda> or M<lambda>), not {args.op}"
+        raise ValueError(msg)
     got = _levels_and_operator(args, "strength")
     if got is None:
         return 1
@@ -663,12 +796,29 @@ def _nonnegative(text: str) -> int:
 
 
 def _multipole(text: str) -> str:
-    """Return ``--op`` as E<lambda> or M<lambda> with lambda >= 1 (an argparse type)."""
+    """Return ``--op`` as E<lambda> or M<lambda> with lambda >= 1, GT, F or beta (argparse)."""
     t = text.strip()
     if len(t) >= 2 and t[0] in "EM" and t[1:].isdigit() and int(t[1:]) >= 1:
         return f"{t[0]}{int(t[1:])}"
-    msg = f"expected E<lambda> or M<lambda> with lambda >= 1 (e.g. E2, M1, E1, M3), not {text!r}"
+    if t in BETA_OPS:
+        return t
+    msg = (
+        "expected E<lambda> or M<lambda> with lambda >= 1 (e.g. E2, M1, E1, M3), "
+        f"or GT, F, beta, not {text!r}"
+    )
     raise argparse.ArgumentTypeError(msg)
+
+
+def _nonnegative_float(text: str) -> float:
+    """Return a finite number >= 0 (an argparse type: --ga, --quench)."""
+    try:
+        x = float(text)
+    except ValueError:
+        x = -1.0
+    if not (x >= 0.0 and math.isfinite(x)):
+        msg = f"expected a non-negative number, not {text!r}"
+        raise argparse.ArgumentTypeError(msg)
+    return x
 
 
 def _length(text: str) -> float | str:
@@ -797,7 +947,8 @@ def _operator_command_args(p: argparse.ArgumentParser, adv: Group) -> None:
         type=_multipole,
         default="E2",
         metavar="{E,M}LAMBDA",
-        help="electric or magnetic multipole, e.g. E2 (default), M1, E1, M3",
+        help="electric or magnetic multipole, e.g. E2 (default), M1, E1, M3; transitions also "
+        "take GT, F and beta (with --final)",
     )
     p.add_argument(
         "--charges",
@@ -918,7 +1069,33 @@ def _build_parser() -> argparse.ArgumentParser:
         type=parse_hw,
         default=None,
         metavar="MIN:MAX",
-        help="window of the other parity for a parity-changing operator (default: --hw)",
+        help="window of the other parity for a parity-changing operator, or of the --final "
+        "nucleus (default: --hw)",
+    )
+    tn.add_argument(
+        "--final",
+        default=None,
+        metavar="NUCLEUS",
+        help="daughter of a beta decay (--op GT, F, beta): same A, Z +- 1",
+    )
+    beta = tn.add_argument_group("beta decay", "--op GT, F or beta with --final")
+    beta.add_argument(
+        "--ga",
+        type=_nonnegative_float,
+        default=None,
+        help=f"g_A/g_V in log ft (default {GA_GV:g})",
+    )
+    beta.add_argument(
+        "--quench",
+        type=_nonnegative_float,
+        default=None,
+        metavar="Q",
+        help="quenching of the GT operator in log ft: (g_A/g_V)^2 Q^2 B(GT) (default 1)",
+    )
+    beta.add_argument(
+        "--cosmo-logft",
+        action="store_true",
+        help="--op GT or F: print CoSMo's log10(6145 / (1.27^2 B)) instead (for comparisons)",
     )
 
     about = "one-nucleon addition or removal strength, resolved and as strength functions"
