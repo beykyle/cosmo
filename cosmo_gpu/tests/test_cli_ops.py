@@ -523,6 +523,13 @@ def test_transitions_gt_with_cosmo_log_ft(capsys: pytest.CaptureFixture[str]):
         (["--op", "F", "--final", "22Na", "--cosmo-logft"], "CoSMo's Fermi log ft wrongly"),
         (["--op", "GT", "--final", "22Na", "--moments"], "--moments is for electromagnetic"),
         (["--op", "GT", "--final", "22Na", "--ga", "-1"], "non-negative number"),
+        (["--op", "GT", "--final", "22Na", "--cosmo-logft", "--ga", "1.0"], "drop --ga, --quench"),
+        (["--op", "GT", "--final", "22Na", "--cosmo-logft", "--quench", "0.7"], "drop --ga"),
+        (["--op", "GT", "--final", "22Na", "--charges", "1,0"], "--charges is for electromagnetic"),
+        (["--op", "beta", "--final", "22Na", "--g", "1,5,0,-3"], "--g is for electromagnetic"),
+        (["--op", "F", "--final", "22Na", "--g", "1,5.5857,0,-3.82608"], "--g is for"),
+        (["--op", "E2", "--final-hw", "0:0"], "--final-hw is the window of the other parity"),
+        (["--op", "M1", "--final-hw", "0:0"], "M1 keeps the parity"),
     ],
 )
 def test_transitions_beta_usage_errors(argv: list[str], message: str, capsys):
