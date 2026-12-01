@@ -16,9 +16,10 @@ attributes follow CoSMo: ``Zv``/``Nv`` fall back to ``Av`` and ``Tz``, ``Jz`` to
 missing ``NMAX`` or ``HWMAX`` is an error. A missing ``P`` is an error when the space mixes
 parities; otherwise the parity follows from the space and the valence number. CoSMo's
 ``<matrix JJ=...>`` and ``<matrix TT=...>`` terms (``JJ J-J+`` and ``TT T-T+`` added to H and
-subtracted per state) are applied as CoSMo does (``solve.setup_system``). Nonzero ``Coulomb``
-and ``Delta`` attributes (``<matrix>`` or ``<hamiltonian>``) and the ``<system hwmax>`` form
-are not supported.
+subtracted per state) are applied as CoSMo does (``solve.setup_system``), and so are the
+``Coulomb`` (pp Coulomb force, ``e^2/b`` in MeV) and ``Delta`` (surface delta force, CoSMo's
+normalization) attributes (``solve.build_interaction``). The ``<system hwmax>`` form is not
+supported.
 """
 
 from __future__ import annotations
@@ -166,14 +167,13 @@ def _system_parity(
 
 
 def _system_hamiltonian(
-    path: Path, ham: ET.Element, sysnode: ET.Element, interactions_dir: Path | None
+    ham: ET.Element, sysnode: ET.Element, interactions_dir: Path | None
 ) -> HamiltonianSpec:
     """Return the ``<hamiltonian>`` with the attributes the first ``<matrix>`` overrides.
 
     CoSMo (``xReadSPInt``) takes ``Lawson``, ``Coulomb`` and ``Delta`` from the first
     ``<matrix>`` whenever it has the attribute, even "0", and from ``<hamiltonian>`` otherwise
-    (``JJ`` and ``TT``: ``_matrix_shifts``). A nonzero ``Coulomb`` or ``Delta`` is refused (not
-    implemented yet).
+    (``JJ`` and ``TT``: ``_matrix_shifts``).
     """
     matrices = sysnode.findall("matrix")
     first = matrices[0] if matrices else None
@@ -189,10 +189,6 @@ def _system_hamiltonian(
         coulomb=attribute("Coulomb", hamiltonian.coulomb),
         delta=attribute("Delta", hamiltonian.delta),
     )
-    try:
-        hamiltonian.refuse_unsupported_terms()
-    except NotImplementedError as err:
-        raise NotImplementedError(f"{path.name}: {err}") from None
     return hamiltonian
 
 
@@ -245,8 +241,6 @@ def read_cosmo_xml(
     ValueError
         If the file lacks a valence space, Hamiltonian or the requested system, or its
         ``<matrix>`` elements disagree on ``TT`` or ``JJ``.
-    NotImplementedError
-        For a nonzero ``Coulomb`` or ``Delta`` attribute.
     """
     root = _parse(path)
     vs = root.find("valencespace")
@@ -262,7 +256,7 @@ def read_cosmo_xml(
         msg = f"{path.name}: choose one system (found {names})"
         raise ValueError(msg)
     sysnode = systems[0]
-    hamiltonian = _system_hamiltonian(path, ham, sysnode, interactions_dir)
+    hamiltonian = _system_hamiltonian(ham, sysnode, interactions_dir)
     tt, jj = _matrix_shifts(path, sysnode)
     if sysnode.get("hwmax") is not None or sysnode.find("hwmax") is not None:
         msg = f"{path.name}: the <system hwmax> form is not supported; use <hwrejection>"

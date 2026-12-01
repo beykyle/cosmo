@@ -5,6 +5,7 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from cosmo_gpu.cosmo_xml import read_cosmo_xml
@@ -18,6 +19,7 @@ from cosmo_gpu.modelspace import (
     parse_hamiltonian,
 )
 from cosmo_gpu.snt import read_snt
+from cosmo_gpu.solve import _spec_interaction
 from cosmo_gpu.truncation import parse_hw
 
 DATA = Path(__file__).parent / "data"
@@ -158,35 +160,48 @@ def _ham_variant(tmp_path: Path, ham: str, matrices: str) -> Path:
 
 @pytest.mark.parametrize("attr", ["Coulomb", "Delta"])
 @pytest.mark.parametrize(
-    ("ham", "matrices", "refused"),
+    ("ham", "matrices", "value"),
     [
-        ('{a}="0.5"', "<matrix/>", True),
-        ("", '<matrix {a}="0.5"/>', True),
-        ('{a}="0.5"', '<matrix {a}="0"/>', False),  # {a}="0" on <matrix> wins, as Lawson
-        ('{a}="0.5"', '<matrix/><matrix {a}="0"/>', True),  # only the first <matrix> counts
-        ("", '<matrix/><matrix {a}="0.5"/>', False),
-        ('{a}="0"', '<matrix {a}=""/>', False),
+        ('{a}="0.5"', "<matrix/>", 0.5),
+        ("", '<matrix {a}="0.5"/>', 0.5),
+        ('{a}="0.5"', '<matrix {a}="0"/>', 0.0),  # {a}="0" on <matrix> wins, as Lawson
+        ('{a}="0.5"', '<matrix/><matrix {a}="0"/>', 0.5),  # only the first <matrix> counts
+        ("", '<matrix/><matrix {a}="0.5"/>', 0.0),
+        ('{a}="0"', '<matrix {a}=""/>', 0.0),
     ],
 )
-def test_coulomb_and_delta_as_cosmo(tmp_path, attr, ham, matrices, refused):
+def test_coulomb_and_delta_as_cosmo(tmp_path, attr, ham, matrices, value):
     path = _ham_variant(tmp_path, ham.format(a=attr), matrices.format(a=attr))
-    if refused:
-        with pytest.raises(NotImplementedError, match=f"{attr}=0.5 .* not implemented yet"):
-            read_cosmo_xml(path)
-    else:
-        h = read_cosmo_xml(path).hamiltonian
-        assert (h.coulomb, h.delta) == (0.0, 0.0)
+    h = read_cosmo_xml(path).hamiltonian
+    assert (h.coulomb, h.delta) == ((value, 0.0) if attr == "Coulomb" else (0.0, value))
 
 
-def test_coulomb_from_the_catalogue_entry_is_refused(sd_space):
-    h = ET.fromstring(
-        '<hamiltonian name="c" valencespace="sd" Coulomb="1.44" Delta="0">'
+def test_catalogue_coulomb_is_applied_to_protons(sd_space):
+    """A ``Coulomb`` attribute adds e^2/b times |r1 - r2|^-1 to pp: nn and pn are unchanged."""
+    xml = (
+        '<hamiltonian name="c" valencespace="sd" Coulomb="{c}" Delta="0">'
         "<file><name>usdb.int</name></file></hamiltonian>"
     )
-    spec = parse_hamiltonian(h)
-    assert (spec.coulomb, spec.delta) == (1.44, 0.0)
-    with pytest.raises(NotImplementedError, match="Coulomb=1.44 .* not implemented yet"):
-        read_interaction(spec, sd_space, 2)
+    with_c = parse_hamiltonian(ET.fromstring(xml.format(c="1.44")))
+    without = parse_hamiltonian(ET.fromstring(xml.format(c="0")))
+    assert (with_c.coulomb, with_c.delta) == (1.44, 0.0)
+    a = _spec_interaction(with_c, sd_space, 2, None, False)
+    b = _spec_interaction(without, sd_space, 2, None, False)
+    assert np.array_equal(a.nn_v, b.nn_v)
+    assert np.array_equal(a.pn_v, b.pn_v)
+    assert np.abs(a.pp_v - b.pp_v).max() > 0.1
+
+
+def test_hamiltonian_without_files_needs_a_term(sd_space):
+    """No ``<file>`` is a Hamiltonian of formula terms only; with none, nothing to build."""
+    empty = parse_hamiltonian(ET.fromstring('<hamiltonian name="e" valencespace="sd"/>'))
+    assert empty.files == ()
+    with pytest.raises(ValueError, match="hamiltonian e has no interaction file and no formula"):
+        _spec_interaction(empty, sd_space, 2, None, False)
+    sdi = parse_hamiltonian(ET.fromstring('<hamiltonian name="e" valencespace="sd" Delta="1"/>'))
+    inter = _spec_interaction(sdi, sd_space, 2, None, False)
+    assert not inter.spe_p.any()
+    assert len(inter.pn_v) > 0
 
 
 # ------------------------------------------------------------------ .snt counts and duplicates

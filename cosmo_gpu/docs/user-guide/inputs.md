@@ -60,8 +60,10 @@ A CoSMo system file (as written by `cosmoxml`) holds the space, the Hamiltonian 
 - In a space with orbits of both parities the `<system>` must give `P`, unless `--parity` does.
 - A `Lawson`, `Coulomb` or `Delta` attribute on the system's first `<matrix>` replaces the
   Hamiltonian's, as in CoSMo (`Lawson="0"` there switches the term off).
-- CoSMo's analytic Coulomb (`Coulomb`) and surface delta (`Delta`) forces are not implemented
-  yet: a nonzero value, on `<matrix>` or `<hamiltonian>`, is refused; zero is accepted.
+- CoSMo's formula forces are applied as CoSMo applies them: `Coulomb="x"` adds the
+  Coulomb force between protons with $e^2/b = x$ MeV, and `Delta="A"` the surface delta
+  interaction of strength $A$ MeV with CoSMo's normalization. A `<hamiltonian>` without `<file>`
+  is one of these terms alone (zero single-particle energies).
 - If the file records CoSMo's basis size or energies, they are printed alongside for comparison.
 - CoSMo's `<matrix JJ=...>` and `<matrix TT=...>` terms are applied as CoSMo applies them:
   taken from the system's first `<matrix>` only (not from `<hamiltonian>`), $JJ\,J_-J_+$ and

@@ -8,6 +8,7 @@ states, else block Lanczos on the CPU kernel, one GPU, or one GPU per Slurm task
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 import time
 import warnings
@@ -27,10 +28,25 @@ from cosmo_gpu.basis import MBasis, build_basis
 from cosmo_gpu.center_of_mass import _add_scaled, cm_interaction, j2_interaction, with_lawson
 from cosmo_gpu.cosmo_xml import CosmoSystem
 from cosmo_gpu.distributed import RunOptions, slurm_world
-from cosmo_gpu.interaction import MSchemeInteraction, read_interaction, to_mscheme
+from cosmo_gpu.formulas import coulomb_pp, pairing_tbme, qq_interaction, sdi_tbme
+from cosmo_gpu.interaction import (
+    CoupledInteraction,
+    JTKey,
+    MSchemeInteraction,
+    PNCoupledInteraction,
+    TBMEKey,
+    read_interaction,
+    to_mscheme,
+)
 from cosmo_gpu.isospin import t_from_expectation, t_lowering_raising
 from cosmo_gpu.lanczos import SolverOptions, block_lanczos, cliff_warning
-from cosmo_gpu.modelspace import ModelSpace, load_hamiltonian_spec, load_model_space, parse_nucleus
+from cosmo_gpu.modelspace import (
+    HamiltonianSpec,
+    ModelSpace,
+    load_hamiltonian_spec,
+    load_model_space,
+    parse_nucleus,
+)
 from cosmo_gpu.onthefly import OnTheFlyOperator, j_expectation, jplus_operator
 from cosmo_gpu.operator_tables import (
     OperatorTables,
@@ -116,14 +132,134 @@ class Levels:
         return [State(self.vectors[k], self.basis, int(j2[k])) for k in range(len(j2))]
 
 
+@dataclass(frozen=True)
+class FormulaTerms:
+    """Two-body terms from formulas (``formulas``) added to a Hamiltonian; strengths in MeV.
+
+    * ``delta``: surface delta interaction of strength ``A`` (``formulas.sdi_tbme``). Pair
+      states are normalized per orbit; with ``cosmo_sdi`` per ``(l, j)`` as CoSMo's ``Delta``
+      attribute does, which differs only in spaces with two orbits of equal ``l`` and ``j``.
+    * ``coulomb``: ``e^2/b`` of the Coulomb force between protons (``formulas.coulomb_pp``).
+    * ``pairing``: ``G`` of the monopole pairing ``-G P+ P`` (``formulas.pairing_tbme``).
+    * ``qq``: ``chi`` of ``-chi Q.Q``, ``Q = r^2 Y2`` with ``b = 1`` (``formulas.qq_interaction``).
+    """
+
+    delta: float = 0.0
+    coulomb: float = 0.0
+    pairing: float = 0.0
+    qq: float = 0.0
+    cosmo_sdi: bool = False
+
+    def __bool__(self) -> bool:
+        return any((self.delta, self.coulomb, self.pairing, self.qq))
+
+    def describe(self) -> list[str]:
+        """Return the nonzero terms as printed: ``delta 0.3``, ``coulomb 0.45`` (MeV)."""
+        named = (
+            ("delta" + (" (CoSMo)" if self.cosmo_sdi else ""), self.delta),
+            ("coulomb", self.coulomb),
+            ("pairing", self.pairing),
+            ("qq", self.qq),
+        )
+        return [f"{name} {v:g}" for name, v in named if v]
+
+
+def _sum_into[K](table: dict[K, float], extra: dict[K, float]) -> dict[K, float]:
+    out = dict(table)
+    for k, v in extra.items():
+        out[k] = out.get(k, 0.0) + v
+    return out
+
+
+def build_interaction(
+    base: CoupledInteraction | PNCoupledInteraction,
+    terms: FormulaTerms | None = None,
+    lawson: float = 0.0,
+) -> MSchemeInteraction:
+    """Return the m-scheme H of interaction files plus formula terms and a Lawson term.
+
+    SDI and pairing are added to the isospin TBMEs (or, for a pn ``base`` such as a ``.snt``,
+    in pn form), then the interaction goes to pn form, Coulomb is added to pp only, and it is
+    expanded to the m-scheme, where Q.Q and the Lawson term (CoSMo's ``Lawson`` attribute,
+    ``beta_cm`` MeV) are added. Without terms this is ``to_mscheme(base)`` plus the Lawson term.
+    """
+    space = base.space
+    if terms:
+        iso: dict[JTKey, float] = {}
+        if terms.delta:
+            iso = _sum_into(iso, sdi_tbme(space, terms.delta, orbit_norm=not terms.cosmo_sdi))
+        if terms.pairing:
+            iso = _sum_into(iso, pairing_tbme(space, terms.pairing))
+        if isinstance(base, CoupledInteraction):
+            pn = CoupledInteraction(space, base.spe, _sum_into(base.tbme, iso)).to_pn()
+        else:
+            add = CoupledInteraction(space, np.zeros(space.n_orbits), iso).to_pn()
+            pn = dataclasses.replace(
+                base,
+                pp=_sum_into(base.pp, add.pp),
+                nn=_sum_into(base.nn, add.nn),
+                pn=_sum_into(base.pn, add.pn),
+            )
+        if terms.coulomb:
+            pp: dict[TBMEKey, float] = coulomb_pp(space, terms.coulomb)
+            pn = dataclasses.replace(pn, pp=_sum_into(pn.pp, pp))
+        inter = to_mscheme(pn)
+        if terms.qq:
+            inter = _add_scaled(inter, qq_interaction(space, terms.qq), 1.0)
+    else:
+        inter = to_mscheme(base)
+    return _attribute_lawson(inter, space, lawson)
+
+
+def _spec_terms(spec: HamiltonianSpec, terms: FormulaTerms | None) -> FormulaTerms | None:
+    """Add a Hamiltonian's ``Coulomb`` and ``Delta`` attributes (CoSMo's) to ``terms``."""
+    if not (spec.coulomb or spec.delta):
+        return terms
+    given = terms or FormulaTerms()
+    if spec.delta and given.delta:
+        msg = f"hamiltonian {spec.name} already has a surface delta term (Delta={spec.delta:g})"
+        raise ValueError(msg)
+    return dataclasses.replace(
+        given,
+        delta=spec.delta or given.delta,
+        cosmo_sdi=bool(spec.delta),
+        coulomb=spec.coulomb + given.coulomb,
+    )
+
+
+def _spec_interaction(
+    spec: HamiltonianSpec,
+    space: ModelSpace,
+    n_valence: int,
+    terms: FormulaTerms | None,
+    cosmo_float32: bool,
+) -> MSchemeInteraction:
+    """``build_interaction`` of a Hamiltonian's files, its attributes and ``terms``."""
+    terms = _spec_terms(spec, terms)
+    if not spec.files and not terms:
+        msg = f"hamiltonian {spec.name} has no interaction file and no formula term (--add)"
+        raise ValueError(msg)
+    coupled = read_interaction(spec, space, n_valence, cosmo_float32)
+    return build_interaction(coupled, terms, spec.lawson)
+
+
+NO_INTERACTION = "none"
+"""Hamiltonian name of formula terms only (zero s.p. energies): ``levels 20Ne sd none``."""
+
+
 def load_interaction(
     nucleus: str,
     space_name: str | None,
     hamiltonian: str | None,
     snt: Path | None = None,
     cosmo_float32: bool = False,
+    terms: FormulaTerms | None = None,
 ) -> tuple[ModelSpace, int, int, MSchemeInteraction]:
-    """Return the space, valence (Z, N) and m-scheme interaction, from CoSMo names or a .snt."""
+    """Return the space, valence (Z, N) and m-scheme interaction, from CoSMo names or a .snt.
+
+    ``terms`` are added (``build_interaction``); the Hamiltonian ``none`` (``NO_INTERACTION``)
+    is made of them alone.
+    """
     Z, N = parse_nucleus(nucleus)
     if snt is not None:
         if space_name is not None or hamiltonian is not None:
@@ -131,15 +267,17 @@ def load_interaction(
             raise ValueError(msg)
         space, from_core = read_snt(snt, Z + N)
         zv, nv = Z - space.core_z, N - space.core_n
-        return space, zv, nv, to_mscheme(from_core)
+        return space, zv, nv, build_interaction(from_core, terms)
     if space_name is None or hamiltonian is None:
         msg = "give a CoSMo space and Hamiltonian, or a .snt file"
         raise ValueError(msg)
     space = load_model_space(space_name)
-    spec = load_hamiltonian_spec(hamiltonian, space_name)
+    if hamiltonian == NO_INTERACTION:
+        spec = HamiltonianSpec(NO_INTERACTION, space_name, ())
+    else:
+        spec = load_hamiltonian_spec(hamiltonian, space_name)
     zv, nv = Z - space.core_z, N - space.core_n
-    inter = to_mscheme(read_interaction(spec, space, zv + nv, cosmo_float32))
-    return space, zv, nv, _attribute_lawson(inter, space, spec.lawson)
+    return space, zv, nv, _spec_interaction(spec, space, zv + nv, terms, cosmo_float32)
 
 
 def _attribute_lawson(
@@ -154,7 +292,7 @@ def _attribute_lawson(
         warnings.warn(
             f"{space.name} has a core: CoSMo applies its Lawson attribute without folding the "
             "core, this code folds it, so the levels will differ from CoSMo's",
-            stacklevel=3,
+            stacklevel=4,
         )
     return with_lawson(inter, space, beta)
 
@@ -190,12 +328,15 @@ def setup_system(
     beta_cm: float = 0.0,
     tt: float | None = None,
     jj: float | None = None,
+    terms: FormulaTerms | None = None,
 ) -> SystemSetup:
     """Interaction, Lawson terms, truncation and basis of one system (``compute_levels``).
 
     ``tt`` and ``jj`` (MeV) add CoSMo's ``TT T-T+`` and ``JJ J^2`` terms, which push states
     of higher T or J up while the solve looks for the lowest ones; ``solve_system`` subtracts
     them again per level. None takes them from ``system`` (its first ``<matrix>``), else 0.
+    ``terms`` adds formula forces (``build_interaction``); a CoSMo system sets its own
+    (``Coulomb`` and ``Delta`` attributes) and refuses them.
 
     Raises
     ------
@@ -207,23 +348,25 @@ def setup_system(
     t0 = time.perf_counter()
     rules: tuple[OccupationRule, ...]
     if system is not None:
-        if space_name or hamiltonian or snt or hw or rejections:
-            msg = "a CoSMo system file sets the space, Hamiltonian and truncations itself"
+        if space_name or hamiltonian or snt or hw or rejections or terms:
+            msg = (
+                "a CoSMo system file sets the space, Hamiltonian (with its formula terms) "
+                "and truncations itself"
+            )
             raise ValueError(msg)
         space, zv, nv = system.space, system.z_val, system.n_val
-        coupled = read_interaction(system.hamiltonian, space, zv + nv, cosmo_float32)
-        inter = _attribute_lawson(to_mscheme(coupled), space, system.hamiltonian.lawson)
+        inter = _spec_interaction(system.hamiltonian, space, zv + nv, None, cosmo_float32)
         builtin = system.hamiltonian.builtin_lawson
         parity = system.parity if parity is None else parity
         m2 = system.m2 if m2 is None else m2
         hw, rules = system.hw, system.occupation
     else:
         space, zv, nv, inter = load_interaction(
-            nucleus, space_name, hamiltonian, snt, cosmo_float32
+            nucleus, space_name, hamiltonian, snt, cosmo_float32, terms
         )
         rules = tuple(parse_rejection(r, space) for r in rejections)
         builtin = 0.0
-        if snt is None and hamiltonian is not None and space_name is not None:
+        if snt is None and hamiltonian and hamiltonian != NO_INTERACTION and space_name:
             builtin = load_hamiltonian_spec(hamiltonian, space_name).builtin_lawson
     if m2 is not None and m2 % 2 != (zv + nv) % 2:
         kind = "odd" if (zv + nv) % 2 else "even"
@@ -276,6 +419,7 @@ def compute_levels(
     solver: SolverOptions | None = None,
     run: RunOptions | None = None,
     beta_cm: float = 0.0,
+    terms: FormulaTerms | None = None,
 ) -> Levels:
     """Build the basis and H, then diagonalize (dense below ``DENSE_LIMIT``).
 
@@ -302,7 +446,7 @@ def compute_levels(
     the eigenvectors are at hand and ``<O>`` fits in memory (otherwise the raw ``E``). A
     Hamiltonian that already carries a Lawson term (CoSMo's psdpf with ``com.int``, or a
     ``Lawson`` attribute) refuses ``beta_cm``; its levels get ``n_cm`` with ``E`` unshifted,
-    as CoSMo reports them.
+    as CoSMo reports them. ``terms`` adds formula forces (``FormulaTerms``).
     """
     if matvec not in ("auto", "gpu"):
         msg = f"matvec must be 'auto' or 'gpu', not {matvec!r}"
@@ -319,6 +463,7 @@ def compute_levels(
         snt=snt,
         system=system,
         beta_cm=beta_cm,
+        terms=terms,
     )
     return solve_system(su, nev, matvec, solver, run)
 

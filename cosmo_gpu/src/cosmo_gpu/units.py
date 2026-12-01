@@ -30,6 +30,9 @@ HBARC = 197.327053
 NUCLEON_MASS = 938.9186945
 """Nucleon mass in MeV for the oscillator length (CoSMo's ``XSHLEMB``)."""
 
+E_SQUARED = 1.44
+"""``e^2 = alpha hbar c`` in MeV fm, as usually rounded: the Coulomb force's strength."""
+
 MU_PROTON = 2.792847351
 """Proton magnetic moment in mu_N (CoSMo's ``phy::muproton``); ``g_s = 2 mu``."""
 
@@ -51,6 +54,11 @@ def hbar_omega(a: int) -> float:
 def oscillator_length(a: int) -> float:
     """Oscillator length ``b = hbar c / sqrt(hbar omega m)`` in fm (CoSMo's)."""
     return sqrt(HBARC * HBARC / (hbar_omega(a) * NUCLEON_MASS))
+
+
+def coulomb_strength(a: int) -> float:
+    """``e^2 / b`` in MeV (``E_SQUARED`` over ``oscillator_length(a)``): Coulomb's ``e2_over_b``."""
+    return E_SQUARED / oscillator_length(a)
 
 
 def b_power(kind: str, lam: int) -> int:
