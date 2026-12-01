@@ -1,0 +1,64 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<cosmo version="4.1">
+	<valencespace name="sd">
+		<core name="16O" N="8" Z="8"/>
+		<orbital name="0d3" n="0" l="2" j="3/2" type="pn" index="1"/>
+		<orbital name="0d5" n="0" l="2" j="5/2" type="pn" index="2"/>
+		<orbital name="1s1" n="1" l="0" j="1/2" type="pn" index="3"/>
+		<outercore name="40Ca" N="20" Z="20"/>
+	</valencespace>
+	<hamiltonian name="usdb" valencespace="sd">
+		<file format="ascii">
+			<name>usdb.int</name>
+			<formulascale rank="2">(18/A)^(0.3)</formulascale>
+		</file>
+		<comment>Phys. Rev. C74, 034315 (2006)</comment>
+		<reference doi="10.1103/PhysRevC.78.064302">PHYSICAL REVIEW C 78, 064302 (2008)</reference>
+	</hamiltonian>
+	<system Av="4" Nv="3" Zv="1" A="20" Tz="1" Jz="0" P="+" name="20F_usdb_M0T2+">
+		<?ManyBodyStates name="20F_usdb_M0T2+.mbs" size="394" creator="sysmbsOMP"?>
+		<matrix name="20F_usdb_M0T2+.HH" format="pp"/>
+		<state J="2" P="+" T="1" E="-30.5142" dE="0" name="2+(1)" Ex="0">
+			<wavefunction Jz="0" Tz="1" file="20F_usdb_M0T2+.HH.EE" id="0"/>
+		</state>
+		<state J="3" P="+" T="1" E="-29.9187" dE="0" name="3+(1)" Ex="0.5955">
+			<wavefunction Jz="0" Tz="1" file="20F_usdb_M0T2+.HH.EE" id="1"/>
+		</state>
+		<state J="4" P="+" T="1" E="-29.6626" dE="0" name="4+(1)" Ex="0.8516">
+			<wavefunction Jz="0" Tz="1" file="20F_usdb_M0T2+.HH.EE" id="2"/>
+		</state>
+		<state J="1" P="+" T="1" E="-29.3066" dE="0" name="1+(1)" Ex="1.2076">
+			<wavefunction Jz="0" Tz="1" file="20F_usdb_M0T2+.HH.EE" id="3"/>
+		</state>
+		<state J="5" P="+" T="1" E="-28.7249" dE="0" name="5+(1)" Ex="1.7893">
+			<wavefunction Jz="0" Tz="1" file="20F_usdb_M0T2+.HH.EE" id="4"/>
+		</state>
+		<state J="2" P="+" T="1" E="-28.1994" dE="0" name="2+(2)" Ex="2.3148">
+			<wavefunction Jz="0" Tz="1" file="20F_usdb_M0T2+.HH.EE" id="5"/>
+		</state>
+		<state J="3" P="+" T="1" E="-28.1104" dE="0" name="3+(2)" Ex="2.4038">
+			<wavefunction Jz="0" Tz="1" file="20F_usdb_M0T2+.HH.EE" id="6"/>
+		</state>
+		<state J="3" P="+" T="1" E="-27.6433" dE="0" name="3+(3)" Ex="2.8709">
+			<wavefunction Jz="0" Tz="1" file="20F_usdb_M0T2+.HH.EE" id="7"/>
+		</state>
+		<state J="1" P="+" T="1" E="-26.9867" dE="0" name="1+(2)" Ex="3.5275">
+			<wavefunction Jz="0" Tz="1" file="20F_usdb_M0T2+.HH.EE" id="8"/>
+		</state>
+		<state J="3" P="+" T="1" E="-26.9457" dE="0" name="3+(4)" Ex="3.5685">
+			<wavefunction Jz="0" Tz="1" file="20F_usdb_M0T2+.HH.EE" id="9"/>
+		</state>
+		<state J="2" P="+" T="1" E="-26.6458" dE="0" name="2+(3)" Ex="3.8684">
+			<wavefunction Jz="0" Tz="1" file="20F_usdb_M0T2+.HH.EE" id="10"/>
+		</state>
+		<state J="4" P="+" T="1" E="-26.6305" dE="0" name="4+(2)" Ex="3.8837">
+			<wavefunction Jz="0" Tz="1" file="20F_usdb_M0T2+.HH.EE" id="11"/>
+		</state>
+		<state J="7" P="+" T="1" E="-26.0888" dE="0" name="7+(1)" Ex="4.4254">
+			<wavefunction Jz="0" Tz="1" file="20F_usdb_M0T2+.HH.EE" id="12"/>
+		</state>
+		<state J="0" P="+" T="1" E="-26.0414" dE="0" name="0+(1)" Ex="4.4728">
+			<wavefunction Jz="0" Tz="1" file="20F_usdb_M0T2+.HH.EE" id="13"/>
+		</state>
+	</system>
+</cosmo>
