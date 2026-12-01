@@ -237,3 +237,41 @@ def test_lawson_with_jj_sorts_after_every_shift():
     np.testing.assert_allclose(lev.n_cm, lev.cm_shift / 6, atol=1e-12)
     assert lev.ground_of_h() == pytest.approx(float(np.min(eig)), abs=1e-12)
     assert not np.all(np.diff(eig) >= 0)  # the solve's order is not the reported one
+
+
+def _no_t(*args: object, **kw: object) -> None:
+    raise MemoryError("out of device memory")
+
+
+def test_tt_kept_when_t_cannot_be_computed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    """Out of memory for <T-T+> after the solve: TT stays in the energies (``tt_kept``),
+    ``term_shift`` holds JJ alone, ground_of_h is still the operator's lowest eigenvalue, and
+    the header says TT was not subtracted (not that the terms were)."""
+    from cosmo_gpu import solve
+    from cosmo_gpu.cli import main
+
+    text = NA22.read_text(encoding="utf-8-sig")
+    path = tmp_path / NA22.name
+    path.write_text(text.replace(NA22_MATRIX, NA22_MATRIX.replace("/>", ' TT="1" JJ="0.2"/>')))
+    su = solve.setup_system("", None, None, system=read_cosmo_xml(path))
+    ref = solve.solve_system(su, 6, solver=TIGHT)
+    assert ref.term_shift is not None
+    assert not ref.tt_kept
+    monkeypatch.setattr(solve, "_expectation", _no_t)  # T is the only expectation here
+    lev = solve.solve_system(su, 6, solver=TIGHT)
+    assert lev.isospins is None
+    assert lev.tt_kept
+    assert lev.term_shift is not None
+    np.testing.assert_allclose(lev.term_shift, 0.2 * lev.spins * (lev.spins + 1), atol=1e-12)
+    eig = lev.energies + lev.term_shift
+    np.testing.assert_allclose(np.sort(eig), np.sort(ref.energies + ref.term_shift), atol=1e-8)
+    np.testing.assert_array_equal(np.diff(lev.energies) >= 0, True)
+    assert lev.ground_of_h() == pytest.approx(float(np.min(eig)), abs=1e-12)
+    assert main(["levels", str(path), "-n", "6"]) == 0
+    out, err = capsys.readouterr()
+    assert "T not computed (out of device memory)" in err
+    assert "# H + 1 T-T+ + 0.2 J^2 solved (CoSMo's TT, JJ); JJ subtracted per level\n" in out
+    assert "the terms are subtracted" not in out
+    assert "# TT not subtracted: T could not be computed" in out

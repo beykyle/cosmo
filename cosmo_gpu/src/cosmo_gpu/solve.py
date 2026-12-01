@@ -81,6 +81,7 @@ class Levels:
     cm_shift: NDArray[np.float64] | None = None  # beta_cm <O> taken off each energy (--lawson)
     isospins: NDArray[np.float64] | None = None  # T per level from <T-T+> (None: not computed)
     term_shift: NDArray[np.float64] | None = None  # TT and JJ terms taken off each energy
+    tt_kept: bool = False  # TT T-T+ stays in the energies (T not computed; not in term_shift)
 
     def matvec(self, X: NDArray[np.float64]) -> NDArray[np.float64]:
         """``X H^T`` for a block of row vectors, with whichever H was used."""
@@ -100,7 +101,9 @@ class Levels:
 
         Strength functions are eigenvalues of that operator (with ``--lawson``, of ``H +
         beta_cm O``; with CoSMo's TT and JJ terms, of ``H + TT T-T+ + JJ J^2``), so their Ex
-        count from here. Without TT/JJ terms the levels are in the solve's order and this is
+        count from here. Where T could not be computed (``tt_kept``) the TT term is still in
+        ``energies`` and not in ``term_shift``, so the sum is the eigenvalue all the same.
+        Without TT/JJ terms the levels are in the solve's order and this is
         level 0's; with them they are sorted by the shifted energy, so it is the minimum over
         the levels, not necessarily level 0's.
         """
@@ -496,8 +499,9 @@ def solve_system(
     t_minus_t_plus: NDArray[np.float64] | None = None
     if lev.vectors is not None:  # not on the sharded multi-GPU path
         try:
-            t_minus_t_plus = _expectation(basis, lev.vectors, t_lowering_raising(space), on_gpu)
-            lev.isospins = t_from_expectation(t_minus_t_plus, nv - zv)
+            t_t = _expectation(basis, lev.vectors, t_lowering_raising(space), on_gpu)
+            lev.isospins = t_from_expectation(t_t, nv - zv)
+            t_minus_t_plus = t_t
         except MemoryError as err:  # cupy's OutOfMemoryError is one: keep the solve
             print(f"# WARNING: T not computed ({err})", file=sys.stderr)
     if su.tt or su.jj:
@@ -531,7 +535,8 @@ def _subtract_terms(
     an error of the order of TT, ``<H>`` none. ``Levels.term_shift`` holds what came off;
     ``solve_system`` then sorts the levels by energy (``_sort_levels``, after the Lawson
     term's shift too), as CoSMo lists them. Without ``<T-T+>`` (T not
-    computed for lack of memory) the energies keep the TT term, with a warning.
+    computed for lack of memory) the energies keep the TT term, with a warning:
+    ``Levels.tt_kept`` is set and ``term_shift`` holds the JJ term alone.
     """
     if lev.vectors is None:
         msg = "TT/JJ terms need the eigenvectors (refused on the multi-GPU path)"
@@ -545,6 +550,7 @@ def _subtract_terms(
                 f"# WARNING: T not computed: the energies are of H + {su.tt:g} T-T+",
                 file=sys.stderr,
             )
+            lev.tt_kept = True
         else:
             shift += su.tt * t_minus_t_plus
     lev.energies = lev.energies - shift
