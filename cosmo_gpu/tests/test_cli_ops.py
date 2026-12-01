@@ -442,6 +442,31 @@ def test_transitions_usage_errors(argv: list[str], message: str, capsys):
     assert message in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("argv", "sign"),
+    [
+        (["20Ne", "sd", "usdb", "--op", "E1"], "-"),
+        (["20Ne", "sd", "usdb", "--op", "M2"], "-"),
+        (["16O", "spsdpf", "fsu9", "--parity", "1", "--hw", "0:0", "--op", "E3"], "-"),
+    ],
+)
+def test_parity_changing_op_without_the_other_parity_fails_before_solving(
+    argv: list[str], sign: str, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    """No states of the other parity (sd; or a window, 16O at 0hw with --final-hw 0:0 by
+    default as --hw): a usage error before the initial nucleus is solved."""
+    from cosmo_gpu import cli
+
+    def no_solve(*a: object, **kw: object) -> None:
+        raise AssertionError("solve_system called")
+
+    monkeypatch.setattr(cli, "solve_system", no_solve)
+    with pytest.raises(SystemExit) as e:
+        main(["transitions", *argv, "-n", "2"])
+    assert e.value.code == 2
+    assert f"changes parity: no states of parity {sign}" in capsys.readouterr().err
+
+
 def test_strength_refuses_a_parity_changing_operator(capsys: pytest.CaptureFixture[str]):
     with pytest.raises(SystemExit) as e:
         main(["strength", "20Ne", "sd", "usdb", "--op", "E3"])

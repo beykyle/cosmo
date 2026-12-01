@@ -386,8 +386,13 @@ def _no_penalty_terms(su: SystemSetup, command: str) -> None:
 
 def _levels_and_operator(
     args: argparse.Namespace, command: str
-) -> tuple[Levels, list[State], _Op] | None:
-    """Solve the nucleus and build ``--op`` (transitions, strength); None after a report."""
+) -> tuple[Levels, list[State], _Op, SystemSetup | None] | None:
+    """Solve the nucleus and build ``--op`` (transitions, strength); None after a report.
+
+    For a parity-changing operator (transitions) the system of the other parity is set up
+    first (``_other_parity_setup``), so a space or window without it fails before any solve;
+    it is returned last (else None).
+    """
     su = _system_for(args, args.nucleus)
     if command == "strength":
         _no_penalty_terms(su, command)
@@ -395,26 +400,34 @@ def _levels_and_operator(
     if command == "strength" and op.tensor.parity < 0:
         msg = f"strength from the ground state needs a parity-conserving operator, not {args.op}"
         raise ValueError(msg)
+    other = _other_parity_setup(args, -su.basis.parity) if op.tensor.parity < 0 else None
     lev = solve_system(su, args.nev, args.matvec, _solver_options(args))
     states = _states_or_report(lev)
-    return None if states is None else (lev, states, op)
+    return None if states is None else (lev, states, op, other)
 
 
-def _other_parity(args: argparse.Namespace, lev: Levels) -> tuple[Levels, list[State]] | None:
-    """Solve the nucleus at the other parity (a parity-changing operator); None after a report.
+def _other_parity_setup(args: argparse.Namespace, parity: int) -> SystemSetup:
+    """Set up the nucleus at the other ``parity`` (a parity-changing operator).
 
-    ``--final-hw`` (else ``--hw``) is its window. Transitions to another nucleus can pass
-    that nucleus's levels to ``_print_pairs`` the same way.
+    ``--final-hw`` (else ``--hw``) is its window. An empty basis there is a usage error naming
+    the operator.
     """
-    parity = -lev.basis.parity
     try:
-        su = _system_for(args, args.nucleus, parity, hw=args.final_hw)
+        return _system_for(args, args.nucleus, parity, hw=args.final_hw)
     except ValueError as err:
         if "basis is empty" not in str(err):
             raise
         sign = "+" if parity > 0 else "-"
         msg = f"{args.op} changes parity: no states of parity {sign} in this space and window"
         raise ValueError(msg) from err
+
+
+def _other_parity(args: argparse.Namespace, su: SystemSetup) -> tuple[Levels, list[State]] | None:
+    """Solve the nucleus at the other parity (``_other_parity_setup``); None after a report.
+
+    Transitions to another nucleus can pass that nucleus's levels to ``_print_pairs`` the same
+    way.
+    """
     lf = solve_system(su, args.nev, args.matvec, _solver_options(args))
     states = _states_or_report(lf)
     return None if states is None else (lf, states)
@@ -536,11 +549,13 @@ def _beta_transitions(args: argparse.Namespace) -> int:
     final, direction = _beta_daughter(args)
     ga = GA_GV if args.ga is None else args.ga
     q = 1.0 if args.quench is None else args.quench
-    li = solve_system(_system_for(args, args.nucleus), args.nev, args.matvec, _solver_options(args))
+    su_i = _system_for(args, args.nucleus)
+    # the daughter is set up first: a space or window without it fails before any solve
+    su_f = _system_for(args, final, su_i.basis.parity, hw=args.final_hw, default_m=True)
+    li = solve_system(su_i, args.nev, args.matvec, _solver_options(args))
     si = _states_or_report(li)
     if si is None:
         return 1
-    su_f = _system_for(args, final, li.basis.parity, hw=args.final_hw, default_m=True)
     lf = solve_system(su_f, args.nev, args.matvec, _solver_options(args))
     sf = _states_or_report(lf)
     if sf is None:
@@ -623,14 +638,15 @@ def _cmd_transitions(args: argparse.Namespace) -> int:
     got = _levels_and_operator(args, "transitions")
     if got is None:
         return 1
-    lev, states, op = got
+    lev, states, op, other_su = got
     cache = MatrixCache()
     if op.tensor.parity > 0:
         n = len(states)
         print(f"# {args.nucleus} B({args.op}) in {op.unit}, i -> f among the lowest {n} levels")
         pairs = [((lev, states), (lev, states))]
     else:
-        other = _other_parity(args, lev)
+        assert other_su is not None  # set up with the operator
+        other = _other_parity(args, other_su)
         if other is None:
             return 1
         print(
@@ -655,7 +671,7 @@ def _cmd_strength(args: argparse.Namespace) -> int:
     got = _levels_and_operator(args, "strength")
     if got is None:
         return 1
-    lev, states, spec = got
+    lev, states, spec, _ = got
     op, scale, unit = spec.tensor, spec.scale, spec.unit
     g = states[0]
     pivot = tensor_operator(op, 0, lev.basis, lev.basis) @ g.vector
