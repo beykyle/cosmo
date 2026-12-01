@@ -152,3 +152,21 @@ def test_missing_attributes_follow_cosmo(tmp_path: Path):
     bad.write_text(text.replace('HWMAX="1"', "", 1), encoding="utf-8")
     with pytest.raises(ValueError, match="HWMAX"):
         read_cosmo_xml(bad)
+
+
+def test_hamiltonian_without_file_or_terms_names_the_system_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    """A system file's <hamiltonian> with no <file> and no Coulomb/Delta: the error says so,
+    without the --add hint (a system file refuses --add)."""
+    src = DATA / "cosmo_usdb" / "22Na_usdb+.xml"
+    text = src.read_text(encoding="utf-8-sig")
+    start, end = text.index("\t\t<file format"), text.index("</file>") + len("</file>")
+    path = tmp_path / src.name
+    path.write_text(text[:start] + text[end:], encoding="utf-8")
+    with pytest.raises(SystemExit) as e:
+        main(["levels", str(path)])
+    assert e.value.code == 2
+    err = capsys.readouterr().err
+    assert "the system file's Hamiltonian usdb has no interaction <file> and no Coulomb" in err
+    assert "--add" not in err

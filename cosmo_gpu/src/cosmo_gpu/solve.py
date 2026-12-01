@@ -231,11 +231,22 @@ def _spec_interaction(
     n_valence: int,
     terms: FormulaTerms | None,
     cosmo_float32: bool,
+    system_file: bool = False,
 ) -> MSchemeInteraction:
-    """``build_interaction`` of a Hamiltonian's files, its attributes and ``terms``."""
+    """``build_interaction`` of a Hamiltonian's files, its attributes and ``terms``.
+
+    ``system_file``: the Hamiltonian is a CoSMo system file's (which refuses ``--add``), for
+    the error when it has nothing to build.
+    """
     terms = _spec_terms(spec, terms)
     if not spec.files and not terms:
-        msg = f"hamiltonian {spec.name} has no interaction file and no formula term (--add)"
+        if system_file:
+            msg = (
+                f"the system file's Hamiltonian {spec.name} has no interaction <file> and no "
+                "Coulomb or Delta term"
+            )
+        else:
+            msg = f"hamiltonian {spec.name} has no interaction file and no formula term (--add)"
         raise ValueError(msg)
     coupled = read_interaction(spec, space, n_valence, cosmo_float32)
     return build_interaction(coupled, terms, spec.lawson)
@@ -353,7 +364,9 @@ def setup_system(
             )
             raise ValueError(msg)
         space, zv, nv = system.space, system.z_val, system.n_val
-        inter = _spec_interaction(system.hamiltonian, space, zv + nv, None, cosmo_float32)
+        inter = _spec_interaction(
+            system.hamiltonian, space, zv + nv, None, cosmo_float32, system_file=True
+        )
         builtin = system.hamiltonian.builtin_lawson
         parity = system.parity if parity is None else parity
         m2 = system.m2 if m2 is None else m2
