@@ -465,3 +465,73 @@ def test_strength_and_transfer_refuse_tt_jj_terms(argv: list[str], monkeypatch, 
         main(argv)
     assert e.value.code == 2
     assert "TT/JJ terms" in capsys.readouterr().err
+
+
+def test_transitions_beta_to_the_daughter(capsys: pytest.CaptureFixture[str]):
+    """22Mg -> 22Na (beta-plus): both level tables, B(F) = 2 to the analog 0+, B(GT) as the
+    library's, log ft = log10(K / (B(F) + 1.27^2 B(GT)))."""
+    from cosmo_gpu.beta import log_ft
+    from cosmo_gpu.operators import MatrixCache, gamow_teller, transition_strength
+
+    assert main(["transitions", "22Mg", "sd", "usdb", "--op", "beta", "--final", "22Na"]) == 0
+    out = capsys.readouterr().out
+    assert "# 22Mg sd usdb  2M=0" in out
+    assert "# 22Na sd usdb  2M=0" in out
+    assert "beta-plus, p -> n" in out
+    rows = _b_values(out)
+    bf, bgt, lft = rows["0+(1) -> 0+(1)"]
+    assert bf == pytest.approx(2.0, abs=1e-6)
+    assert bgt == 0.0
+    assert lft == pytest.approx(log_ft(2.0, 0.0), abs=1e-4)
+    mg = compute_levels("22Mg", "sd", "usdb", 1).states()[0]
+    na = compute_levels("22Na", "sd", "usdb", 2).states()[1]  # 1+(1)
+    want = transition_strength(gamow_teller(mg.basis.space, "p->n"), mg, na, MatrixCache())
+    bf, bgt, lft = rows["0+(1) -> 1+(1)"]
+    assert bf == 0.0
+    assert bgt == pytest.approx(want, abs=2e-6)
+    assert lft == pytest.approx(log_ft(0.0, want), abs=1e-4)
+    # --ga and --quench enter log ft only
+    argv = ["transitions", "22Mg", "sd", "usdb", "--op", "GT", "--final", "22Na", "-n", "2"]
+    assert main([*argv, "--ga", "1.0", "--quench", "0.75"]) == 0
+    b, lft = _b_values(capsys.readouterr().out)["0+(1) -> 1+(1)"]
+    assert b == pytest.approx(want, abs=2e-6)
+    assert lft == pytest.approx(log_ft(0.0, want, 1.0, 0.75), abs=1e-4)
+
+
+def test_transitions_gt_with_cosmo_log_ft(capsys: pytest.CaptureFixture[str]):
+    """20F -> 20Ne (beta-minus) 3+(1) -> 2+(1): CoSMo's B = 0.0546352, log ft = 4.84344
+    (tests/data/cosmo_stage7_reference.json; float64 inputs here, float32 in CoSMo)."""
+    argv = ["transitions", "20F", "sd", "usdb", "--op", "GT", "--final", "20Ne", "-n", "3"]
+    assert main([*argv, "--cosmo-logft"]) == 0
+    out = capsys.readouterr().out
+    assert "beta-minus, n -> p" in out
+    b, lft = _b_values(out)["3+(1) -> 2+(1)"]
+    assert b == pytest.approx(0.0546352, rel=1e-4)
+    assert lft == pytest.approx(4.84344, abs=1e-4)
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["--op", "GT"], "give --final 22Al (beta-minus, n -> p) or --final 22Na (beta-plus"),
+        (["--op", "F", "--final", "22Ne"], "goes to 22Al (beta-minus) or 22Na (beta-plus)"),
+        (["--op", "beta", "--final", "23Na"], "goes to 22Al (beta-minus) or 22Na (beta-plus)"),
+        (["--op", "E2", "--final", "22Na"], "E2 keeps the nucleus"),
+        (["--op", "M1", "--quench", "0.7"], "--quench is for beta decay"),
+        (["--op", "beta", "--final", "22Na", "--cosmo-logft"], "--cosmo-logft"),
+        (["--op", "GT", "--final", "22Na", "--moments"], "--moments is for electromagnetic"),
+        (["--op", "GT", "--final", "22Na", "--ga", "-1"], "non-negative number"),
+    ],
+)
+def test_transitions_beta_usage_errors(argv: list[str], message: str, capsys):
+    with pytest.raises(SystemExit) as e:
+        main(["transitions", "22Mg", "sd", "usdb", "-n", "2", *argv])
+    assert e.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+def test_strength_refuses_beta_operators(capsys: pytest.CaptureFixture[str]):
+    with pytest.raises(SystemExit) as e:
+        main(["strength", "20Ne", "sd", "usdb", "--op", "GT"])
+    assert e.value.code == 2
+    assert "electromagnetic operator" in capsys.readouterr().err
