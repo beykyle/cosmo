@@ -193,8 +193,9 @@ $ cosmo-gpu transitions 22Mg sd usdb --op GT --final 22Na -n 10 --quench 0.77
   in $\log ft$. The printed $B(\mathrm{GT})$ is that of the bare $\sigma\tau$.
 
 `--cosmo-logft`
-: With `--op GT` or `F`: print CoSMo's $\log_{10}(6145/(1.27^2 B))$ instead, which CoSMo's
-  `XSHLEMB -ft` writes for any operator, Fermi included (for comparisons only).
+: With `--op GT`: print CoSMo's $\log_{10}(6145/(1.27^2 B))$ instead (`XSHLEMB -ft`; for
+  comparisons only). CoSMo writes the same formula for Fermi, where $(g_A/g_V)^2$ does not
+  belong; `--op F --cosmo-logft` is refused.
 
 The lowest `-n` levels of both nuclei are solved: the daughter at the parity of the initial
 levels (GT and F keep it), in the window `--final-hw` (default `--hw`) and at its own default

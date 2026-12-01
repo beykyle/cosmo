@@ -406,8 +406,11 @@ def _beta_transitions(args: argparse.Namespace) -> int:
         if given:
             msg = f"{flag} is for electromagnetic operators, not --op {args.op}"
             raise ValueError(msg)
-    if args.cosmo_logft and args.op == "beta":
-        msg = "--cosmo-logft: CoSMo's log ft of one operator (--op GT or F), not --op beta"
+    if args.cosmo_logft and args.op != "GT":
+        msg = (
+            f"--cosmo-logft: CoSMo's Gamow-Teller log ft (--op GT) only, not --op {args.op} "
+            "(CoSMo's Fermi log ft wrongly carries (gA/gV)^2)"
+        )
         raise ValueError(msg)
     final, direction = _beta_daughter(args)
     ga = GA_GV if args.ga is None else args.ga
@@ -453,7 +456,7 @@ def _beta_transitions(args: argparse.Namespace) -> int:
         consts = f"K = {LOGFT_K:g} s"
     if args.cosmo_logft:
         fn, formula = cosmo_log_ft, "CoSMo's log10(6145 / (1.27^2 B))"
-        consts = "for any operator, as CoSMo's -ft"
+        consts = "as CoSMo's -ft"
     print(f"# B({args.op}) and log ft = {formula}, {consts}")
     print(f"# {'i':>6} -> {'f':<8} {'B(' + args.op + ')':>14} {'log ft':>10}")
     op = _Op(tensor, args.op, tensor.k2 // 2, 1.0, "", None, a)
@@ -1095,7 +1098,7 @@ def _build_parser() -> argparse.ArgumentParser:
     beta.add_argument(
         "--cosmo-logft",
         action="store_true",
-        help="--op GT or F: print CoSMo's log10(6145 / (1.27^2 B)) instead (for comparisons)",
+        help="--op GT: print CoSMo's log10(6145 / (1.27^2 B)) instead (for comparisons)",
     )
 
     about = "one-nucleon addition or removal strength, resolved and as strength functions"

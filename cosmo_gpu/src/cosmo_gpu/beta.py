@@ -13,8 +13,10 @@ with ``K = 2 Ft``: the corrected ``Ft`` value of the superallowed Fermi decays,
 ``g_A / g_V``). No phase space is computed: ``f`` would need the decay energy and the
 Coulomb corrections of each transition.
 
-CoSMo writes ``log10(6145 / (1.27^2 B))`` for every transition of any operator (``-ft``),
-Fermi included; ``cosmo_log_ft`` reproduces it for comparisons.
+CoSMo writes ``log10(6145 / (1.27^2 B))`` for every transition of any operator (``-ft``).
+For Gamow-Teller that is this formula with CoSMo's older constant; ``cosmo_log_ft`` reproduces
+it for comparisons. For Fermi it is wrong (``(g_A/g_V)^2`` belongs to GT only) and is not
+reproduced: CoSMo's Fermi log ft is lower by ``log10(1.27^2) = 0.2076``.
 """
 
 from __future__ import annotations
@@ -52,7 +54,7 @@ def log_ft(
 
 
 def cosmo_log_ft(b: float) -> float:
-    """CoSMo's ``log10(6145 / (1.27^2 B))`` for any strength ``B`` (Fermi too); ``inf`` at 0."""
+    """CoSMo's Gamow-Teller ``log10(6145 / (1.27^2 B(GT)))``; ``inf`` at 0 (not for Fermi)."""
     if b < 0.0:
         msg = f"strength must be non-negative, not {b}"
         raise ValueError(msg)

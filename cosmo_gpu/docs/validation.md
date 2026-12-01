@@ -48,7 +48,7 @@ are matched by CoSMo's names ($J^\pi(k)$), and only the pairs CoSMo printed
 | B(E4), B(M3); E2, M1 at 2M = 2 | sd USDB: 20Ne, 22Na (2M = 2: the odd $J_i + K + J_f$ pairs CoSMo leaves out at M = 0) | $5\times10^{-6}$ relative (tolerance $2\times10^{-5}$ E, $5\times10^{-5}$ M) |
 | Parity-changing, across shells | spsdpf FSU9 1ħω⁻ → 0ħω⁺: E1, M2, E3 of 33Al; E1 of 20Ne | $5\times10^{-6}$ relative (404 pairs) |
 | Moments Q, μ | 20Ne, 22Na (also 2M = 2), 24Mg, 25Mg | $2\times10^{-5}$ (E2), $5\times10^{-5}$ (M1) |
-| B(GT), B(F), CoSMo's log ft | 20F → 20Ne (β⁻, 2M = 0 and 2), 22Mg → 22Na (GT, F), 22Na → 22Ne (β⁺, 2M = 0 and 2) | B $5\times10^{-6}$ relative, log ft $10^{-5}$ |
+| B(GT), B(F), log ft (GT: CoSMo's; F: CoSMo's + $\log_{10}1.27^2$, its error) | 20F → 20Ne (β⁻, 2M = 0 and 2), 22Mg → 22Na (GT, F), 22Na → 22Ne (β⁺, 2M = 0 and 2) | B $5\times10^{-6}$ relative, log ft $10^{-5}$ |
 | TT and JJ terms | 22Na USDB with CoSMo's `<matrix TT=1>` and `<matrix JJ=0.2>` | $6\times10^{-7}$ MeV, matched by $(J, T)$ |
 | Neutron transfer around 24Mg | PSDPF, 76 states matched by label | $\Delta A^2 \le 2.9\times10^{-4}$, $\Delta E_x \le 5.8$ keV |
 

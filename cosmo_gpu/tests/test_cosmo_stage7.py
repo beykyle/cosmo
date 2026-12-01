@@ -31,7 +31,7 @@ import numpy as np
 import pytest
 
 from cosmo_gpu.angular import doubled_j
-from cosmo_gpu.beta import cosmo_log_ft
+from cosmo_gpu.beta import COSMO_K, GA_GV, cosmo_log_ft, log_ft
 from cosmo_gpu.cosmo_xml import read_cosmo_xml
 from cosmo_gpu.lanczos import SolverOptions
 from cosmo_gpu.modelspace import ModelSpace
@@ -224,8 +224,10 @@ BETA_RUNS = [k for k, r in REF["runs"].items() if r["operator"]["name"] in ("GT-
 @pytest.mark.parametrize("name", BETA_RUNS)
 def test_beta_strengths_match_cosmo(name: str):
     """GT- (n -> p) 20F -> 20Ne, GT+ (p -> n) 22Mg -> 22Na and 22Na -> 22Ne, F 22Mg -> 22Na:
-    B and CoSMo's log10(6145 / (1.27^2 B)). The opposite direction (CoSMo's zero runs) does
-    not connect these nuclei at all."""
+    B and log ft. GT: CoSMo's log10(6145 / (1.27^2 B)). F: CoSMo writes the same formula, whose
+    (gA/gV)^2 is wrong for Fermi; ours is log10(K / B), which is CoSMo's printed value plus
+    log10(1.27^2) up to the constant (6145 against K = 6144.48 s). The opposite direction
+    (CoSMo's zero runs) does not connect these nuclei at all."""
     run = REF["runs"][name]
     if not run["transitions"]:
         assert run["n_zero_transitions"] > 0
@@ -234,8 +236,14 @@ def test_beta_strengths_match_cosmo(name: str):
         return
     pairs = _compare_strengths(name, 30)
     logft = {(t[0], t[1]): t[5] for t in run["transitions"]}
+    fermi_run = run["operator"]["name"] == "F"
     for ini, fin, ours, b in pairs:
-        if b > 1e-6:  # CoSMo's log ft of round-off B (isospin-forbidden F) is noise
+        if b <= 1e-6:  # CoSMo's log ft of round-off B (isospin-forbidden F) is noise
+            continue
+        if fermi_run:
+            correct = log_ft(ours, 0.0, k=COSMO_K)  # CoSMo's constant, without (gA/gV)^2
+            assert correct == pytest.approx(logft[ini, fin] + 2 * math.log10(GA_GV), abs=1e-5)
+        else:
             assert cosmo_log_ft(ours) == pytest.approx(logft[ini, fin], abs=1e-5), (ini, fin)
 
 
