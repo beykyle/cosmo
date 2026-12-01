@@ -24,7 +24,7 @@ from numpy.typing import NDArray
 from cosmo_gpu.angular import doubled_j
 from cosmo_gpu.backend import Array, NumpyBackend, VectorBackend
 from cosmo_gpu.basis import MBasis, build_basis
-from cosmo_gpu.center_of_mass import cm_interaction, with_lawson
+from cosmo_gpu.center_of_mass import _add_scaled, cm_interaction, j2_interaction, with_lawson
 from cosmo_gpu.cosmo_xml import CosmoSystem
 from cosmo_gpu.distributed import RunOptions, slurm_world
 from cosmo_gpu.interaction import MSchemeInteraction, read_interaction, to_mscheme
@@ -64,6 +64,7 @@ class Levels:
     n_cm: NDArray[np.float64] | None = None  # <O>/A per level with the Lawson term (N_cm)
     cm_shift: NDArray[np.float64] | None = None  # beta_cm <O> taken off each energy (--lawson)
     isospins: NDArray[np.float64] | None = None  # T per level from <T-T+> (None: not computed)
+    term_shift: NDArray[np.float64] | None = None  # TT and JJ terms taken off each energy
 
     def matvec(self, X: NDArray[np.float64]) -> NDArray[np.float64]:
         """``X H^T`` for a block of row vectors, with whichever H was used."""
@@ -79,12 +80,16 @@ class Levels:
         return np.ascontiguousarray((self.H @ np.atleast_2d(X).T).T)
 
     def ground_of_h(self) -> float:
-        """Lowest eigenvalue of the operator diagonalized (``energies[0]`` before ``cm_shift``).
+        """Lowest eigenvalue of the operator diagonalized (``energies[0]`` before the shifts).
 
-        Strength functions are eigenvalues of that operator (with ``--lawson``, of
-        ``H + beta_cm O``), so their Ex count from here.
+        That is ``energies[0]`` plus ``cm_shift[0]`` and ``term_shift[0]``. Strength functions
+        are eigenvalues of that operator (with ``--lawson``, of ``H + beta_cm O``; with CoSMo's
+        TT and JJ terms, of ``H + TT T-T+ + JJ J^2``), so their Ex count from here.
         """
         shift = 0.0 if self.cm_shift is None else float(self.cm_shift[0])
+        if self.term_shift is not None:  # the levels may be sorted by energy under H
+            cm = 0.0 if self.cm_shift is None else self.cm_shift
+            return float(np.min(self.energies + cm + self.term_shift))
         return float(self.energies[0]) + shift
 
     def states(self) -> list[State]:
@@ -166,6 +171,8 @@ class SystemSetup:
     builtin_lawson: float
     beta_cm: float
     timings: dict[str, float]
+    tt: float = 0.0  # CoSMo's TT: TT T-T+ added to H (subtracted again per level)
+    jj: float = 0.0  # CoSMo's JJ: JJ J^2 added to H (subtracted again per level)
 
 
 def setup_system(
@@ -181,8 +188,14 @@ def setup_system(
     snt: Path | None = None,
     system: CosmoSystem | None = None,
     beta_cm: float = 0.0,
+    tt: float | None = None,
+    jj: float | None = None,
 ) -> SystemSetup:
     """Interaction, Lawson terms, truncation and basis of one system (``compute_levels``).
+
+    ``tt`` and ``jj`` (MeV) add CoSMo's ``TT T-T+`` and ``JJ J^2`` terms, which push states
+    of higher T or J up while the solve looks for the lowest ones; ``solve_system`` subtracts
+    them again per level. None takes them from ``system`` (its first ``<matrix>``), else 0.
 
     Raises
     ------
@@ -224,6 +237,12 @@ def setup_system(
         raise ValueError(msg)
     if beta_cm:
         inter = with_lawson(inter, space, beta_cm)
+    tt = (system.tt if system is not None else 0.0) if tt is None else tt
+    jj = (system.jj if system is not None else 0.0) if jj is None else jj
+    if tt:
+        inter = _add_scaled(inter, t_lowering_raising(space), tt)
+    if jj:
+        inter = _add_scaled(inter, j2_interaction(space), jj)
     t["interaction"] = time.perf_counter() - t0
 
     t0 = time.perf_counter()
@@ -237,7 +256,7 @@ def setup_system(
         raise ValueError(msg)
     t["basis"] = time.perf_counter() - t0
 
-    return SystemSetup(space, zv, nv, inter, basis, builtin, beta_cm, t)
+    return SystemSetup(space, zv, nv, inter, basis, builtin, beta_cm, t, tt, jj)
 
 
 def compute_levels(
@@ -314,7 +333,9 @@ def solve_system(
     """Diagonalize a ``setup_system`` result; T, Lawson-shifted energies and N_cm as KSHELL.
 
     Where the eigenvectors are at hand (not on the sharded multi-GPU path), every level gets
-    its isospin ``Levels.isospins`` from ``<T-T+>`` (``isospin``).
+    its isospin ``Levels.isospins`` from ``<T-T+>`` (``isospin``). CoSMo's TT and JJ terms
+    (``SystemSetup.tt``, ``jj``) come off each energy again (``Levels.term_shift``), so a level
+    is reported at its energy under H, and the levels are sorted by it (``_subtract_terms``).
     """
     basis, t = su.basis, dict(su.timings)
     lev = _solve_levels(
@@ -328,6 +349,8 @@ def solve_system(
             lev.isospins = t_from_expectation(x, nv - zv)
         except MemoryError as err:  # cupy's OutOfMemoryError is one: keep the solve
             print(f"# WARNING: T not computed ({err})", file=sys.stderr)
+    if su.tt or su.jj:
+        _subtract_terms(lev, su)
     if (beta_cm or su.builtin_lawson) and lev.vectors is not None:
         try:
             expect = _expectation(basis, lev.vectors, cm_interaction(space), on_gpu)
@@ -339,6 +362,63 @@ def solve_system(
         lev.energies = lev.energies - lev.cm_shift
         lev.n_cm = expect / (zv + nv + space.core_z + space.core_n)  # <O>/A, A with the core
     return lev
+
+
+def _good_doubled(values: NDArray[np.float64], m2: int) -> NDArray[np.int64]:
+    """Doubled J (or T) of each level, -1 where it is not a good one.
+
+    Good: a half-integer within ``BAD_SPIN_TOL`` that fits the projection ``m2`` (same
+    parity, at least ``|m2|``).
+    """
+    d = doubled_j(values)
+    ok = (np.abs(2 * values - d) <= 2 * BAD_SPIN_TOL) & ((d - m2) % 2 == 0) & (d >= abs(m2))
+    return np.where(ok, d, -1)
+
+
+def _subtract_terms(lev: Levels, su: SystemSetup) -> None:
+    """Take CoSMo's TT and JJ terms off each level's energy, as CoSMo's ``XSHLJT`` does.
+
+    The solve's operator holds ``JJ J^2`` (CoSMo adds ``JJ J-J+ = JJ (J^2 - M(M+1))``, a
+    constant apart), so ``JJ J(J+1)`` comes off; and ``TT [T(T+1) - Tz(Tz+1)]`` for
+    ``TT T-T+``. J and T are rounded to half-integers first; a level whose J (or T) is not
+    one, or whose T was not computed, keeps that term (``Levels.term_shift`` says how much
+    came off). The levels are then sorted by energy, as CoSMo lists them (not on the
+    multi-GPU path, whose eigenvectors stay sharded in the solve's order).
+    """
+    shift = np.zeros(len(lev.energies))
+    kept: list[str] = []
+    if su.jj:
+        j2 = _good_doubled(lev.spins, lev.basis.m2)
+        ok = j2 >= 0
+        shift[ok] += su.jj * (j2[ok] / 2) * (j2[ok] / 2 + 1)
+        kept += [f"{k + 1} (JJ)" for k in np.flatnonzero(~ok)]
+    if su.tt:
+        tz2 = su.n_val - su.z_val
+        if lev.isospins is None:
+            kept.append("all (TT: T not computed)")
+        else:
+            t2 = _good_doubled(lev.isospins, tz2)
+            ok = t2 >= 0
+            tz = tz2 / 2
+            shift[ok] += su.tt * ((t2[ok] / 2) * (t2[ok] / 2 + 1) - tz * (tz + 1))
+            kept += [f"{k + 1} (TT)" for k in np.flatnonzero(~ok)]
+    if kept:
+        print(
+            "# WARNING: without a good J or T, these levels keep the term: " + ", ".join(kept),
+            file=sys.stderr,
+        )
+    lev.term_shift = shift
+    lev.energies = lev.energies - shift
+    if lev.vectors is not None:  # sharded vectors (multi-GPU) stay in the solve's order
+        order = np.argsort(lev.energies, kind="stable")
+        lev.energies, lev.spins, lev.residuals = (
+            lev.energies[order],
+            lev.spins[order],
+            lev.residuals[order],
+        )
+        lev.term_shift, lev.vectors = shift[order], np.ascontiguousarray(lev.vectors[order])
+        if lev.isospins is not None:
+            lev.isospins = lev.isospins[order]
 
 
 def device(

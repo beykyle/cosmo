@@ -87,11 +87,24 @@ def test_several_systems_need_a_name(tmp_path: Path):
     assert read_cosmo_xml(path, "other").name == "other"
 
 
-def test_jj_shift_is_rejected(tmp_path: Path):
+def test_jj_shift_is_read_from_the_first_matrix(tmp_path: Path):
     src = DATA / "cosmo_usdb" / "24Mg_rej+.xml"
     path = _write_variant(tmp_path, src, "<rejection ", '<matrix JJ="0.5"/><rejection ')
-    with pytest.raises(NotImplementedError, match="JJ"):
+    s = read_cosmo_xml(path)
+    assert (s.tt, s.jj) == (0.0, 0.5)
+    assert (read_cosmo_xml(src).tt, read_cosmo_xml(src).jj) == (0.0, 0.0)
+
+
+def test_matrices_with_different_shifts_are_refused(tmp_path: Path):
+    """CoSMo adds the first <matrix>'s JJ/TT to H and subtracts the last one's per state."""
+    src = DATA / "cosmo_usdb" / "24Mg_rej+.xml"
+    two = '<matrix JJ="0.5"/><matrix JJ="0.5" TT="1"/><rejection '
+    path = _write_variant(tmp_path, src, "<rejection ", two)
+    with pytest.raises(ValueError, match="different TT or JJ"):
         read_cosmo_xml(path)
+    same = '<matrix JJ="0.5"/><matrix JJ="0.5" TT="0"/><rejection '
+    path = _write_variant(tmp_path, src, "<rejection ", same)
+    assert read_cosmo_xml(path).jj == 0.5
 
 
 def test_system_excludes_other_sources():

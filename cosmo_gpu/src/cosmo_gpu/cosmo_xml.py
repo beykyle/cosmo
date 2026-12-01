@@ -15,9 +15,10 @@ neutrons (``n``, also when ``type`` is absent) or both (``pn``), as in ``Xsysmbs
 attributes follow CoSMo: ``Zv``/``Nv`` fall back to ``Av`` and ``Tz``, ``Jz`` to A mod 2, and a
 missing ``NMAX`` or ``HWMAX`` is an error. A missing ``P`` is an error when the space mixes
 parities; otherwise the parity follows from the space and the valence number. CoSMo's
-``<matrix JJ=...>`` J^2 and ``<matrix TT=...>`` T^2 shifts, nonzero ``Coulomb`` and ``Delta``
-attributes (``<matrix>`` or ``<hamiltonian>``) and the ``<system hwmax>`` form are not
-supported.
+``<matrix JJ=...>`` and ``<matrix TT=...>`` terms (``JJ J-J+`` and ``TT T-T+`` added to H and
+subtracted per state) are applied as CoSMo does (``solve.setup_system``). Nonzero ``Coulomb``
+and ``Delta`` attributes (``<matrix>`` or ``<hamiltonian>``) and the ``<system hwmax>`` form
+are not supported.
 """
 
 from __future__ import annotations
@@ -64,6 +65,8 @@ class CosmoSystem:
     occupation: tuple[OccupationRule, ...]
     cosmo_dimension: int | None
     cosmo_states: tuple[CosmoState, ...]
+    tt: float = 0.0  # CoSMo's <matrix TT=...>: TT T-T+ added to H, subtracted per state
+    jj: float = 0.0  # CoSMo's <matrix JJ=...>: JJ J-J+ added to H, subtracted per state
 
 
 def _parse(path: Path) -> ET.Element:
@@ -168,17 +171,12 @@ def _system_hamiltonian(
     """Return the ``<hamiltonian>`` with the attributes the first ``<matrix>`` overrides.
 
     CoSMo (``xReadSPInt``) takes ``Lawson``, ``Coulomb`` and ``Delta`` from the first
-    ``<matrix>`` whenever it has the attribute, even "0", and from ``<hamiltonian>`` otherwise;
-    ``JJ`` and ``TT`` only from the first ``<matrix>``. A nonzero ``Coulomb`` or ``Delta`` is
-    refused (not implemented yet).
+    ``<matrix>`` whenever it has the attribute, even "0", and from ``<hamiltonian>`` otherwise
+    (``JJ`` and ``TT``: ``_matrix_shifts``). A nonzero ``Coulomb`` or ``Delta`` is refused (not
+    implemented yet).
     """
     matrices = sysnode.findall("matrix")
     first = matrices[0] if matrices else None
-    if first is not None:
-        for attr, what in (("JJ", "J^2"), ("TT", "T^2")):
-            if float(first.get(attr, "0") or 0.0) != 0.0:
-                msg = f"{path.name}: the <matrix {attr}=...> {what} shift is not supported"
-                raise NotImplementedError(msg)
     hamiltonian = parse_hamiltonian(ham, interactions_dir)
 
     def attribute(attr: str, fallback: float) -> float:
@@ -196,6 +194,31 @@ def _system_hamiltonian(
     except NotImplementedError as err:
         raise NotImplementedError(f"{path.name}: {err}") from None
     return hamiltonian
+
+
+def _matrix_shifts(path: Path, sysnode: ET.Element) -> tuple[float, float]:
+    """Return CoSMo's ``TT`` and ``JJ`` of the system: from its first ``<matrix>``, else 0.
+
+    CoSMo adds them to H from the first ``<matrix>`` (``xReadSPInt``) and subtracts them per
+    state with the last one's (``XSHLJT``), so a later ``<matrix>`` with other values is
+    refused.
+    """
+
+    def shifts(m: ET.Element) -> tuple[float, float]:
+        return float(m.get("TT", "0") or 0.0), float(m.get("JJ", "0") or 0.0)
+
+    matrices = sysnode.findall("matrix")
+    if not matrices:
+        return 0.0, 0.0
+    first = shifts(matrices[0])
+    for m in matrices[1:]:
+        if shifts(m) != first:
+            msg = (
+                f"{path.name}: <matrix> elements with different TT or JJ (CoSMo adds the first "
+                "one's and subtracts the last one's)"
+            )
+            raise ValueError(msg)
+    return first
 
 
 def read_cosmo_xml(
@@ -220,10 +243,10 @@ def read_cosmo_xml(
     Raises
     ------
     ValueError
-        If the file lacks a valence space, Hamiltonian or the requested system.
+        If the file lacks a valence space, Hamiltonian or the requested system, or its
+        ``<matrix>`` elements disagree on ``TT`` or ``JJ``.
     NotImplementedError
-        For CoSMo's ``<matrix JJ=...>`` J^2 or ``<matrix TT=...>`` T^2 shift, or a nonzero
-        ``Coulomb`` or ``Delta`` attribute.
+        For a nonzero ``Coulomb`` or ``Delta`` attribute.
     """
     root = _parse(path)
     vs = root.find("valencespace")
@@ -240,6 +263,7 @@ def read_cosmo_xml(
         raise ValueError(msg)
     sysnode = systems[0]
     hamiltonian = _system_hamiltonian(path, ham, sysnode, interactions_dir)
+    tt, jj = _matrix_shifts(path, sysnode)
     if sysnode.get("hwmax") is not None or sysnode.find("hwmax") is not None:
         msg = f"{path.name}: the <system hwmax> form is not supported; use <hwrejection>"
         raise NotImplementedError(msg)
@@ -274,4 +298,6 @@ def read_cosmo_xml(
         occupation=tuple(_rejection(r, space) for r in sysnode.findall("rejection")),
         cosmo_dimension=_dimension(sysnode),
         cosmo_states=states,
+        tt=tt,
+        jj=jj,
     )

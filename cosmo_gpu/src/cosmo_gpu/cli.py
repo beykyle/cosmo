@@ -172,6 +172,11 @@ def _print_levels(args: argparse.Namespace, system: CosmoSystem | None, lev: Lev
         source = f"{args.nucleus} {args.space} {args.hamiltonian}"
     print(f"# {source}  2M={b.m2} parity={sign}")
     print(f"# truncation {trunc}")
+    if lev.term_shift is not None and system is not None:
+        print(
+            f"# H + {system.tt:g} T-T+ + {system.jj:g} J^2 solved (CoSMo's TT, JJ); the terms "
+            "are subtracted per level"
+        )
     dim_note = ""
     if system is not None and system.cosmo_dimension is not None:
         same = "matches" if system.cosmo_dimension == b.dim else "DIFFERS FROM"
