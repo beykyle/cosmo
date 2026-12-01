@@ -15,8 +15,9 @@ neutrons (``n``, also when ``type`` is absent) or both (``pn``), as in ``Xsysmbs
 attributes follow CoSMo: ``Zv``/``Nv`` fall back to ``Av`` and ``Tz``, ``Jz`` to A mod 2, and a
 missing ``NMAX`` or ``HWMAX`` is an error. A missing ``P`` is an error when the space mixes
 parities; otherwise the parity follows from the space and the valence number. CoSMo's
-``<matrix JJ=...>`` J^2 and ``<matrix TT=...>`` T^2 shifts and the ``<system hwmax>`` form are
-not supported.
+``<matrix JJ=...>`` J^2 and ``<matrix TT=...>`` T^2 shifts, nonzero ``Coulomb`` and ``Delta``
+attributes (``<matrix>`` or ``<hamiltonian>``) and the ``<system hwmax>`` form are not
+supported.
 """
 
 from __future__ import annotations
@@ -155,20 +156,37 @@ def _system_parity(
 def _system_hamiltonian(
     path: Path, ham: ET.Element, sysnode: ET.Element, interactions_dir: Path | None
 ) -> HamiltonianSpec:
-    """Return the ``<hamiltonian>`` with the Lawson term the first ``<matrix>`` may set."""
+    """Return the ``<hamiltonian>`` with the attributes the first ``<matrix>`` overrides.
+
+    CoSMo (``xReadSPInt``) takes ``Lawson``, ``Coulomb`` and ``Delta`` from the first
+    ``<matrix>`` whenever it has the attribute, even "0", and from ``<hamiltonian>`` otherwise;
+    ``JJ`` and ``TT`` only from the first ``<matrix>``. A nonzero ``Coulomb`` or ``Delta`` is
+    refused (not implemented yet).
+    """
     matrices = sysnode.findall("matrix")
-    for m in matrices:
+    first = matrices[0] if matrices else None
+    if first is not None:
         for attr, what in (("JJ", "J^2"), ("TT", "T^2")):
-            if float(m.get(attr, "0") or 0.0) != 0.0:
+            if float(first.get(attr, "0") or 0.0) != 0.0:
                 msg = f"{path.name}: the <matrix {attr}=...> {what} shift is not supported"
                 raise NotImplementedError(msg)
     hamiltonian = parse_hamiltonian(ham, interactions_dir)
-    # CoSMo (xReadSPInt) takes Lawson from the first <matrix> whenever it has the attribute,
-    # even "0", and from <hamiltonian> otherwise
-    matrix_lawson = matrices[0].get("Lawson") if matrices else None
-    if matrix_lawson is None:
-        return hamiltonian
-    return dataclasses.replace(hamiltonian, lawson=float(matrix_lawson or 0.0))
+
+    def attribute(attr: str, fallback: float) -> float:
+        value = first.get(attr) if first is not None else None
+        return fallback if value is None else float(value or 0.0)
+
+    hamiltonian = dataclasses.replace(
+        hamiltonian,
+        lawson=attribute("Lawson", hamiltonian.lawson),
+        coulomb=attribute("Coulomb", hamiltonian.coulomb),
+        delta=attribute("Delta", hamiltonian.delta),
+    )
+    try:
+        hamiltonian.refuse_unsupported_terms()
+    except NotImplementedError as err:
+        raise NotImplementedError(f"{path.name}: {err}") from None
+    return hamiltonian
 
 
 def read_cosmo_xml(
@@ -195,7 +213,8 @@ def read_cosmo_xml(
     ValueError
         If the file lacks a valence space, Hamiltonian or the requested system.
     NotImplementedError
-        For CoSMo's ``<matrix JJ=...>`` J^2 or ``<matrix TT=...>`` T^2 shift.
+        For CoSMo's ``<matrix JJ=...>`` J^2 or ``<matrix TT=...>`` T^2 shift, or a nonzero
+        ``Coulomb`` or ``Delta`` attribute.
     """
     root = _parse(path)
     vs = root.find("valencespace")

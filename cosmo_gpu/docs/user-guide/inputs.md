@@ -58,8 +58,10 @@ A CoSMo system file (as written by `cosmoxml`) holds the space, the Hamiltonian 
   `SPACE HAMILTONIAN`, `--snt`, `--hw` or `--rejection`; `--parity` and `--m2` override the
   file's.
 - In a space with orbits of both parities the `<system>` must give `P`, unless `--parity` does.
-- A `Lawson` attribute on the system's first `<matrix>` replaces the Hamiltonian's, as in CoSMo
-  (`Lawson="0"` there switches the term off).
+- A `Lawson`, `Coulomb` or `Delta` attribute on the system's first `<matrix>` replaces the
+  Hamiltonian's, as in CoSMo (`Lawson="0"` there switches the term off).
+- CoSMo's analytic Coulomb (`Coulomb`) and surface delta (`Delta`) forces are not implemented
+  yet: a nonzero value, on `<matrix>` or `<hamiltonian>`, is refused; zero is accepted.
 - If the file records CoSMo's basis size or energies, they are printed alongside for comparison.
 - CoSMo's `<matrix JJ=...>` and `<matrix TT=...>` shifts ($J^2$, $T^2$) and Hamiltonians with
   `<tagfile>` or `<jispfile>` inputs are not supported and are refused.
