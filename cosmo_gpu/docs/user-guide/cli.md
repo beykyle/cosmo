@@ -376,8 +376,14 @@ the smaller $|M|$. A final $J$ that cannot be measured at that $M$ is marked
 `not measurable at this M`, and its orbit's sum `incomplete at this M`; rerun with another
 `--m2` for it.
 
+With `--matvec gpu` inside a Slurm step of several tasks, `transfer` runs on one GPU per task:
+both nuclei are solved and the strength computed with the vectors spread over the GPUs, and
+rank 0 prints the one-GPU report (see {doc}`gpu-runs`; `plan --transfer` sizes the run).
+
 ## `plan`
 
-Checks whether a `levels` run, or with `--density` a `density` run (with its `--block`,
-`--steps`, `--by-j` and `--reorthogonalize`), fits on a given number of GPUs, without a GPU.
+Checks whether a `levels` run, with `--density` a `density` run (with its `--block`,
+`--steps`, `--by-j` and `--reorthogonalize`), or with `--transfer FINAL` a `transfer` run (with
+its `--initial`, `--resolved`, `--final-parity` and `--final-hw`), fits on a given number of
+GPUs, without a GPU.
 See {doc}`gpu-runs`.

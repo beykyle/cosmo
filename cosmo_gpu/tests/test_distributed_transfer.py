@@ -372,6 +372,20 @@ def test_cli_transfer_input_error_reported_by_rank_0_only(monkeypatch, capsys):
     assert "must differ from 20Ne by one nucleon" in capsys.readouterr().err
 
 
+def test_plan_transfer_prints_the_documented_table(capsys):
+    """``plan --transfer`` as on the GPU-runs page: every row printed there, digit for digit."""
+    from pathlib import Path
+
+    page = (Path(__file__).parents[1] / "docs/user-guide/gpu-runs.md").read_text()
+    shown = page.split("--initial 2 --resolved 6 --gpus 1,4 --device a100-80")[1]
+    rows = shown.split("```text\n")[1].split("```")[0].splitlines()
+    argv = ["plan", "24Mg", "spsdpf", "fsu9", "--parity", "1", "--hw", "0:0", "--transfer"]
+    argv += ["25Mg", "--final-hw", "1:1", "--initial", "2", "--resolved", "6", "--gpus", "1,4"]
+    assert main([*argv, "--device", "a100-80"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert [r.split(" (")[0] for r in rows] == [r.split(" (")[0] for r in out]
+
+
 def test_plan_transfer_phases_grow_with_the_run():
     """The strength phase grows with the pivots and the final states, and shrinks per GPU."""
     from cosmo_gpu.operator_tables import hamiltonian_counts, jplus_counts

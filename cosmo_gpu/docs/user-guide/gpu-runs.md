@@ -39,7 +39,7 @@ directory) stops every rank with the same error, but a task that crashes outrigh
 the others, which would wait for it until the time limit; with this option Slurm ends the
 whole step instead.
 
-Only `levels` and `density` run on several GPUs. A density run deals the basis to the GPUs as
+Only `levels`, `density` and `transfer` run on several GPUs. A density run deals the basis to the GPUs as
 a solve does; its pivots are drawn at each amplitude's place in the basis as built, so they are
 the vectors of a one-GPU run, and its CSV agrees with the one-GPU file to rounding (Ritz values
 to about $10^{-11}$ MeV for short runs; for long plain runs and `--by-j` parts the unconverged
@@ -51,6 +51,28 @@ $ srun --kill-on-bad-exit=1 --ntasks-per-node=4 --gpus-per-node=4 uv run --no-sy
     cosmo-gpu density 24Mg spsdpf fsu9 --parity -1 --hw 1:1 --matvec gpu \
     --out 24Mg-1hw-density --pivots 32 --steps 200
 ```
+
+A transfer run solves the initial nucleus on all GPUs and keeps its eigenvectors there, split
+by blocks as the solve dealt them; then, for each final parity, it solves the final nucleus the
+same way (unless `--resolved 0`) and forms and splits the pivots on the GPUs, each basis in the
+block order of its own solve. Rank 0 prints the one-GPU report; it agrees with one GPU to the
+convergence of the solves (sums and rules to about $10^{-9}$, $S$ and the peaks to their printed
+digits). A small basis (at most 2,000 states) is solved on the host, as on one GPU, and shared
+out; a basis with fewer blocks than GPUs leaves some GPUs without a share of it, which a
+transfer run allows. Before the pivots are split, every rank checks that the vectors of the
+run fit beside its tables (`cosmo-gpu plan --transfer`, below), and all ranks stop together if
+one does not:
+
+```console
+$ srun --kill-on-bad-exit=1 --ntasks-per-node=4 --gpus-per-node=4 uv run --no-sync \
+    cosmo-gpu transfer 24Mg 25Mg spsdpf fsu9 --parity 1 --hw 0:0 --final-parity -1 \
+    --final-hw 1:1 --resolved 40 --steps 400 --matvec gpu
+```
+
+With a Lawson term added by `--lawson`, a multi-GPU run of `levels` or `transfer` reports the
+energies as eigenvalues of $H + \beta_\mathrm{cm}O$, without the per-level $N_\mathrm{cm}$
+shift (the eigenvectors stay on the GPUs); `transfer` says so in its header. A built-in Lawson
+term (`fsu9`, `psdpf`) is never taken off, so these runs are unaffected.
 
 If the Lanczos basis does not fit in GPU memory, the run
 stops before the solve and says how many GPUs it needs; you can check this in advance with
@@ -141,6 +163,31 @@ With `--density`, `plan` sizes a `density` run instead: the Hamiltonian's tables
 `--by-j` the $J^2$ tables, resident beside them), a few blocks of `--block` pivots (default 8),
 with `--reorthogonalize` the `--steps` blocks of the kept basis, and on several GPUs the ring's
 receive buffers. A multi-GPU density run checks the same count before it starts.
+
+With `--transfer FINAL`, `plan` sizes a `transfer` run from the nucleus to `FINAL`, with its
+`--initial`, `--resolved`, `--final-parity` and `--final-hw`: per final parity and GPU count,
+the peak per GPU of the initial solve, the final solve and the strength run (the $J^2$ tables
+of both nuclei, the final Hamiltonian's, the pivots, the $J^2$ Krylov basis of their split, the
+parts, the strength-function blocks and the ring's buffers). It bounds the number of pivot parts
+by $2j+1$ per orbit and initial state, since the initial $J$ are not yet known, and assumes
+strength functions (`--steps` above 0), so it is an upper bound:
+
+```console
+$ uv run cosmo-gpu plan 24Mg spsdpf fsu9 --parity 1 --hw 0:0 --transfer 25Mg --final-hw 1:1 \
+    --initial 2 --resolved 6 --gpus 1,4 --device a100-80
+```
+
+```text
+# 24Mg: D = 28,503 in 1,020 blocks (2.3 s)
+# per GPU: a100-80, 85.9 GB, of which 77.9 GB usable (CUDA context and a margin of 4 GB + 4% kept free)
+# requested: transfer to 25Mg, 2 initial and 6 resolved states, block 4, strength functions (H kept)
+# final parity -1: D = 1,558,790 in 15,197 blocks; at most 12 pivots and 52 J parts
+#  GPUs  initial solve  final solve  strength run  fits
+      1         0.6 GB       1.5 GB        4.9 GB   yes
+      4         0.6 GB       0.9 GB        2.7 GB   yes
+# fits on 1 GPU(s) of those planned
+# final parity +1: the basis is empty: this parity/truncation admits no configuration
+```
 
 `plan` takes the system options of `levels`, the solver settings `--m2`, `--block`, `--ncv`
 and `--n-keep`, the GPU counts `--gpus` (default `1,2,4,8`), and either a GPU model with
