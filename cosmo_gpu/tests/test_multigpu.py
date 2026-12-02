@@ -562,7 +562,7 @@ def _tokens_agree(single: str, multi: str) -> None:
 
     def lines(text: str) -> list[list[str]]:
         keep = [x for x in text.splitlines() if not x.startswith("#") or "final parity" in x]
-        return [x.split() for x in keep]
+        return [x.split() for x in keep if not x.startswith("rank ")]  # init_nccl's line
 
     a, b = lines(single), lines(multi)
     assert len(a) == len(b) > 5
@@ -596,8 +596,8 @@ def test_transfer_command_on_several_gpus(comm, monkeypatch, capsys):
     multi = capsys.readouterr()
     if comm.rank == 0:
         _tokens_agree(single, multi.out)
-    else:
-        assert multi.out == ""
+    else:  # only the device line of init_nccl, which every rank prints
+        assert [x for x in multi.out.splitlines() if not x.startswith(f"rank {comm.rank}/")] == []
     comm.barrier()
 
 
