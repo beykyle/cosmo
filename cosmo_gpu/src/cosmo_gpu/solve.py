@@ -35,7 +35,7 @@ from cosmo_gpu.interaction import (
     MSchemeInteraction,
     PNCoupledInteraction,
     TBMEKey,
-    read_interaction,
+    read_any_interaction,
     to_mscheme,
 )
 from cosmo_gpu.isospin import t_from_expectation, t_lowering_raising
@@ -248,7 +248,7 @@ def _spec_interaction(
         else:
             msg = f"hamiltonian {spec.name} has no interaction file and no formula term (--add)"
         raise ValueError(msg)
-    coupled = read_interaction(spec, space, n_valence, cosmo_float32)
+    coupled = read_any_interaction(spec, space, n_valence, cosmo_float32)
     return build_interaction(coupled, terms, spec.lawson)
 
 
