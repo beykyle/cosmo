@@ -37,6 +37,13 @@ For FSU, replace `psdpf psdpf` by `spsdpf fsu9`. The negative-parity final space
 a million states, so add `--matvec gpu` on a GPU node. Both interactions include a Lawson term,
 which keeps spurious center-of-mass strength far above the physical strength.
 
+```{note}
+These runs fit on one GPU. Larger final spaces (more ħω, heavier nuclei) can run the same
+command on several GPUs under `srun`, one task per GPU, with the same output; check the memory
+first with `cosmo-gpu plan 24Mg spsdpf fsu9 --parity 1 --hw 0:0 --transfer 25Mg
+--final-hw 1:1 --resolved 40`. See {doc}`../user-guide/gpu-runs`.
+```
+
 ## Reading the output
 
 A quick look at the first channel, listing only the lowest few final states:
