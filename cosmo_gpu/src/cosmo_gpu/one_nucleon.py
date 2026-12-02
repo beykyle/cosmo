@@ -131,25 +131,10 @@ def one_nucleon_strength(
     comes back as a channel with NaN ``scale`` and ``total``.
     """
     space = src.space
-    add = dst.protons.n_particles + dst.neutrons.n_particles > (
-        src.protons.n_particles + src.neutrons.n_particles
-    )
     if (final is None) != (final_j2 is None):
         msg = "final and final_j2 must be given together"
         raise ValueError(msg)
-    m2 = dst.m2 - src.m2 if add else src.m2 - dst.m2  # doubled m of a+ (addition) or a (removal)
-    todo = [
-        orb
-        for orb in (range(space.n_orbits) if orbits is None else orbits)
-        if dst.parity == src.parity * space.orbits[orb].parity
-    ]
-    for orb in todo:
-        if space.orbits[orb].j2 < abs(m2):
-            msg = (
-                f"orbit {space.orbits[orb].name} (2j = {space.orbits[orb].j2}) cannot change"
-                f" 2M by {abs(m2)}: choose final and initial bases with closer M"
-            )
-            raise ValueError(msg)
+    add, m2, todo = _channels(dst, src, orbits)
     n_i = int(initial.shape[0])
     initial = _purify(initial, initial_j2, initial_j2_matvec, backend, src)
     rows: list[Array] = []
@@ -205,6 +190,55 @@ def one_nucleon_strength(
             )
         )
     return sorted(out, key=lambda c: (c.orbit, c.initial, c.jf2))
+
+
+def _channels(dst: MBasis, src: MBasis, orbits: list[int] | None) -> tuple[bool, int, list[int]]:
+    """Return whether ``dst`` adds a nucleon, the doubled m of the operator and the orbits.
+
+    The orbits are those of ``orbits`` (default all) that parity allows; an allowed orbit with
+    j < |M_f - M_i| raises (it has no such m).
+    """
+    space = src.space
+    add = dst.protons.n_particles + dst.neutrons.n_particles > (
+        src.protons.n_particles + src.neutrons.n_particles
+    )
+    m2 = dst.m2 - src.m2 if add else src.m2 - dst.m2  # doubled m of a+ (addition) or a (removal)
+    todo = [
+        orb
+        for orb in (range(space.n_orbits) if orbits is None else orbits)
+        if dst.parity == src.parity * space.orbits[orb].parity
+    ]
+    for orb in todo:
+        if space.orbits[orb].j2 < abs(m2):
+            msg = (
+                f"orbit {space.orbits[orb].name} (2j = {space.orbits[orb].j2}) cannot change"
+                f" 2M by {abs(m2)}: choose final and initial bases with closer M"
+            )
+            raise ValueError(msg)
+    return add, m2, todo
+
+
+def pivot_counts(
+    dst: MBasis, src: MBasis, initial_j2: NDArray[np.int64], orbits: list[int] | None = None
+) -> tuple[int, int, int]:
+    """Sizes of a ``one_nucleon_strength`` run, for a memory check before it.
+
+    Returns the number of pivots (allowed orbits times initial states), the longest J^2
+    Krylov run of the split (the most final J a pivot can hold) and the number of J parts at
+    most (the sum of those over the pivots).
+    """
+    _, _, todo = _channels(dst, src, orbits)
+    jmax2 = _max_two_m(dst)
+    js = src.space.orbits
+    n_values = [_n_final_j(int(ji2), js[o].j2, dst.m2, jmax2) for o in todo for ji2 in initial_j2]
+    return len(n_values), max(n_values, default=0), sum(n_values)
+
+
+def pivot_bound(dst: MBasis, src: MBasis, n_initial: int) -> tuple[int, int, int]:
+    """``pivot_counts`` before the initial J are known: a pivot of orbit j holds 2j + 1 J."""
+    _, _, todo = _channels(dst, src, None)
+    n_values = [src.space.orbits[o].j2 + 1 for o in todo]
+    return n_initial * len(todo), max(n_values, default=0), n_initial * sum(n_values)
 
 
 def _purify(

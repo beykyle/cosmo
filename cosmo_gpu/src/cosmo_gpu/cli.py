@@ -8,9 +8,10 @@ import math
 import os
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 import numpy as np
 import scipy.sparse as sp
@@ -37,9 +38,10 @@ from cosmo_gpu.level_density import (
     stochastic_quadrature,
 )
 from cosmo_gpu.modelspace import ELEMENTS, ModelSpace, parse_nucleus
-from cosmo_gpu.one_nucleon import Channel, one_nucleon_strength
+from cosmo_gpu.one_nucleon import Channel, one_nucleon_strength, pivot_bound
 from cosmo_gpu.operator_tables import (
     OperatorTables,
+    TableCounts,
     hamiltonian_counts,
     hamiltonian_tables,
     jplus_counts,
@@ -63,6 +65,7 @@ from cosmo_gpu.operators import (
 from cosmo_gpu.plan import (
     DEVICES_MIB,
     HOST_BUILD_FACTOR,
+    TransferRows,
     density_peak,
     density_shares,
     device_total_bytes,
@@ -70,6 +73,7 @@ from cosmo_gpu.plan import (
     option,
     rank_shares,
     recommend,
+    transfer_phases,
     usable_bytes,
 )
 from cosmo_gpu.solve import (
@@ -374,7 +378,23 @@ def _operator(args: argparse.Namespace, space: ModelSpace) -> _Op:
     return _Op(op, kind, lam, scale, unit, b, z + n)
 
 
-def _label(s: State, k: int, states: list[State], parity: int) -> str:
+class _HasJ2(Protocol):
+    """A state as labelled in the output: its doubled J (``State``, ``_Spin``)."""
+
+    @property
+    def j2(self) -> int:
+        """Doubled J."""
+        ...
+
+
+@dataclass(frozen=True)
+class _Spin:
+    """A level known by its doubled J only (a sharded multi-GPU state)."""
+
+    j2: int
+
+
+def _label(s: _HasJ2, k: int, states: Sequence[_HasJ2], parity: int) -> str:
     idx = sum(1 for q in states[: k + 1] if q.j2 == s.j2)
     return f"{_j_label(s.j2)}{'+' if parity > 0 else '-'}({idx})"
 
@@ -749,19 +769,16 @@ def _cmd_transfer(args: argparse.Namespace) -> int:
     proton, add = dz != 0, dz + dn > 0
     su_i = _system_for(args, args.nucleus)
     _no_penalty_terms(su_i, "transfer")
+    if slurm_world()[1] > 1:  # main admits several tasks only with --matvec gpu
+        return _transfer_ranks(args, su_i, proton, add)
     li = solve_system(su_i, args.initial, args.matvec, _solver_options(args))
     si = _states_or_report(li)
     if si is None:
         return 1
     si = si[: args.initial]
     src = li.basis
-    parities = (
-        [args.final_parity]
-        if args.final_parity is not None
-        else sorted({src.parity * int(p) for p in src.space.orbit_parity.tolist()})
-    )
     done = 0
-    for par in parities:
+    for par in _final_parities(args, src):
         try:
             su = _system_for(args, args.final, par, final=True)
         except ValueError as err:  # no basis at this parity and window
@@ -801,7 +818,82 @@ def _cmd_transfer(args: argparse.Namespace) -> int:
             final_j2=np.array([st.j2 for st in sfin]) if sfin else None,
         )
         print(f"# final parity {par:+d}")
-        _print_transfer(args, chans, si, li, sfin, lf, dst.parity, proton, add)
+
+        def occupation(a: int, orb: int) -> float:
+            return expectation(number(src.space, orb, proton), si[a])
+
+        _print_transfer(args, chans, si, li, sfin, lf, dst.parity, proton, add, occupation)
+        done += 1
+    if not done:
+        print("error: no final states", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _final_parities(args: argparse.Namespace, src: MBasis) -> list[int]:
+    """Return the final parities: ``--final-parity``, else every one a nucleon reaches."""
+    if args.final_parity is not None:
+        return [args.final_parity]
+    return sorted({src.parity * int(p) for p in src.space.orbit_parity.tolist()})
+
+
+def _transfer_ranks(args: argparse.Namespace, su_i: SystemSetup, proton: bool, add: bool) -> int:
+    """``transfer`` on several GPUs (``distributed_cuda.transfer_distributed``); rank 0 reports.
+
+    The output is that of one GPU, except that a Lawson term (``--lawson``) stays in the
+    energies, as in multi-GPU ``levels``; the other ranks print nothing.
+    """
+    from cosmo_gpu.distributed_cuda import transfer_distributed
+
+    entries: list[str | tuple[int, SystemSetup]] = []  # in order: a note, or a final system
+    for par in _final_parities(args, su_i.basis):
+        try:
+            su = _system_for(args, args.final, par, final=True)
+        except ValueError as err:  # no basis at this parity and window
+            if "basis is empty" not in str(err):
+                raise
+            entries.append(f"# final parity {par:+d}: {err}")
+            continue
+        _no_penalty_terms(su, "transfer")
+        entries.append((par, su))
+    finals = [(e[0], e[1].basis, e[1].inter) for e in entries if not isinstance(e, str)]
+    run = transfer_distributed(
+        su_i.basis,
+        su_i.inter,
+        finals,
+        proton=proton,
+        n_initial=args.initial,
+        n_resolved=args.resolved,
+        n_steps=args.steps,
+        opts=_solver_options(args),
+    )
+    if slurm_world()[0] != 0:
+        return 0  # rank 0 reports and sets the exit status (see _cmd_levels)
+    if run.error is not None and not len(run.initial_j2):
+        print(f"error: {run.error}", file=sys.stderr)
+        return 1
+    if su_i.beta_cm:
+        print("# several GPUs: energies are eigenvalues of H + beta_cm O (not shifted)")
+    si = [_Spin(int(j)) for j in run.initial_j2]
+
+    def occupation(a: int, orb: int) -> float:
+        return float(run.occupations[a, orb])
+
+    done = 0
+    for e in entries:
+        if isinstance(e, str):
+            print(e)
+            continue
+        if done == len(run.finals):  # this parity's final states could not be used
+            print(f"error: {run.error}", file=sys.stderr)
+            return 1
+        fr = run.finals[done]
+        sfin = [] if fr.final_j2 is None else [_Spin(int(j)) for j in fr.final_j2]
+        print(f"# final parity {fr.parity:+d}")
+        parity_f = e[1].basis.parity
+        _print_transfer(
+            args, fr.channels, si, run.initial, sfin, fr.levels, parity_f, proton, add, occupation
+        )
         done += 1
     if not done:
         print("error: no final states", file=sys.stderr)
@@ -812,14 +904,16 @@ def _cmd_transfer(args: argparse.Namespace) -> int:
 def _print_transfer(
     args: argparse.Namespace,
     chans: list[Channel],
-    si: list[State],
+    si: Sequence[_HasJ2],
     li: Levels,
-    sfin: list[State],
+    sfin: Sequence[_HasJ2],
     lf: Levels | None,
     parity_f: int,
     proton: bool,
     add: bool,
+    occupation: Callable[[int, int], float],
 ) -> None:
+    """Print the channels of one final parity; ``occupation(i, orb)`` is n_j of initial i."""
     space = li.basis.space
     if lf is None:
         print("# --resolved 0: the final nucleus is not solved; E are absolute energies")
@@ -836,7 +930,7 @@ def _print_transfer(
             cs = [c for c in chans if c.initial == a and c.orbit == orb]
             if not cs:
                 continue
-            n_j = expectation(number(space, orb, proton), st)
+            n_j = occupation(a, orb)
             want = space.orbits[orb].j2 + 1 - n_j if add else n_j
             got = sum(c.total for c in cs) / (st.j2 + 1)
             shown = "incomplete at this M" if np.isnan(got) else f"{got:.10f}"
@@ -846,7 +940,7 @@ def _print_transfer(
 
 
 def _print_channel(
-    c: Channel, st: State, sfin: list[State], lf: Levels | None, parity_f: int, add: bool
+    c: Channel, st: _HasJ2, sfin: Sequence[_HasJ2], lf: Levels | None, parity_f: int, add: bool
 ) -> None:
     e0 = float(lf.energies[0]) if lf is not None else 0.0  # Ex from the final ground state
     e0_h = lf.ground_of_h() if lf is not None else 0.0  # the same, for the peaks (of H + beta O)
@@ -1027,11 +1121,11 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     dim, nev = su.basis.dim, min(args.nev, su.basis.dim)
     secs = time.perf_counter() - t0
     print(f"# {args.nucleus}: D = {dim:,} in {su.basis.n_blocks:,} blocks ({secs:.1f} s)")
-    if dim <= DENSE_LIMIT and not args.density:
+    if args.transfer is not None or args.density:
+        return (_plan_transfer if args.transfer is not None else _plan_density)(args, su, total)
+    if dim <= DENSE_LIMIT:
         print(f"# D <= {DENSE_LIMIT}: solved densely on the host; nothing to fit")
         return 0
-    if args.density:
-        return _plan_density(args, su, total)
     t0 = time.perf_counter()
     h = hamiltonian_counts(su.basis, su.inter)
     j = jplus_counts(su.basis)
@@ -1088,6 +1182,83 @@ def _cmd_plan(args: argparse.Namespace) -> int:
             f"# {terms}: multi-GPU runs refuse them (the eigenvectors stay sharded); "
             "run on one GPU or without the terms"
         )
+    return 0
+
+
+def _plan_transfer(args: argparse.Namespace, su: SystemSetup, total: float) -> int:
+    """``plan --transfer FINAL``: the device memory of each phase of a transfer run.
+
+    The phases (``plan.transfer_phases``): the initial solve, the final solve and the
+    strength run, per final parity and GPU count. The J parts are bounded before the initial
+    J are known (2j + 1 per orbit and initial state: ``one_nucleon.pivot_bound``).
+    """
+    (zi, ni), (zf, nf) = parse_nucleus(args.nucleus), parse_nucleus(args.transfer)
+    if abs(zf - zi) + abs(nf - ni) != 1:
+        msg = f"the final nucleus {args.transfer} must differ from {args.nucleus} by one nucleon"
+        raise ValueError(msg)
+    _no_penalty_terms(su, "transfer")
+    j2i = j2_interaction(su.space)
+
+    def counts(s: SystemSetup) -> tuple[TableCounts, TableCounts, TableCounts]:
+        return (
+            hamiltonian_counts(s.basis, s.inter),
+            jplus_counts(s.basis),
+            hamiltonian_counts(s.basis, j2i),
+        )
+
+    label = f"{args.gpu_mem:g} GB" if args.gpu_mem is not None else f"{args.device}"
+    print(
+        f"# per GPU: {label}, {total / 1e9:.1f} GB, of which {usable_bytes(total) / 1e9:.1f} GB "
+        f"usable (CUDA context and a margin of 4 GB + 4% kept free)"
+    )
+    strength = True  # with --steps of the run: H stays resident (an upper bound without)
+    print(
+        f"# requested: transfer to {args.transfer}, {args.initial} initial and {args.resolved} "
+        f"resolved states, block {args.block}, strength functions (H kept)"
+    )
+    src = counts(su)
+    planned = 0
+    for par in _final_parities(args, su.basis):
+        try:
+            sf = _system_for(args, args.transfer, par, final=True)
+        except ValueError as err:  # no basis at this parity and window
+            if "basis is empty" not in str(err):
+                raise
+            print(f"# final parity {par:+d}: {err}")
+            continue
+        k, j_steps, parts = pivot_bound(sf.basis, su.basis, args.initial)
+        n_final = min(args.resolved, sf.basis.dim)
+        rows = TransferRows(min(args.initial, su.basis.dim), n_final, k, j_steps, parts, strength)
+        print(
+            f"# final parity {par:+d}: D = {sf.basis.dim:,} in {sf.basis.n_blocks:,} blocks; "
+            f"at most {k} pivots and {parts} J parts"
+        )
+        print("#  GPUs  initial solve  final solve  strength run  fits")
+        dst = counts(sf)
+        need: int | None = None
+        for n in args.gpus:
+            ph = transfer_phases(
+                src, dst, rows, n, total, (args.block, args.ncv, args.n_keep), DENSE_LIMIT
+            )
+
+            def gb(b: float) -> str:
+                return "host" if b == 0 else f"{b / 1e9:.1f} GB"
+
+            print(
+                f"   {n:4d}  {gb(ph.initial_solve):>13}  {gb(ph.final_solve):>11}  "
+                f"{gb(ph.strength):>12}  {'yes' if ph.fits else 'no':>4}"
+            )
+            if ph.fits and need is None:
+                need = n
+        print(
+            f"# fits on {need} GPU(s) of those planned"
+            if need is not None
+            else "# fits on none of the GPU counts planned: try more (--gpus)"
+        )
+        planned += 1
+    if not planned:
+        print("error: no final states", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -1465,6 +1636,27 @@ def _gpu_args(p: argparse.ArgumentParser) -> None:
     )
 
 
+def _plan_mode_args(pl: argparse.ArgumentParser) -> None:
+    """plan: the density and transfer modes."""
+    dens = pl.add_argument_group("density", "plan a density run instead of a levels run")
+    dens.add_argument("--density", action="store_true", help="plan `cosmo-gpu density`")
+    dens.add_argument(
+        "--steps", type=_positive, default=100, help="Lanczos steps (kept with --reorthogonalize)"
+    )
+    dens.add_argument("--by-j", action="store_true", help="the J^2 tables stay resident too")
+    dens.add_argument("--reorthogonalize", action="store_true", help="every Lanczos vector is kept")
+    tra = pl.add_argument_group("transfer", "plan a transfer run instead (with strength functions)")
+    tra.add_argument("--transfer", metavar="FINAL", default=None, help="final nucleus (A +- 1)")
+    tra.add_argument("--initial", type=_positive, default=1, help="initial states (default 1)")
+    tra.add_argument(
+        "--resolved", type=_nonnegative, default=10, help="final states solved (default 10)"
+    )
+    tra.add_argument("--final-parity", type=int, choices=(-1, 1), default=None)
+    tra.add_argument(
+        "--final-hw", type=parse_hw, default=None, metavar="MIN:MAX", help="default: --hw"
+    )
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="cosmo-gpu", allow_abbrev=False)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1538,13 +1730,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _cosmo_system_arg(pl)
     _solver_args(pl, adv, sizing_only=True)
     _gpu_args(pl)
-    dens = pl.add_argument_group("density", "plan a density run instead of a levels run")
-    dens.add_argument("--density", action="store_true", help="plan `cosmo-gpu density`")
-    dens.add_argument(
-        "--steps", type=_positive, default=100, help="Lanczos steps (kept with --reorthogonalize)"
-    )
-    dens.add_argument("--by-j", action="store_true", help="the J^2 tables stay resident too")
-    dens.add_argument("--reorthogonalize", action="store_true", help="every Lanczos vector is kept")
+    _plan_mode_args(pl)
 
     about = "Lanczos strength function from the ground state"
     st, adv = command("strength", _cmd_strength, about, None)
@@ -1563,9 +1749,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     if slurm_world()[1] > 1:  # every rank would run the whole command otherwise
-        if args.command not in ("levels", "density"):
+        if args.command not in ("levels", "density", "transfer"):
             parser.error(
-                f"{args.command} runs as one task; only levels and density run on several GPUs"
+                f"{args.command} runs as one task; only levels, density and transfer run on "
+                "several GPUs"
             )
         if args.matvec != "gpu":
             parser.error("several tasks in this srun step: use --matvec gpu (one per GPU)")
@@ -1577,4 +1764,6 @@ def main(argv: list[str] | None = None) -> int:
             print(f"# --add: H + {added} MeV" + (f"; {sub} subtracted per level" if sub else ""))
         return int(args.func(args))
     except (ValueError, FileNotFoundError, NotImplementedError) as e:
+        if args.command == "transfer" and slurm_world()[0] != 0:
+            return 0  # every rank meets the same input error; rank 0 reports it (exit 2)
         parser.error(str(e))

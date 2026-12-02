@@ -20,7 +20,7 @@ solve's and that step's (``RankShares.after_bytes``). Several GPUs compute neith
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from numpy.typing import NDArray
@@ -29,6 +29,7 @@ from cosmo_gpu.distributed import RING_BUFFERS, deal_blocks, idle_ranks
 from cosmo_gpu.lanczos import cliff_warning, planned_basis
 from cosmo_gpu.level_density import density_blocks
 from cosmo_gpu.operator_tables import TableCounts
+from cosmo_gpu.strength import WORK_BLOCKS as STRENGTH_WORK_BLOCKS
 
 # matvec output, scratch, orthonormalization temporaries; 6 kept from when a warm-start block
 # was counted too, so plans and the memory check stay as they were
@@ -307,3 +308,143 @@ def density_peak(
     need = lay.table_bytes + vec
     fits = bool(np.all(need <= usable_bytes(total))) and lay.idle == 0
     return float(need.max()) + CONTEXT_BYTES, fits
+
+
+@dataclass(frozen=True)
+class TransferRows:
+    """Vector counts of a ``transfer`` run on one final basis (``one_nucleon.pivot_counts``).
+
+    ``strength``: Lanczos strength functions are run (``--steps`` > 0), so H stays resident.
+    """
+
+    n_initial: int
+    n_final: int
+    n_pivots: int
+    j_steps: int
+    n_parts: int
+    strength: bool
+
+
+def transfer_vector_bytes(
+    rows: TransferRows,
+    width: int,
+    max_width: int,
+    src_width: int,
+    src_max_width: int,
+    distributed: bool,
+) -> float:
+    """Device bytes of a transfer run's vectors on a rank, besides its resident tables.
+
+    On the final basis (``width`` amplitudes of this rank): the final states, the pivots and
+    their per-orbit blocks, then the larger of the J split (its kept J^2 Krylov basis of
+    ``j_steps`` blocks of pivots, ``strength.WORK_BLOCKS`` pivot blocks, the parts and two
+    temporaries of their projection) and the strength run (the parts and
+    ``strength.WORK_BLOCKS`` blocks of them). On the initial basis (``src_width``): the
+    initial states and four copies of them (their purification). On several GPUs also
+    ``RING_BUFFERS`` receive buffers per operator, of the widest rank's share: J^2 on the
+    final basis (the larger of pivots and parts), H (parts, with strength functions), and the
+    transfer and J^2 operators from the initial basis (initial states).
+    """
+    k, p = rows.n_pivots, rows.n_parts
+    split = rows.j_steps * k + STRENGTH_WORK_BLOCKS * k + 3 * p
+    run = (1 + STRENGTH_WORK_BLOCKS) * p if rows.strength else 0
+    n_dst = rows.n_final + 2 * k + max(split, run)
+    v = 8.0 * (n_dst * width + 5 * rows.n_initial * src_width)
+    if distributed:
+        ring = max(k, p) * max_width + (p * max_width if rows.strength else 0)
+        ring += 2 * rows.n_initial * src_max_width
+        v += RING_BUFFERS * 8.0 * ring
+    return v
+
+
+def transfer_shortfall(table: NDArray[np.float64]) -> str | None:
+    """Return the multi-GPU transfer's refusal when its vectors do not fit (None if they do).
+
+    ``table`` has one row per rank: the bytes of its vectors (``transfer_vector_bytes``) and
+    the bytes it has to spare with its tables resident and the margin kept.
+    """
+    short = np.flatnonzero(table[:, 0] > table[:, 1])
+    if not len(short):
+        return None
+    r = int(short[0])
+    return (
+        f"the transfer run's vectors need {table[r, 0] / 1e9:.1f} GB on rank {r}, which has "
+        f"{max(table[r, 1], 0.0) / 1e9:.1f} GB to spare: use more GPUs, fewer --initial "
+        "states or a final basis of fewer states (--final-hw, --final-parity); "
+        "`cosmo-gpu plan --transfer` gives the count"
+    )
+
+
+@dataclass(frozen=True)
+class TransferPhases:
+    """Peak device bytes per GPU (with the context) of the phases of a transfer run."""
+
+    initial_solve: float
+    final_solve: float
+    strength: float
+    fits: bool
+
+    @property
+    def peak(self) -> float:
+        """The largest phase."""
+        return max(self.initial_solve, self.final_solve, self.strength)
+
+
+def _owner_tables(
+    counts: TableCounts, owner_counts: TableCounts, n_gpus: int
+) -> tuple[NDArray[np.float64], NDArray[np.int64]]:
+    """Per rank: bytes of ``counts``'s tables on the blocks ``owner_counts``'s cost deals it."""
+    sizes = np.diff(owner_counts.dst.block_offset)
+    if n_gpus == 1:
+        return np.array([float(counts.device_bytes())]), np.array([int(sizes.sum())])
+    owner = deal_blocks(owner_counts.block_cost, n_gpus)
+    tables = np.zeros(n_gpus)
+    width = np.zeros(n_gpus, np.int64)
+    for r in range(n_gpus):
+        mine = np.flatnonzero(owner == r)
+        tables[r] = counts.device_bytes(mine, n_source_chunks=n_gpus)
+        width[r] = int(sizes[mine].sum())
+    return tables, width
+
+
+def transfer_phases(
+    src: tuple[TableCounts, TableCounts, TableCounts],
+    dst: tuple[TableCounts, TableCounts, TableCounts],
+    rows: TransferRows,
+    n_gpus: int,
+    total: float,
+    solve: tuple[int, int | None, int | None],
+    dense_limit: int,
+) -> TransferPhases:
+    """Peak device memory of each phase of a transfer run on ``n_gpus`` GPUs (worst rank).
+
+    ``src`` and ``dst`` are the counts of H, J+ and J^2 on the initial and final bases;
+    ``solve`` the ``(block, ncv, n_keep)`` of both solves. A basis of at most
+    ``dense_limit`` states is solved on the host (no device phase). The phases: the initial
+    solve (as ``levels``), the final solve (``rows.n_final`` states; none for 0), and the
+    strength run: J^2 on both bases and, with strength functions, the final H, each on its
+    basis's dealt blocks, plus ``transfer_vector_bytes`` at the widest shares (as the run
+    checks it). A transfer run allows idle GPUs (a basis with fewer blocks than GPUs), so
+    they do not make a phase fail to fit.
+    """
+    block, ncv, n_keep = solve
+    usable = usable_bytes(total)
+
+    def solve_peak(counts: tuple[TableCounts, TableCounts, TableCounts], nev: int) -> float:
+        h, j, _ = counts
+        dim = h.dst.dim
+        if nev == 0 or dim <= dense_limit:
+            return 0.0
+        lay = replace(rank_shares(h, j, n_gpus), idle=0)
+        return option(lay, total, min(nev, dim), dim, block, ncv, n_keep).peak_bytes
+
+    t_dst, width = _owner_tables(dst[2], dst[0], n_gpus)
+    if rows.strength:
+        t_dst = t_dst + _owner_tables(dst[0], dst[0], n_gpus)[0]
+    t_src, src_width = _owner_tables(src[2], src[0], n_gpus)
+    wide, wide_src = int(width.max()), int(src_width.max())  # as the run checks it
+    vec = transfer_vector_bytes(rows, wide, wide, wide_src, wide_src, n_gpus > 1)
+    run = float((t_dst + t_src).max() + vec) + CONTEXT_BYTES
+    first, final = solve_peak(src, rows.n_initial), solve_peak(dst, rows.n_final)
+    fits = all(p - CONTEXT_BYTES <= usable for p in (first, final, run) if p)
+    return TransferPhases(first, final, run, fits)
