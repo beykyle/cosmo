@@ -140,14 +140,14 @@ def test_one_gpu_peak_counts_the_expectation_tables():
     from cosmo_gpu.isospin import t_lowering_raising
     from cosmo_gpu.plan import CONTEXT_BYTES, EXPECT_BLOCKS
 
-    su = _setup(CASES[1])
+    su = _setup(CASES[2])
     h, j = hamiltonian_counts(su.basis, su.inter), jplus_counts(su.basis)
     t = hamiltonian_counts(su.basis, t_lowering_raising(su.space))
     cm = hamiltonian_counts(su.basis, cm_interaction(su.space))
     dim = su.basis.dim
     solve = option(rank_shares(h, j, 1), 1e12, 10, dim, 4).peak_bytes
     after = h.device_bytes() + t.device_bytes() + EXPECT_BLOCKS * 10 * 8.0 * dim + CONTEXT_BYTES
-    assert after > solve  # 33Al 1hw: T's tables outweigh the Lanczos vectors
+    assert after > solve  # 44Ti fp: T's tables outweigh the Lanczos vectors
     got = option(rank_shares(h, j, 1, (t,)), 1e12, 10, dim, 4).peak_bytes
     assert got == pytest.approx(after, rel=1e-12)
     both = option(rank_shares(h, j, 1, (t, cm)), 1e12, 10, dim, 4).peak_bytes

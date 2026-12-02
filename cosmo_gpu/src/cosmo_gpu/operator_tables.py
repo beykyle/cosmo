@@ -14,6 +14,9 @@ Layout:
 * **Same-species tables.** pp (or nn) part of H plus single-particle energies, as CSR per
   (destination sub-block, source sub-block) pair of one species; table ``u`` has its row ``r``
   at ``ss_row_ptr[ss_start[u] + r]``.
+* **Used sub-blocks only.** Jump and same-species tables are built on the species bases of
+  ``MBasis.used_species``: only between sub-blocks some block of the destination (source)
+  basis uses, numbered as in the full species. Other tables could serve no task.
 * **Task list.** CSR over destination blocks; each task names its source block, proton and
   neutron jump tables (-1 = identity), coupling or same-species table, and kind
   (0 = pn product, 1 = pp with neutron spectators, 2 = nn with proton spectators).
@@ -728,16 +731,23 @@ def hamiltonian_counts(basis: MBasis, inter: MSchemeInteraction) -> TableCounts:
 
 
 def _hamiltonian_parts(basis: MBasis, inter: MSchemeInteraction) -> _Parts:
-    """Species tables and couplings of H, the arguments of ``assemble``."""
+    """Species tables and couplings of H, the arguments of ``assemble``.
+
+    With no valence particles of one species the pn part vanishes (each term annihilates a
+    particle of both): no jump tables or couplings are built for it.
+    """
     space = basis.space
+    P, N = basis.used_species
+    ssp = _species_tables(P, space, inter.spe_p, inter.pp, inter.pp_v)
+    ssn = _species_tables(N, space, inter.spe_n, inter.nn, inter.nn_v)
+    if P.n_particles == 0 or N.n_particles == 0:
+        return (basis, basis, None, None, 0, 0, {}, ssp, ssn)
     pn = inter.pn.reshape(-1, 4)  # (cp, ap, cn, an)
     mp = make_moves(space, pn[:, [0, 1]])
     mn = make_moves(space, pn[:, [2, 3]])
-    jp = jump_tables(basis.protons, basis.protons, space, mp)
-    jn = jump_tables(basis.neutrons, basis.neutrons, space, mn)
+    jp = jump_tables(P, P, space, mp)
+    jn = jump_tables(N, N, space, mn)
     couplings = _pn_couplings(mp, mn, pn[:, [0, 1]], pn[:, [2, 3]], inter.pn_v)
-    ssp = _species_tables(basis.protons, space, inter.spe_p, inter.pp, inter.pp_v)
-    ssn = _species_tables(basis.neutrons, space, inter.spe_n, inter.nn, inter.nn_v)
     return (basis, basis, jp, jn, mp.n_class, mn.n_class, couplings, ssp, ssn)
 
 
@@ -761,8 +771,17 @@ def one_body_tables(
 
 
 def _same_species(a: SpeciesBasis, b: SpeciesBasis) -> bool:
-    """Whether two species bases hold the same determinants in the same sub-blocks."""
-    return a is b or (np.array_equal(a.dets, b.dets) and np.array_equal(a.sub_start, b.sub_start))
+    """Whether two species bases number the same sub-blocks (the same catalogue).
+
+    A sub-block both hold then holds the same determinants in the same order in both, so the
+    identity on that species maps each sub-block and local index to itself, whichever
+    sub-blocks each basis keeps.
+    """
+    return a is b or (
+        a.n_particles == b.n_particles
+        and np.array_equal(a.sub_m2, b.sub_m2)
+        and np.array_equal(a.sub_partition, b.sub_partition)
+    )
 
 
 def _one_body_parts(
@@ -792,8 +811,9 @@ def _one_body_parts(
         n_moves.append(ident)
     mp = make_moves(space, np.array(p_moves)) if p_moves else None
     mn = make_moves(space, np.array(n_moves)) if n_moves else None
-    jp = jump_tables(dst.protons, src.protons, space, mp) if mp else None
-    jn = jump_tables(dst.neutrons, src.neutrons, space, mn) if mn else None
+    (dP, dN), (sP, sN) = dst.used_species, src.used_species
+    jp = jump_tables(dP, sP, space, mp) if mp else None
+    jn = jump_tables(dN, sN, space, mn) if mn else None
     couplings = _pn_couplings(mp, mn, p_pairs, n_pairs, values)
     return (
         dst,
@@ -911,8 +931,9 @@ def transfer_tables(
     p_pairs = np.stack(p_moves, axis=1)
     n_pairs = np.stack(n_moves, axis=1)
     mp, mn = make_moves(space, p_pairs), make_moves(space, n_pairs)
-    jp = jump_tables(dst.protons, src.protons, space, mp)
-    jn = jump_tables(dst.neutrons, src.neutrons, space, mn)
+    (dP, dN), (sP, sN) = dst.used_species, src.used_species
+    jp = jump_tables(dP, sP, space, mp)
+    jn = jump_tables(dN, sN, space, mn)
     couplings = _pn_couplings(mp, mn, p_pairs, n_pairs, sign * v_)
     return assemble(dst, src, jp, jn, mp.n_class, mn.n_class, couplings)
 

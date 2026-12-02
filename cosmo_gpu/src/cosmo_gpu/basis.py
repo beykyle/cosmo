@@ -8,6 +8,12 @@ A *block* pairs a proton sub-block with a neutron sub-block whose 2M values add 
 whose parity product equals the target parity. Its amplitudes form a dense row-major
 ``(d_p, d_n)`` matrix, and the global index of amplitude ``(ip, in)`` of block ``B`` is
 ``block_offset[B] + ip * d_n + in``. Truncation removes whole blocks only.
+
+A species basis numbers every sub-block of its species (its *catalogue*: each partition with
+each 2M it reaches) but may hold the determinants of only some of them: ``build_basis`` keeps
+those its blocks use, and a sub-block left out has ``sub_dim`` 0 and keeps its number, so
+block lists and tables index sub-blocks the same way whatever was kept. ``build_mbasis`` adds
+the sub-blocks a block list needs and a species basis lacks (as J+ does at 2M + 2).
 """
 
 from __future__ import annotations
@@ -16,6 +22,7 @@ import math
 from dataclasses import dataclass, replace
 from functools import cache, cached_property
 from itertools import accumulate, combinations
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
@@ -26,7 +33,11 @@ from cosmo_gpu.truncation import Truncation, orbit_quanta
 
 @dataclass(frozen=True)
 class SpeciesBasis:
-    """All determinants of one species, grouped into (partition, 2M) sub-blocks."""
+    """Determinants of one species, grouped into (partition, 2M) sub-blocks.
+
+    The sub-block arrays (``sub_m2``, ``sub_parity``, ``sub_partition``) cover every sub-block
+    of the species; ``dets`` and the lookup hold only the sub-blocks kept (``sub_dim`` > 0).
+    """
 
     n_particles: int
     dets: NDArray[np.uint64]
@@ -45,8 +56,33 @@ class SpeciesBasis:
 
     @property
     def sub_dim(self) -> NDArray[np.int64]:
-        """Dimension of each sub-block."""
+        """Dimension of each sub-block (0 for a sub-block not kept)."""
         return np.diff(self.sub_start)
+
+    @property
+    def complete(self) -> bool:
+        """Whether every sub-block of the species is kept."""
+        return bool(np.all(self.sub_start[1:] > self.sub_start[:-1]))
+
+    def restricted(self, used: NDArray[np.bool_]) -> SpeciesBasis:
+        """Return the basis holding only the sub-blocks ``used`` marks (itself if none drops).
+
+        Sub-block numbers, and the determinants and local indices within each sub-block kept,
+        are unchanged; nothing is enumerated again.
+        """
+        dims = self.sub_dim
+        if not np.any(~used & (dims > 0)):
+            return self
+        keep_dims = np.where(used, dims, 0)
+        look = used[self.det_sub]
+        return replace(
+            self,
+            dets=self.dets[np.repeat(used, dims)],
+            sub_start=np.concatenate([[0], np.cumsum(keep_dims)]).astype(np.int64),
+            sorted_dets=self.sorted_dets[look],
+            det_sub=self.det_sub[look],
+            det_local=self.det_local[look],
+        )
 
 
 def _assemble(
@@ -128,13 +164,116 @@ def _orbit_patterns(
     return np.array(bits, dtype=np.uint64), np.array(ms, dtype=np.int32)
 
 
+@cache
+def _orbit_m2_counts(degeneracy: int, j2: int, k: int) -> tuple[int, NDArray[np.int64]]:
+    """2M distribution of ``k`` particles in one orbit: (lowest 2M, counts at 2M = lowest + i)."""
+    _, m = _orbit_patterns(0, degeneracy, j2, k)
+    lo = int(m.min())
+    return lo, np.bincount(m - lo).astype(np.int64)
+
+
+def _catalogue(
+    space: ModelSpace, parts: NDArray[np.int16]
+) -> tuple[NDArray[np.int64], NDArray[np.int32], NDArray[np.int64]]:
+    """Every sub-block of the partitions ``parts``: (partition id, 2M, dimension).
+
+    Sub-blocks come in the species basis's order, by 2M and then partition. Dimensions are
+    counted from each orbit's 2M distribution, without enumerating determinants.
+    """
+    pid_c, m2_c, dim_c = [], [], []
+    for pid, occ in enumerate(parts.tolist()):
+        lo, dist = 0, np.ones(1, dtype=np.int64)
+        for i, k in enumerate(occ):
+            if k:
+                o = space.orbits[i]
+                lo_k, d_k = _orbit_m2_counts(o.degeneracy, o.j2, k)
+                lo, dist = lo + lo_k, np.convolve(dist, d_k)
+        at = np.flatnonzero(dist)
+        pid_c.append(np.full(at.size, pid, dtype=np.int64))
+        m2_c.append((at + lo).astype(np.int32))
+        dim_c.append(dist[at])
+    pids = np.concatenate(pid_c)
+    m2s = np.concatenate(m2_c)
+    order = np.lexsort((pids, m2s))
+    return pids[order], m2s[order], np.concatenate(dim_c)[order]
+
+
+def _generate(
+    space: ModelSpace,
+    n_particles: int,
+    parts: NDArray[np.int16],
+    sub_pid: NDArray[np.int64],
+    sub_m2: NDArray[np.int32],
+    keep: NDArray[np.bool_],
+) -> SpeciesBasis:
+    """Species basis over the catalogue ``(sub_pid, sub_m2)`` holding the sub-blocks ``keep``.
+
+    Only partitions with a kept sub-block are enumerated, one at a time, and only the
+    determinants of kept sub-blocks are stored. Within a sub-block determinants are sorted, so
+    a sub-block holds the same determinants in the same order whatever else is kept.
+    """
+    n_sub = len(sub_pid)
+    offsets = np.concatenate([[0], np.cumsum([o.degeneracy for o in space.orbits])])
+    span = int(np.abs(sub_m2).max(initial=0))
+    by_pid = np.argsort(sub_pid, kind="stable")
+    pid_ptr = np.concatenate([[0], np.cumsum(np.bincount(sub_pid, minlength=len(parts)))])
+    det_chunks: list[NDArray[np.uint64]] = [np.zeros(0, dtype=np.uint64)]
+    sub_chunks: list[NDArray[np.int32]] = [np.zeros(0, dtype=np.int32)]
+    for pid in np.unique(sub_pid[keep]).tolist():
+        subs = by_pid[pid_ptr[pid] : pid_ptr[pid + 1]]
+        subs = subs[keep[subs]]
+        sub_of = np.full(2 * span + 1, -1, dtype=np.int32)  # 2M + span -> kept sub-block
+        sub_of[sub_m2[subs] + span] = subs
+        bits = np.zeros(1, dtype=np.uint64)
+        m2 = np.zeros(1, dtype=np.int32)
+        for i, k in enumerate(parts[pid].tolist()):
+            if k == 0:
+                continue
+            o = space.orbits[i]
+            b, m = _orbit_patterns(int(offsets[i]), o.degeneracy, o.j2, k)
+            bits = (bits[:, None] | b[None, :]).ravel()
+            m2 = (m2[:, None] + m[None, :]).ravel()
+        sid = sub_of[m2 + span]
+        hit = sid >= 0
+        det_chunks.append(bits[hit])
+        sub_chunks.append(sid[hit])
+    dets = np.concatenate(det_chunks)
+    sid = np.concatenate(sub_chunks)
+    del det_chunks, sub_chunks
+    order = np.lexsort((dets, sid))
+    dets_o, det_sub = dets[order], sid[order]
+    del dets, sid, order
+    sub_start = np.concatenate([[0], np.cumsum(np.bincount(det_sub, minlength=n_sub))])
+    det_local = (np.arange(len(dets_o)) - sub_start[det_sub]).astype(np.int32)
+    lookup = np.argsort(dets_o)
+    sub_partition = parts[sub_pid]
+    odd = sub_partition[:, space.orbit_parity < 0].sum(axis=1) % 2
+    return SpeciesBasis(
+        n_particles=n_particles,
+        dets=dets_o,
+        sub_start=sub_start.astype(np.int64),
+        sub_m2=sub_m2.astype(np.int32),
+        sub_parity=np.where(odd == 1, -1, 1).astype(np.int8),
+        sub_partition=sub_partition,
+        sorted_dets=dets_o[lookup],
+        det_sub=det_sub[lookup],
+        det_local=det_local[lookup],
+    )
+
+
 def build_species_basis(
-    space: ModelSpace, n_particles: int, max_quanta: int | None = None
+    space: ModelSpace,
+    n_particles: int,
+    max_quanta: int | None = None,
+    *,
+    complete: bool = True,
 ) -> SpeciesBasis:
     """Build one species' basis partition by partition, never enumerating the full space.
 
     Only partitions with total quanta <= ``max_quanta`` are generated, so an Nħω-truncated
-    psdpf basis costs time proportional to what is kept.
+    psdpf basis costs time proportional to what is kept. With ``complete=False`` the basis
+    lists every sub-block but holds no determinant: ``build_mbasis`` adds those its blocks
+    use (``build_basis``).
     """
     nm = space.n_morbits
     if not 0 <= n_particles <= nm:
@@ -144,30 +283,29 @@ def build_species_basis(
     if not parts:
         msg = f"no partition of {n_particles} particles within {max_quanta} quanta"
         raise ValueError(msg)
-    offsets = np.concatenate([[0], np.cumsum([o.degeneracy for o in space.orbits])])
-    det_chunks, m2_chunks, id_chunks = [], [], []
-    for pid, occ in enumerate(parts):
-        bits = np.zeros(1, dtype=np.uint64)
-        m2 = np.zeros(1, dtype=np.int32)
-        for i, k in enumerate(occ):
-            if k == 0:
-                continue
-            o = space.orbits[i]
-            b, m = _orbit_patterns(int(offsets[i]), o.degeneracy, o.j2, k)
-            bits = (bits[:, None] | b[None, :]).ravel()
-            m2 = (m2[:, None] + m[None, :]).ravel()
-        det_chunks.append(bits)
-        m2_chunks.append(m2)
-        id_chunks.append(np.full(bits.shape[0], pid, dtype=np.int64))
-    partitions = np.array(parts, dtype=np.int16)
-    return _assemble(
-        space,
-        n_particles,
-        np.concatenate(det_chunks),
-        np.concatenate(m2_chunks),
-        np.concatenate(id_chunks),
-        partitions,
+    partitions = np.array(parts, dtype=np.int16).reshape(len(parts), space.n_orbits)
+    sub_pid, sub_m2, _ = _catalogue(space, partitions)
+    keep = np.full(len(sub_pid), complete, dtype=bool)
+    return _generate(space, n_particles, partitions, sub_pid, sub_m2, keep)
+
+
+def with_sub_blocks(space: ModelSpace, sb: SpeciesBasis, need: NDArray[np.bool_]) -> SpeciesBasis:
+    """``sb`` if it holds every sub-block ``need`` marks, else a species basis holding those.
+
+    The new basis holds exactly the sub-blocks ``need`` marks, numbered as in ``sb`` (the
+    catalogue is the same), each with the same determinants in the same order.
+    """
+    if not np.any(need & (sb.sub_dim == 0)):
+        return sb
+    parts, inverse = np.unique(sb.sub_partition, axis=0, return_inverse=True)
+    return _generate(
+        space, sb.n_particles, parts, inverse.reshape(-1).astype(np.int64), sb.sub_m2, need
     )
+
+
+def full_species(space: ModelSpace, sb: SpeciesBasis) -> SpeciesBasis:
+    """``sb`` with every sub-block of its species (``sb`` itself if it has them all)."""
+    return with_sub_blocks(space, sb, np.ones(sb.n_sub, dtype=bool))
 
 
 @dataclass(frozen=True)
@@ -235,7 +373,21 @@ class MBasis:
             hit = table >= 0
             table[hit] = inv[table[hit]]
             new.__dict__["block_of"] = table
+        if "used_species" in self.__dict__:  # the same sub-blocks in any block order
+            new.__dict__["used_species"] = self.__dict__["used_species"]
         return new
+
+    @cached_property
+    def used_species(self) -> tuple[SpeciesBasis, SpeciesBasis]:
+        """Both species bases holding only the sub-blocks some block uses.
+
+        ``build_basis`` keeps no other, so these are then ``protons`` and ``neutrons``
+        themselves; operator tables are built on them (``operator_tables``).
+        """
+        return (
+            self.protons.restricted(_marked(self.protons.n_sub, self.block_psub)),
+            self.neutrons.restricted(_marked(self.neutrons.n_sub, self.block_nsub)),
+        )
 
     @cached_property
     def block_of(self) -> NDArray[np.int32]:
@@ -262,7 +414,12 @@ def build_mbasis(
     parity: int | None = None,
     truncation: Truncation | None = None,
 ) -> MBasis:
-    """Pair sub-blocks into blocks with total 2M ``m2``, the requested parity and truncation."""
+    """Pair sub-blocks into blocks with total 2M ``m2``, the requested parity and truncation.
+
+    Sub-blocks are paired over the whole catalogue; a species basis lacking some the blocks
+    use is replaced by one holding exactly those (``with_sub_blocks``), and one holding them
+    all is kept as it is.
+    """
     if parity is None:
         options = _possible_parities(protons, neutrons)
         if len(options) != 1:
@@ -287,6 +444,8 @@ def build_mbasis(
             nsub_chunks.append(js)
     psub = np.concatenate(psub_chunks) if psub_chunks else np.zeros(0, dtype=np.int64)
     nsub = np.concatenate(nsub_chunks) if nsub_chunks else np.zeros(0, dtype=np.int64)
+    protons = with_sub_blocks(space, protons, _marked(protons.n_sub, psub))
+    neutrons = with_sub_blocks(space, neutrons, _marked(neutrons.n_sub, nsub))
     sizes = protons.sub_dim[psub] * neutrons.sub_dim[nsub]
     return MBasis(
         space=space,
@@ -299,6 +458,13 @@ def build_mbasis(
         block_offset=np.concatenate([[0], np.cumsum(sizes, dtype=np.int64)]),
         truncation=truncation,
     )
+
+
+def _marked(n: int, idx: NDArray[np.integer[Any]]) -> NDArray[np.bool_]:
+    """Boolean mask of length ``n``, True at ``idx``."""
+    mask = np.zeros(n, dtype=bool)
+    mask[idx] = True
+    return mask
 
 
 def _truncation_features(
@@ -338,13 +504,17 @@ def build_basis(
     parity: int | None = None,
     truncation: Truncation | None = None,
 ) -> MBasis:
-    """Build both species (pruned by the truncation's quanta cap) and the block list.
+    """Build the block list and both species, holding only the sub-blocks the blocks use.
 
-    ``m2`` defaults to ``(z_val + n_val) % 2`` (M = 0 or 1/2), which contains every J.
+    The species' catalogues are pruned by the truncation's quanta cap; their determinants are
+    then enumerated for the sub-blocks some block uses only (``build_mbasis``), so neither the
+    species bases nor the operator tables built on them carry sub-blocks of other 2M, parity
+    or truncation. ``m2`` defaults to ``(z_val + n_val) % 2`` (M = 0 or 1/2), which contains
+    every J.
     """
     cap_p = truncation.species_quanta_cap(proton=True) if truncation else None
     cap_n = truncation.species_quanta_cap(proton=False) if truncation else None
-    protons = build_species_basis(space, z_val, cap_p)
-    neutrons = build_species_basis(space, n_val, cap_n)
+    protons = build_species_basis(space, z_val, cap_p, complete=False)
+    neutrons = build_species_basis(space, n_val, cap_n, complete=False)
     m2 = (z_val + n_val) % 2 if m2 is None else m2
     return build_mbasis(space, protons, neutrons, m2, parity=parity, truncation=truncation)

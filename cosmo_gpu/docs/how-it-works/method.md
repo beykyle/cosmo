@@ -68,6 +68,10 @@ The tables:
   per pair of sub-blocks.
 - **Task list**: for each output block, which source blocks and tables contribute.
 
+Only the sub-blocks some block uses are enumerated and tabulated, so sub-blocks of another $M$,
+parity or truncation cost nothing. With no valence nucleons of one species (Sn above
+$^{100}$Sn, Ni above $^{56}$Ni), $H$ has no proton-neutron part and no jump tables.
+
 To fill one output amplitude, the code lists the proton determinants one move away and the
 neutron determinants one move away; every pair names one source amplitude and one coupling.
 Their crossing is exactly the nonzeros of that row of $H$:
