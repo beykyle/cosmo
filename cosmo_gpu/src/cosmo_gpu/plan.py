@@ -38,6 +38,8 @@ MARGIN_SHARE = 0.04
 EXPECT_BLOCKS = 3  # an expectation value: the vectors, the operator on them, their product
 CONTEXT_BYTES = 0.6e9  # CUDA context and kernels, not visible to the solver's own check
 HOST_BUILD_FACTOR = 2.7  # peak host memory of a table build / table bytes (28Si 1-3hw: 90/33.5 GB)
+# same-species tables alone: their build's sort temporaries (110Sn sn100, nn only: 62.3/10.3 GB)
+SS_BUILD_FACTOR = 6.1
 
 #: Memory each device reports (``nvidia-smi --query-gpu=memory.total``, MiB); approximate
 #: across board versions, so pass ``--gpu-mem`` for an exact value.
@@ -57,6 +59,19 @@ def device_total_bytes(name: str) -> float:
         known = ", ".join(DEVICES_MIB)
         msg = f"unknown device {name!r} (known: {known}); give --gpu-mem in GB instead"
         raise ValueError(msg) from None
+
+
+def host_build_bytes(*counts: TableCounts | None) -> float:
+    """Peak host memory of building these tables, as one rank does before its upload.
+
+    ``HOST_BUILD_FACTOR`` times their bytes, or ``SS_BUILD_FACTOR`` times the same-species
+    tables' bytes where those dominate (no valence particles of one species: H is all pp or
+    nn, and that build's temporaries set the peak).
+    """
+    fams = [c.nbytes() for c in counts if c is not None]
+    total = sum(sum(f.values()) for f in fams)
+    ss = sum(f["same_species"] for f in fams)
+    return max(HOST_BUILD_FACTOR * total, SS_BUILD_FACTOR * ss)
 
 
 def solve_vector_bytes(

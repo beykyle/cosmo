@@ -84,3 +84,7 @@ Each GPU's process builds the full operator tables on the CPU before keeping its
 about 2.7× the table size. Tables grow much more slowly than $D$: for 28Si `spsdpf` 1–3ħω⁻
 ($1.03\times10^9$ states) the build gives 33.5 GB of tables at about 90 GB peak host memory
 (maximum resident set). Single-shell spaces such as pf need far less (56Ni: 2.36 GB of tables).
+Tables cover only the sub-blocks the basis uses. With no valence nucleons of one species, $H$
+is all same-species tables, whose build peaks at about 6× their size: 110Sn in `sn100.snt`
+($1.85\times10^6$ states) has 10.3 GB of tables at 62 GB peak host memory, and 112Sn does
+not fit a 180 GB node. `cosmo-gpu plan` prints this estimate.
