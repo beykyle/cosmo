@@ -25,16 +25,53 @@ Files are found in `$SMINTPATH`, then in `$COSMO/interactions`, then in the repo
 `interactions/` folder. Use `--cosmo-float32` to read numbers in single precision, as CoSMo
 does.
 
-Only spaces whose orbits hold both protons and neutrons are supported; the catalogue's spaces
-with separate proton and neutron orbits (`sdpn`, `fppn`, `jj44pn`, `n82` and others) are
-refused. Every number is checked as it is read: a two-body matrix element whose pair state
+Every number is checked as it is read: a two-body matrix element whose pair state
 cannot exist (two nucleons in one orbit with $J+T$ even, $J$ outside a pair's triangle, or $T$
 other than 0 and 1), an orbit label the space lacks, or a nonzero single-particle energy for
 such a label stops the run with the file and line; exactly zero energies for missing labels are
 skipped, as CoSMo skips them. These checks refuse five catalogue Hamiltonians whose files do not fit their space,
 `fsux`, `sdpf-m`, `psdsu3`, `psdvh` and `hbumsd`. The JISP and NLO Hamiltonians (`jispeff18`,
 `nloeff18` and their variants) are refused as well, because they are built from CoSMo's
-`<tagfile>` input.
+`<tagfile>` input. Two catalogue entries name files the catalogue does not ship and fail with
+"not found": `fsu11` (`fsu11/fsu11.int`) and `sdpft` (`sdpfgx1a.int`, `sdpfusdb.int`).
+
+### Proton-neutron spaces
+
+```console
+$ cosmo-gpu levels 60Zn jj44pn jj44bpn --parity 1
+$ cosmo-gpu levels 104Te jj55pn sn100pn --parity 1
+```
+
+Most catalogue spaces list each orbit once, for both species (`type="pn"`). Proton-neutron
+spaces list the proton orbits (`type="p"`, labels 1 to k) and then the neutron orbits
+(`type="n"`, labels k+1 to 2k), and their OXBASH files use these labels, which lets pp, nn and
+pn matrix elements differ (Coulomb and other charge-dependent terms, or separate pp, nn and pn
+files such as `sn100pn`'s). When the proton and neutron orbits are the same set, cosmo_gpu
+reads the space as one orbit list in proton order: either label of an orbit names it, in a
+system XML's `<rejection>` too, and `--rej` takes the usual orbit names (`0f5`, `1p3`). These
+spaces are `ppn`, `sdpn`, `zbmpn`, `psdpn`, `d3f7pn`, `sdpfpn`, `f7pn`, `fppn`, `jj44pn`,
+`glepn`, `slg`, `sn` and `jj55pn`, and all of their Hamiltonians load.
+
+The file convention is NuShellX's, as KSHELL's converter `nushell2snt.py` reads it
+{cite:p}`kshell`:
+
+- the header gives the single-particle energies of all 2k labels, and mass scaling and
+  `<scale>` apply as for isospin files;
+- a pp or nn line is the normalized antisymmetrized matrix element; its T must be 1 and, for two
+  nucleons in one orbit, J even;
+- a pn line $\langle a_p b_n|V|c_p d_n\rangle$ with its T is the isospin-form $V_{JT}(ab, cd)$:
+  the product-state matrix element is the sum of a pair's T lines, divided by $\sqrt{2}$ for
+  each of its two pairs whose orbits differ. Files that write T = 1 on every line (`jj44pna`,
+  the `sn100` files) carry the whole pn element on that line. A pn pair has no Pauli
+  restriction, and a pair written neutron first takes the phase $(-1)^{j_a+j_b-J-T}$.
+
+Every m-scheme matrix element of `usdbpn`, `jj44pna`, `jj44bpn` and `sn100pn` equals KSHELL's
+conversion of the same files to 1e-12 MeV, and `usdbpn`, `usdapn` and `sdmpn` equal their
+isospin files `usdb`, `usda` and `sdm`. The levels of 60Zn (`jj44bpn`) and 104Te (`sn100pn`)
+match KSHELL's to 1e-8 MeV, and those of 22Na (`usdbcdpn`, charge dependent) and 60Zn match
+CoSMo's to its printed 6 decimals. Spaces whose proton and neutron orbits differ (`ho`,
+`gl`, `n50j`, `glekpn`, `sne`, `n82`, `jj45pn`, `jj56pn`, `pb206`, `jj67pn`, `pbpop`) are
+refused: separate proton and neutron orbit sets are not supported yet.
 
 ## CoSMo system XML
 
