@@ -185,20 +185,18 @@ def test_cli_density_examples_and_the_fold_snippet(
     su = setup_system("22Na", "sd", "usdb")
     levels = all_states(su.basis, su.inter).energies
     grid = np.linspace(levels[0] + 1.0, levels[0] + 25.0, 7)
-    (rho, rho_err), (n, n_err) = fold(a / "density_quadrature.csv", grid, 1.0)
+    (rho, rho_err), (n, n_err) = fold(a, grid, 1.0)
     d = np.loadtxt(a / "density_quadrature.csv", delimiter=",", skiprows=1)
     quads = [
         Quadrature(int(p), None, d[d[:, 0] == p, 3], d[d[:, 0] == p, 4], d[d[:, 0] == p, 5])
         for p in range(32)
     ]
-    np.testing.assert_allclose(n, cumulative(quads, grid, 1.0)[0], rtol=1e-12)
-    np.testing.assert_allclose(rho, smooth(quads, grid, 1.0)[0], rtol=1e-12)
+    np.testing.assert_allclose(n, cumulative(quads, grid, 1.0, n_pivots=32)[0], rtol=1e-12)
+    np.testing.assert_allclose(rho, smooth(quads, grid, 1.0, n_pivots=32)[0], rtol=1e-12)
     exact = (0.5 * (1 + erf((grid[:, None] - levels[None, :]) / np.sqrt(2.0)))).sum(axis=1)
     assert np.all(np.abs(n - exact) <= 4.0 * n_err), (n, exact, n_err)
     # per J: the folded N_J of 20Ne sum to the total
-    total = sum(
-        fold(b / "density_quadrature.csv", grid, 1.0, two_j=j)[1][0] for j in range(0, 17, 2)
-    )
-    whole = fold(b / "density_quadrature.csv", grid, 1.0)[1][0]
+    total = sum(fold(b, grid, 1.0, two_j=j)[1][0] for j in range(0, 17, 2))
+    whole = fold(b, grid, 1.0)[1][0]
     np.testing.assert_allclose(total, whole, rtol=1e-12)
     assert rho_err.shape == grid.shape

@@ -134,7 +134,11 @@ def guarded(comm: Comm, what: str, step: Callable[[], T]) -> T:
 
     For work that can fail on one rank only (a host build out of memory, a device upload, a
     file operation) before the next collective: without it, the failed rank leaves and the
-    others wait in that collective forever.
+    others wait in that collective forever. It covers only failures before any collective in
+    ``step``: once ``step`` itself runs collectives (a Lanczos run), a rank that raises midway
+    leaves the others waiting in one of them, so decisions inside such a step must be taken
+    from collective data (``DistributedBackend.free_bytes``, allreduced norms) to fail on
+    every rank at once.
     """
     try:
         out = step()
@@ -624,5 +628,10 @@ class DistributedBackend:
         return self.local.from_host(a)
 
     def free_bytes(self) -> int:
-        """Free memory of this rank's local backend."""
-        return self.local.free_bytes()
+        """Free memory of the fullest rank's local backend: the minimum over ranks.
+
+        A collective (every rank must call it): a decision taken from it (the memory check
+        of a reorthogonalized strength or density run) is then the same on every rank, so
+        no rank raises while the others wait in the next collective.
+        """
+        return int(gather_rows(self.comm, np.array([float(self.local.free_bytes())])).min())

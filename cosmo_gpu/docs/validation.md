@@ -72,7 +72,7 @@ Counts are compared folded with a 1 MeV Gaussian (see
 | Reorthogonalized, $N = D$ (20Ne) | the Ritz values are all 640 levels ($10^{-9}$ MeV), the weights $\lvert\langle n\vert r\rangle\rvert^2$ |
 | $N(E)$, $\rho(E)$ of 20Ne, 22Na; $N(E)$ of 24Mg (slow) | within 4 standard errors on an energy grid |
 | Error versus pivots (22Na) | the spread of 8-pivot means is 4 times (within 2.8–5.5) the error of 128 pivots: $1/\sqrt{R}$ |
-| $J$ parts | sum to the pivot ($10^{-8}$; measured $10^{-11}$); their weights to $D$, moments to the total's ($10^{-10}$) |
+| $J$ parts | sum to the pivot (checked to $10^{-6}$; measured $2\times10^{-12}$ in 22Na, $5\times10^{-10}$ in 46Ti fp, slow test); their weights to $D$, moments to the total's ($10^{-10}$) |
 | $\rho_J$ of 20Ne, 22Na | every $J$: weight share and folded $N_J(E)$ within 4 standard errors of the exact counts per $J$ |
 | CPU, GPU, several GPUs (and thread ranks) | the same pivots bitwise; Ritz values to $10^{-11}$ MeV (short runs); moments to $10^{-10}$ |
 

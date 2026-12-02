@@ -167,18 +167,23 @@ repeats converged Ritz values (ghosts), but the copies share one level's weight,
 pivot's weights still sum to $D$ and folded densities are unaffected; `--reorthogonalize` keeps
 every Lanczos vector instead.
 
-**J by projection** (`--by-j`). Each pivot is split by
-$P_J = \prod_{J' \ne J} \bigl(J^2 - J'(J'+1)\bigr)/\bigl(J(J+1) - J'(J'+1)\bigr)$, the product
-running over every $J'$ the basis can hold ($|M|$ to the largest $M$ of the basis), applied
-with the operator $J^2$. These projectors sum to one, so the parts add up to the pivot (checked
-to $10^{-8}$), and $\mathrm{E}\lVert P_J r\rVert^2$ is the number of levels of that $J$. Each
-part gets its own quadrature, whose weights sum to $\lVert P_J r\rVert^2$ and estimate
-$\rho_J(E)$. A part keeps about $10^{-12}$ of the other $J$ from rounding, which the recurrence
-amplifies where those levels lie outside its own $J$'s spectrum (below its lowest level): the
-unconverged Ritz values of a part can then include other-$J$ energies with small weights and
-move with rounding (and with the number of GPUs), while the moments, and so any folded
-density, do not. Projection costs about $n_J^2$ $J^2$ products per block of pivots ($n_J$ the
-number of $J$ values) and $n_J N$ products with $H$, $n_J$ times the cost of the total density.
+**J by projection** (`--by-j`). Each pivot is split by $P_J = \prod_{J' \ne J} \bigl(J^2 -
+J'(J'+1)\bigr)/\bigl(J(J+1) - J'(J'+1)\bigr)$, the product running over every $J'$ the basis can
+hold ($|M|$ to the largest $M$ of the basis), applied with the operator $J^2$, its factors in
+Leja order (each next $J'$ the farthest, in product, from $J$ and the $J'$ already taken), which
+keeps rounding from growing across a wide $J$ range. These projectors sum to one, so the parts
+add up to the pivot: to $2\times10^{-12}$ (relative RMS) in 22Na, $2\times10^{-11}$ in 28Si,
+$5\times10^{-10}$ in 46Ti and $7\times10^{-10}$ in 47V (lowest $J'$ first: $3.5\times10^{-8}$
+and $2.4\times10^{-7}$ in the last two); the run checks them to $10^{-6}$. $\mathrm{E}\lVert P_J
+r\rVert^2$ is the number of levels of that $J$. Each part gets its own quadrature, whose weights
+sum to $\lVert P_J r\rVert^2$ and estimate $\rho_J(E)$. A part is $J$-pure only to rounding,
+$\lVert J^2p - J(J+1)p\rVert/\lVert p\rVert$ about $10^{-10}$ to $10^{-8}$ in sd and up to
+$6\times10^{-7}$ for the smallest parts in fp. The recurrence amplifies the other-$J$ rounding
+where those levels lie outside its own $J$'s spectrum (below its lowest level): the unconverged
+Ritz values of a part can then include other-$J$ energies with small weights and move with
+rounding (and with the number of GPUs), while the moments, and so any folded density, do not.
+Projection costs about $n_J^2$ $J^2$ products per block of pivots ($n_J$ the number of $J$
+values) and $n_J N$ products with $H$, $n_J$ times the cost of the total density.
 
 **Resolution and noise.** The number of steps $N$ sets the energy resolution, the number of
 pivots $R$ the statistical error; see the next section.
@@ -203,20 +208,23 @@ $$
 and the standard error of $\rho$ or $N$ is the spread of the per-pivot sums over $\sqrt{R}$. The
 step in $N(E)$ is exact only below the dense part of the spectrum (converged levels); above it,
 fold the step too (replace it by the normal CDF of width $\sigma$), since one Ritz value there
-stands for about $D/N$ levels and its position biases every pivot's count alike. For the CSV of
-`density`:
+stands for about $D/N$ levels and its position biases every pivot's count alike. For the
+output directory of `density` (R is read from the metadata, not inferred from the rows):
 
 ```python
+import json
+from pathlib import Path
+
 import numpy as np
 from scipy.special import erf
 
 
-def fold(csv, grid, sigma, two_j=None):
+def fold(out, grid, sigma, two_j=None):
     """rho(E) and N(E) on grid (MeV), Gaussian width sigma, each as (mean, standard error)."""
-    d = np.loadtxt(csv, delimiter=",", skiprows=1)  # pivot, two_j, k, energy, weight, residual
-    n_piv = int(d[:, 0].max()) + 1  # pivots with no row in this J count as zero
-    if two_j is not None:
-        d = d[d[:, 1] == two_j]
+    n_piv = json.loads((Path(out) / "density_meta.json").read_text())["pivots"]  # R
+    d = np.loadtxt(Path(out) / "density_quadrature.csv", delimiter=",", skiprows=1)
+    if two_j is not None:  # pivot, two_j, k, energy, weight, residual
+        d = d[d[:, 1] == two_j]  # a pivot with no row in this J counts as zero
     x = (grid[:, None] - d[None, :, 3]) / sigma
     rho = np.exp(-0.5 * x**2) / (sigma * np.sqrt(2 * np.pi)) * d[:, 4]
     cum = 0.5 * (1 + erf(x / np.sqrt(2))) * d[:, 4]
