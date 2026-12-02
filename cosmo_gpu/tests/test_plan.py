@@ -14,7 +14,17 @@ from cosmo_gpu.operator_tables import (
     jplus_counts,
     jplus_tables,
 )
-from cosmo_gpu.plan import DEVICES_MIB, min_gpus, option, rank_shares, recommend, usable_bytes
+from cosmo_gpu.plan import (
+    DEVICES_MIB,
+    HOST_BUILD_FACTOR,
+    SS_BUILD_FACTOR,
+    host_build_bytes,
+    min_gpus,
+    option,
+    rank_shares,
+    recommend,
+    usable_bytes,
+)
 from cosmo_gpu.solve import setup_system
 
 CASES = [
@@ -218,3 +228,18 @@ def test_plan_density_command(capsys: pytest.CaptureFixture[str]):
         main([*argv, "--density", "--gpu-mem", "5", "--reorthogonalize", "--steps", "20000"]) == 0
     )
     assert "does not fit" in capsys.readouterr().out
+
+
+def test_host_build_estimate_follows_the_same_species_tables():
+    """pn tables: HOST_BUILD_FACTOR of all tables; nn only (Sn): SS_BUILD_FACTOR of nn's."""
+    su = _setup(CASES[0])
+    h = hamiltonian_counts(su.basis, su.inter)
+    total = sum(h.nbytes().values())
+    assert host_build_bytes(h) == max(
+        HOST_BUILD_FACTOR * total, SS_BUILD_FACTOR * h.nbytes()["same_species"]
+    )
+    assert host_build_bytes(h, None) == host_build_bytes(h)
+    sn = setup_system("22O", "sd", "usdb")  # no valence protons: no jump tables
+    c = hamiltonian_counts(sn.basis, sn.inter)
+    assert c.n_jump_entries == 0
+    assert host_build_bytes(c) == SS_BUILD_FACTOR * c.nbytes()["same_species"]

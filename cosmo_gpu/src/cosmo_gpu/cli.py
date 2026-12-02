@@ -62,10 +62,10 @@ from cosmo_gpu.operators import (
 )
 from cosmo_gpu.plan import (
     DEVICES_MIB,
-    HOST_BUILD_FACTOR,
     density_peak,
     density_shares,
     device_total_bytes,
+    host_build_bytes,
     min_gpus,
     option,
     rank_shares,
@@ -1039,7 +1039,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     print(
         f"# H tables {host / 1e9:.2f} GB ({h.n_tasks:,} tasks), counted in "
         f"{time.perf_counter() - t0:.1f} s; every rank builds them on the host: about "
-        f"{HOST_BUILD_FACTOR * host / 1e9:.1f} GB of host memory per rank at the build"
+        f"{host_build_bytes(h) / 1e9:.1f} GB of host memory per rank at the build"
     )
     # one GPU then takes <T-T+> (and <O> with a Lawson term) with H's tables still resident
     after = [hamiltonian_counts(su.basis, t_lowering_raising(su.space))]
@@ -1101,7 +1101,7 @@ def _plan_density(args: argparse.Namespace, su: SystemSetup, total: float) -> in
     what = "H and J^2 tables" if j2 is not None else "H tables"
     print(
         f"# {what} {host / 1e9:.2f} GB, counted in {time.perf_counter() - t0:.1f} s; every "
-        f"rank builds them on the host: about {HOST_BUILD_FACTOR * host / 1e9:.1f} GB of host "
+        f"rank builds them on the host: about {host_build_bytes(h, j2) / 1e9:.1f} GB of host "
         "memory per rank at the build"
     )
     label = f"{args.gpu_mem:g} GB" if args.gpu_mem is not None else f"{args.device}"
