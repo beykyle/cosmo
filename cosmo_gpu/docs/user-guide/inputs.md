@@ -20,6 +20,7 @@ interaction files (`.int`), possibly scaled.
 | `fp` | 40Ca | `0f7`, `1p3`, `0f5`, `1p1` | `kb3g` {cite:p}`kb3g`, `gx1a` {cite:p}`gxpf1a` |
 | `spsdpf` | none | 0s, 0p, 1s0d and 0f1p shells | `fsu9` {cite:p}`fsu2019,fsu2020`, `wbp`, `wbt` {cite:p}`wbp` |
 | `psdpf` | 4He | 0p, 1s0d and 0f1p shells | `psdpf` {cite:p}`psdpf` |
+| `f5pg9` | 56Ni | `1p3`, `0f5`, `1p1`, `0g9` | `jun45` {cite:p}`jun45`, `jj44b` |
 
 Files are found in `$SMINTPATH`, then in `$COSMO/interactions`, then in the repository's
 `interactions/` folder. Use `--cosmo-float32` to read numbers in single precision, as CoSMo

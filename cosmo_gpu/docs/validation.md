@@ -1,7 +1,7 @@
 # Validation
 
 cosmo_gpu is checked against CoSMo {cite:p}`cosmo`, KSHELL {cite:p}`kshell`, the published
-PSDPF results {cite:p}`psdpf` and a brute-force reference that stores $H$ element by element.
+PSDPF {cite:p}`psdpf` and JUN45 {cite:p}`jun45` results and a brute-force reference that stores $H$ element by element.
 Most of these checks run as automated tests.
 
 ## Summary
@@ -12,6 +12,7 @@ Most of these checks run as automated tests.
 | CoSMo energies | $6\times10^{-7}$ MeV (its printed digits), identical $J$ |
 | CoSMo operators | B(E2) $2\times10^{-5}$ relative, occupations $6\times10^{-6}$, spectroscopic factors $2\times10^{-5}$, M1 within $5\times10^{-5}$; stage-7 runs (E1-E4, M1-M3, GT, F, moments) to CoSMo's 6 printed digits |
 | PSDPF paper | all printed digits |
+| JUN45 paper | 93 of 102 printed values to all digits; 9 about one unit off in the last digit (at most 0.93 keV, $1.2\times10^{-3}\,\mu_N$) |
 | Internal | tables and kernels $10^{-13}$ relative; sum rules $10^{-10}$ |
 | Level densities | stochastic $N(E)$ and $\rho(E)$, total and per $J$, within 4 standard errors of the exact level counts (20Ne, 22Na, 24Mg) |
 
@@ -25,9 +26,11 @@ KSHELL's own converter; KSHELL's energies are read at full precision.
 | Dimensions, energies, $J$ | sd USDB: 20Ne, 22Na, 24Mg, 25Mg, 26Al, 28Si | $10^{-8}$ MeV |
 | | pf KB3G: 44Ti, 46Ti, 48Cr | $10^{-8}$ MeV |
 | | spsdpf FSU9: 33Al 0ħω⁺ and 1ħω⁻, 20Ne and 22Na 1ħω⁻ | $10^{-8}$ MeV |
+| | f5pg9 (jj44) JUN45 (KSHELL's `jun45.snt`): 60Zn, 62Ni (both parities), 64Ni, 68Ni, 63Cu, 62Zn, 64Zn, 66Zn, 64Ge; JJ44B: 62Ni, 64Ni, 66Ni, 62Zn, 66Zn, 64Ge (up to $2.45\times10^6$ states) | $10^{-8}$ MeV |
+| | the catalogue `f5pg9 jun45` itself (OXBASH file, $(58/A)^{0.3}$ from its header) against KSHELL on the same file converted by `nushell2snt.py`: 60Zn, 62Ni, 62Zn | $10^{-8}$ MeV; KSHELL's own `jun45.snt` is the catalogue file rounded to 5 decimals (checked element by element, with the same mass factor) |
 | With a Lawson term | psdpf 1ħω⁻: 17O, 20Ne; spsdpf 1ħω⁻: 20Ne; spsdpf 0–2ħω⁺: 12C, 16O | $10^{-8}$ MeV; $\langle O\rangle$ to KSHELL's printed digits |
 | Several GPUs, $10^8$ states | spsdpf 1–3ħω⁻: 24Mg ($2.06\times10^8$); pf KB3G: 52Fe and 54Fe ($1.1\times10^8$, $3.5\times10^8$) | lowest 8 states to $10^{-8}$ MeV, identical $J$ (passes) |
-| B(E2), B(M1) | 20Ne, 24Mg, 44Ti, 33Al 0ħω⁺, against KSHELL's `transit.exe` | $10^{-7} + 10^{-4}\,|B|$ |
+| B(E2), B(M1) | 20Ne, 24Mg, 44Ti, 33Al 0ħω⁺, 60Zn and 62Ni JUN45, 62Ni JJ44B, against KSHELL's `transit.exe` | $10^{-7} + 10^{-4}\,|B|$ |
 | Occupations | the same cases | KSHELL's printed digits |
 
 ## CoSMo
@@ -42,6 +45,7 @@ are matched by CoSMo's names ($J^\pi(k)$), and only the pairs CoSMo printed
 | --- | --- | --- |
 | Energies and $J$ | sd USDB: 18O, 19O, 20Ne, 22Na, 24Mg, 25Mg, 26Al, 28Si | $6\times10^{-7}$ MeV |
 | | spsdpf FSU9: 33Al 0ħω⁺ and 1ħω⁻, 20Ne 1ħω⁻, 22Na 1ħω⁻ (2 converged CoSMo states) | $6\times10^{-7}$ MeV |
+| | f5pg9 JUN45 (CoSMo's $(58/A)^{0.3}$ `formulascale`): 60Zn, 62Ni, with their B(E2) | $6\times10^{-7}$ MeV; B(E2) $2\times10^{-5}$ relative |
 | Basis dimensions | every committed CoSMo system file, plus the 22Na, 24Mg, 28Si 1ħω⁻ dimensions of CoSMo runs (up to 3,834,452) | exact |
 | Occupation truncation | 24Mg USDB, at most 2 nucleons in 1s1/2 + 0d3/2 | 2,829 states, exact |
 | Operators | sd USDB | as in the summary |
@@ -80,6 +84,15 @@ Counts are compared folded with a 1 MeV Gaussian (see
 
 The binding energies, shell gaps and the 40Ca 0⁻ state of the PSDPF paper are reproduced to all
 printed digits; see {doc}`tutorials/03-psdpf-published`.
+
+From the JUN45 paper {cite:p}`jun45` (its Table III), the calculated excitation energies and the
+magnetic moments with free and with quenched ($0.7 g_s$) spin g factors of 34 states in
+57–65Ni, 57–65Cu and 62–65Zn, full f5pg9 space (`test_published_jun45.py`; neither depends on
+the oscillator length). 93 of the 102 printed values agree to every digit; nine are about one
+unit off in the last digit: both moments of the 60Ni 2⁺ (ours $-0.2712$, $-0.1899$; printed
+$-0.270$, $-0.189$) and seven excitation energies, by at most 0.93 keV (65Ni 9/2⁺, 62Cu 4⁺, 64Cu
+1⁺ and 6⁻, 65Cu 5/2⁻, 64Zn 2⁺, 65Zn 3/2⁻). Rounding the printed matrix elements to 4 decimals
+moves these values by about $10^{-4}$, so it does not account for them.
 
 ## Running the tests
 
