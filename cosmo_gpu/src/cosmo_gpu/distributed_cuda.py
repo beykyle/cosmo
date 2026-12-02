@@ -29,6 +29,7 @@ from numpy.typing import NDArray
 from cosmo_gpu.angular import j_from_squares
 from cosmo_gpu.backend_cuda import CupyBackend, DeviceArray
 from cosmo_gpu.basis import MBasis
+from cosmo_gpu.center_of_mass import j2_interaction
 from cosmo_gpu.checkpoint import (
     checkpointing,
     common_generations,
@@ -58,6 +59,7 @@ from cosmo_gpu.lanczos import (
     cliff_warning,
     planned_basis,
 )
+from cosmo_gpu.level_density import Quadrature, basis_j2_range, stochastic_quadrature
 from cosmo_gpu.onthefly_cuda import CudaOperator
 from cosmo_gpu.operator_tables import (
     OperatorTables,
@@ -68,6 +70,7 @@ from cosmo_gpu.operator_tables import (
 from cosmo_gpu.plan import (
     MARGIN_BYTES,
     MARGIN_SHARE,
+    density_vector_bytes,
     memory_shortfall,
     solve_vector_bytes,
 )
@@ -371,3 +374,90 @@ def solve_distributed(
     return Levels(
         built, res.eigenvalues, spins, res.residuals, res.converged, res.n_matvec, t, info=info
     )
+
+
+def _check_density_memory(
+    layout: Layout, comm: NcclComm, block: int, steps: int, reorthogonalize: bool, by_j: bool
+) -> None:
+    """Raise on every rank if a density run's vectors do not fit (``plan.density_vector_bytes``)."""
+    pool = cp.get_default_memory_pool()
+    free, total = cp.cuda.runtime.memGetInfo()
+    avail = free + pool.total_bytes() - pool.used_bytes()
+    need = density_vector_bytes(
+        layout.width(comm.rank), layout.max_width, block, steps, reorthogonalize, by_j, True
+    )
+    room = avail - MARGIN_BYTES - MARGIN_SHARE * total
+    table = gather_rows(comm, np.array([need, room]))  # the same table: every rank raises
+    short = np.flatnonzero(table[:, 0] > table[:, 1])
+    if len(short):
+        r = int(short[0])
+        msg = (
+            f"the density run's vectors need {table[r, 0] / 1e9:.1f} GB on rank {r}, which has "
+            f"{table[r, 1] / 1e9:.1f} GB to spare: use more GPUs or a smaller --block"
+            + (", or fewer --steps (--reorthogonalize keeps them all)" if reorthogonalize else "")
+        )
+        raise RuntimeError(msg)
+
+
+def density_distributed(
+    basis: MBasis,
+    inter: MSchemeInteraction,
+    *,
+    n_pivots: int,
+    n_steps: int,
+    block: int,
+    seed: int,
+    reorthogonalize: bool = False,
+    by_j: bool = False,
+    comm: NcclComm | None = None,
+) -> tuple[list[Quadrature], dict[str, float]]:
+    """``level_density.stochastic_quadrature`` on all ranks of the job, one GPU each.
+
+    The blocks are dealt as for a solve (``_dealt_tables``); the backend draws the pivots at
+    the built-basis positions of each rank's blocks, so they are the vectors of a one-GPU run
+    for any rank count. With ``by_j`` the J^2 tables share H's layout. Returns the
+    quadratures (identical on every rank) and the timings.
+    """
+    comm = comm or init_nccl()
+    faulthandler.register(signal.SIGUSR1, all_threads=True)
+    t: dict[str, float] = {}
+    t0 = time.perf_counter()
+    built_offset = basis.block_offset
+    th, layout, order = _dealt_tables(basis, inter, comm)
+    H, _ = distributed_cuda_operator(th, comm, layout, layout)
+    del th
+    j_projection = None
+    if by_j:
+        tj = guarded(
+            comm,
+            "building the J^2 tables",
+            lambda: permute_tables(hamiltonian_tables(basis, j2_interaction(basis.space)), order),
+        )
+        J2, _ = distributed_cuda_operator(tj, comm, layout, layout)
+        del tj
+        j_projection = (J2.matvec, basis_j2_range(basis))
+    cp.cuda.Device().synchronize()
+    comm.barrier()
+    t["build_tables"] = time.perf_counter() - t0
+    backend = DistributedBackend(CupyBackend(), comm, layout, built_offset, order)
+    steps = min(n_steps, basis.dim)
+    _check_density_memory(layout, comm, min(block, n_pivots), steps, reorthogonalize, by_j)
+    t0 = time.perf_counter()
+    quads = guarded(
+        comm,
+        "the density run",
+        lambda: stochastic_quadrature(
+            H.matvec,
+            basis.dim,
+            n_pivots=n_pivots,
+            n_steps=n_steps,
+            backend=backend,
+            block=block,
+            seed=seed,
+            reorthogonalize=reorthogonalize,
+            j_projection=j_projection,
+        ),
+    )
+    cp.cuda.Device().synchronize()
+    t["quadrature"] = time.perf_counter() - t0
+    return quads, t

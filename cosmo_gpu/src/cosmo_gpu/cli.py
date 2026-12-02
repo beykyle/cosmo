@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import sys
 import time
@@ -14,6 +15,7 @@ import numpy as np
 import scipy.sparse as sp
 from numpy.typing import NDArray
 
+from cosmo_gpu import __version__
 from cosmo_gpu.angular import doubled_j
 from cosmo_gpu.backend import Array, NumpyBackend, VectorBackend
 from cosmo_gpu.basis import MBasis
@@ -24,6 +26,15 @@ from cosmo_gpu.distributed import RunOptions, slurm_world
 from cosmo_gpu.interaction import MSchemeInteraction
 from cosmo_gpu.isospin import t_lowering_raising
 from cosmo_gpu.lanczos import SolverOptions, planned_basis
+from cosmo_gpu.level_density import (
+    CSV_COLUMNS,
+    CSV_NAME,
+    META_NAME,
+    Quadrature,
+    basis_j2_range,
+    quadrature_rows,
+    stochastic_quadrature,
+)
 from cosmo_gpu.modelspace import ELEMENTS, ModelSpace, parse_nucleus
 from cosmo_gpu.one_nucleon import Channel, one_nucleon_strength
 from cosmo_gpu.operator_tables import (
@@ -862,6 +873,124 @@ def _print_channel(
                 print(f"             {tag} {ex:11.4f}  G {w * c.scale / (st.j2 + 1):12.8f}")
 
 
+DENSITY_NOTE = (
+    "rho(E) ~ (1/R) sum_r sum_k weight_rk delta(E - energy_rk) over the R pivots: the weights of "
+    "a pivot (two_j -1) sum to |r|^2 = D, the levels of this basis (each level of J >= |M| "
+    "once); with --by-j the rows of one two_j estimate the levels of that J, and their "
+    "weights sum to the pivot's share in that J. Fold with a width above the Ritz spacing "
+    "(spectral width / steps); the error is the spread over pivots / sqrt(R)."
+)
+
+
+def _cmd_density(args: argparse.Namespace) -> int:
+    """Stochastic Lanczos quadrature of the level density (``level_density``): raw rows to --out."""
+    rank, size = slurm_world()
+    out: Path = args.out
+    existing = [n for n in (CSV_NAME, META_NAME) if (out / n).exists()]
+    if existing:
+        msg = f"--out {out} already holds {' and '.join(existing)}: remove them or use another DIR"
+        raise ValueError(msg)
+    su = _system_for(args, args.nucleus)
+    _no_penalty_terms(su, "density")
+    b = su.basis
+    j_range = basis_j2_range(b) if args.by_j else None
+    t: dict[str, float] = {}
+    if size > 1:  # main admits several tasks only with --matvec gpu
+        from cosmo_gpu.distributed_cuda import density_distributed
+
+        quads, t = density_distributed(
+            b,
+            su.inter,
+            n_pivots=args.pivots,
+            n_steps=args.steps,
+            block=args.block,
+            seed=args.seed,
+            reorthogonalize=args.reorthogonalize,
+            by_j=args.by_j,
+        )
+    else:
+        t0 = time.perf_counter()
+        make, backend, _ = device(args.matvec == "gpu")
+        h = make(hamiltonian_tables(b, su.inter)).matvec
+        jp = None
+        if j_range is not None:
+            jp = (make(hamiltonian_tables(b, j2_interaction(b.space))).matvec, j_range)
+        t["build_tables"] = time.perf_counter() - t0
+        t0 = time.perf_counter()
+        quads = stochastic_quadrature(
+            h,
+            b.dim,
+            n_pivots=args.pivots,
+            n_steps=args.steps,
+            backend=backend,
+            block=args.block,
+            seed=args.seed,
+            reorthogonalize=args.reorthogonalize,
+            j_projection=jp,
+        )
+        t["quadrature"] = time.perf_counter() - t0
+    if rank != 0:
+        return 0
+    _write_density(args, su, quads, j_range, size)
+    sign = "+" if b.parity > 0 else "-"
+    trunc = b.truncation.describe() if b.truncation else "none"
+    source = (
+        f"{args.nucleus} {args.snt}"
+        if args.snt
+        else f"{args.nucleus} {args.space} {args.hamiltonian}"
+    )
+    print(f"# {source}  2M={b.m2} parity={sign}")
+    print(f"# truncation {trunc}")
+    levels = "every level" if abs(b.m2) <= 1 else f"levels of J >= {_j_label(abs(b.m2))}"
+    what = f"per J, 2J = {j_range[0]}..{j_range[1]}" if j_range else "total"
+    print(f"# dimension {b.dim}: {levels} once; density {what}")
+    print(
+        f"# pivots {args.pivots}  steps {min(args.steps, b.dim)}  block {args.block}  "
+        f"seed {args.seed}" + ("  reorthogonalized" if args.reorthogonalize else "")
+    )
+    print("# timings " + "  ".join(f"{k}={v:.2f}s" for k, v in t.items()))
+    rows = sum(len(q.energies) for q in quads)
+    print(f"# wrote {out / CSV_NAME} ({rows} rows) and {out / META_NAME}")
+    return 0
+
+
+def _write_density(
+    args: argparse.Namespace,
+    su: SystemSetup,
+    quads: list[Quadrature],
+    j_range: tuple[int, int] | None,
+    ranks: int,
+) -> None:
+    """Write the quadrature CSV and its metadata JSON to ``--out`` (created if needed)."""
+    b = su.basis
+    meta = {
+        "nucleus": args.nucleus,
+        "space": args.space,
+        "hamiltonian": args.hamiltonian,
+        "snt": None if args.snt is None else str(args.snt),
+        "terms": args.added.describe(),
+        "lawson_beta_cm": su.beta_cm or su.builtin_lawson,
+        "two_m": b.m2,
+        "parity": b.parity,
+        "truncation": b.truncation.describe() if b.truncation else None,
+        "dimension": b.dim,
+        "pivots": args.pivots,
+        "steps": min(args.steps, b.dim),
+        "block": args.block,
+        "seed": args.seed,
+        "by_j": args.by_j,
+        "two_j_range": None if j_range is None else list(j_range),
+        "reorthogonalize": args.reorthogonalize,
+        "ranks": ranks,
+        "version": __version__,
+        "columns": list(CSV_COLUMNS),
+        "normalization": DENSITY_NOTE,
+    }
+    args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / CSV_NAME).write_text(quadrature_rows(quads))
+    (args.out / META_NAME).write_text(json.dumps(meta, indent=2) + "\n")
+
+
 def _cmd_plan(args: argparse.Namespace) -> int:
     """Print, per GPU count, the device memory of the requested setting and a recommendation."""
     gpus: list[int] = args.gpus
@@ -1184,6 +1313,47 @@ def _transfer_args(p: argparse.ArgumentParser) -> None:
     )
 
 
+def _density_args(p: argparse.ArgumentParser) -> None:
+    """density: the basis's M, the device, the output and the quadrature."""
+    p.add_argument(
+        "--m2",
+        type=int,
+        default=None,
+        help="doubled total M (default 0 or 1: every level once; at larger M, J >= |M| only)",
+    )
+    p.add_argument(
+        "--matvec",
+        choices=("auto", "gpu"),
+        default="auto",
+        help="H on the fly from tables on the CPU (auto) or the GPU (gpu)",
+    )
+    p.add_argument(
+        "--out",
+        type=Path,
+        required=True,
+        metavar="DIR",
+        help=f"write {CSV_NAME} and {META_NAME} here (created; existing files are refused)",
+    )
+    p.add_argument("--pivots", type=_positive, default=32, help="random pivots R (default 32)")
+    p.add_argument(
+        "--steps", type=_positive, default=100, help="Lanczos steps N per pivot (default 100)"
+    )
+    p.add_argument(
+        "--block", type=_positive, default=8, help="pivots per block recurrence (default 8)"
+    )
+    p.add_argument("--seed", type=_nonnegative, default=0, help="seed of the pivots (default 0)")
+    p.add_argument(
+        "--by-j",
+        action="store_true",
+        help="split each pivot by J (projection with J^2): one quadrature per J",
+    )
+    p.add_argument(
+        "--reorthogonalize",
+        action="store_true",
+        help="keep every Lanczos vector (memory: steps x block vectors); no ghost Ritz values",
+    )
+
+
 def _gpu_args(p: argparse.ArgumentParser) -> None:
     """plan: GPU counts and the memory per GPU."""
     p.add_argument(
@@ -1287,6 +1457,11 @@ def _build_parser() -> argparse.ArgumentParser:
     st, adv = command("strength", _cmd_strength, about, None)
     _operator_command_args(st, adv)
     st.add_argument("--steps", type=_nonnegative, default=100)
+
+    about = "level density by stochastic Lanczos quadrature (raw quadrature to --out)"
+    dn, adv = command("density", _cmd_density, about, None)
+    _system_args(dn, adv)
+    _density_args(dn)
     return parser
 
 
@@ -1295,8 +1470,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     if slurm_world()[1] > 1:  # every rank would run the whole command otherwise
-        if args.command != "levels":
-            parser.error(f"{args.command} runs as one task; only levels runs on several GPUs")
+        if args.command not in ("levels", "density"):
+            parser.error(
+                f"{args.command} runs as one task; only levels and density run on several GPUs"
+            )
         if args.matvec != "gpu":
             parser.error("several tasks in this srun step: use --matvec gpu (one per GPU)")
     try:  # bad input (space, Hamiltonian, parity, truncation, file) is a usage error: exit 2
