@@ -18,9 +18,9 @@ import scipy.linalg as sla
 
 from cosmo_gpu.backend import NumpyBackend
 from cosmo_gpu.basis import build_basis
-from cosmo_gpu.interaction import PNCoupledInteraction
+from cosmo_gpu.interaction import PNCoupledInteraction, read_interaction
 from cosmo_gpu.lanczos import SolverOptions, block_lanczos
-from cosmo_gpu.modelspace import parse_nucleus
+from cosmo_gpu.modelspace import load_hamiltonian_spec, load_model_space, parse_nucleus
 from cosmo_gpu.operators import MatrixCache, State, e2, expectation, m1, number, transition_strength
 from cosmo_gpu.snt import read_snt
 from cosmo_gpu.solve import compute_levels, load_interaction
@@ -129,6 +129,8 @@ def _assert_equivalent(ours: PNCoupledInteraction, theirs: PNCoupledInteraction)
         ("44Ti", "fp", "kb3g", "kb3g_from_int.snt"),
         ("33Al", "spsdpf", "fsu9", "fsu9_A33.snt"),
         ("20Ne", "spsdpf", "fsu9", "fsu9_A20.snt"),
+        ("62Ni", "f5pg9", "jun45", "jun45_from_int.snt"),  # (58/A)^0.3 as the .snt's method 1
+        ("62Ni", "f5pg9", "jj44b", "jj44b_from_int.snt"),
     ],
 )
 def test_isospin_to_pn_matches_kshell_conversion(nucleus, space, ham, snt):
@@ -217,3 +219,73 @@ def test_occupations_match_kshell(name: str):
         for proton, key in ((True, "p"), (False, "n")):
             ours = [expectation(number(space, a, proton), s) for a in range(space.n_orbits)]
             np.testing.assert_allclose(ours, occ[key], atol=6e-4)
+
+
+@pytest.mark.parametrize("nucleus", ["58Ni", "62Ni", "76Ge"])
+def test_jun45_catalogue_matches_kshell_jun45_snt(nucleus):
+    """Catalogue ``f5pg9``/``jun45`` (OXBASH, (58/A)^0.3) against KSHELL's distributed jun45.snt.
+
+    The .snt scales its two-body elements by (A/58)^-0.3 (method 1) and the catalogue by its
+    header's (58/A)^0.3: the same factor. KSHELL's file prints its elements to 5 decimals, so at
+    A = 58 (factor 1) every element of the .snt is ours rounded to 5 decimals (the pn elements
+    differ from ours by up to 5e-6 MeV, the 60Zn energies by 5e-6 MeV); at any A both sides
+    carry exactly that factor.
+    """
+    a = sum(parse_nucleus(nucleus))
+    space = load_model_space("f5pg9")
+    spec = load_hamiltonian_spec("jun45", "f5pg9")
+    ours = read_interaction(spec, space, a - 56).to_pn()
+    ours58 = read_interaction(spec, space, 2).to_pn()
+    _, theirs = read_snt(SNT / "jun45.snt", a)
+    _, theirs58 = read_snt(SNT / "jun45.snt", 58)
+    factor = (58 / a) ** 0.3
+    o1, o2 = ours.space.orbits, theirs.space.orbits
+    assert [(o.n, o.l, o.j2) for o in o1] == [(o.n, o.l, o.j2) for o in o2]
+    np.testing.assert_array_equal(theirs.spe_p, ours.spe_p)
+    np.testing.assert_array_equal(theirs.spe_n, ours.spe_n)
+    n = len(o1)
+    checked = 0
+    for a_, b, c, d in np.ndindex(n, n, n, n):
+        jlo = max(abs(o1[a_].j2 - o1[b].j2), abs(o1[c].j2 - o1[d].j2)) // 2
+        jhi = min(o1[a_].j2 + o1[b].j2, o1[c].j2 + o1[d].j2) // 2
+        for J in range(jlo, jhi + 1):
+            for get in (
+                lambda x, *k: x.get_like(True, *k),
+                lambda x, *k: x.get_like(False, *k),
+                lambda x, *k: x.get_pn(*k),
+            ):
+                k = (a_, b, c, d, J)
+                v58, t58 = get(ours58, *k), get(theirs58, *k)
+                # the A = 58 tables: KSHELL's elements are ours rounded to 5 decimals
+                assert abs(round(v58, 5) - t58) < 1e-12, (k, v58, t58)
+                # mass scaling: both sides are their A = 58 tables times (58/A)^0.3
+                assert get(ours, *k) == pytest.approx(factor * v58, abs=1e-13)
+                assert get(theirs, *k) == pytest.approx(factor * t58, abs=1e-13)
+                checked += 1
+    assert checked > 1000
+
+
+#: KSHELL cases run on a catalogue file converted by nushell2snt (8 decimals): the catalogue
+#: route (OXBASH reader, mass scaling from the file header) must give KSHELL's energies too.
+#: JJ44B is left out: its header's power 0.30000001 is printed as 0.300000 in the .snt, which
+#: moves its energies by about 1e-8 MeV.
+CATALOGUE = {name: "jun45" for name, rec in RECORDS.items() if rec["snt"] == "jun45_from_int.snt"}
+
+
+@pytest.mark.parametrize("name", sorted(CATALOGUE) or ["none"])
+def test_catalogue_levels_match_kshell(name: str):
+    if name == "none":
+        pytest.skip("no catalogue-route KSHELL data")
+    rec = RECORDS[name]
+    lev = compute_levels(
+        rec["nucleus"],
+        "f5pg9",
+        CATALOGUE[name],
+        nev=len(rec["energies"]),
+        parity=rec["parity"],
+        m2=rec["m2"],
+        solver=SolverOptions(tol=1e-10),
+    )
+    assert lev.basis.dim == rec["dimension"]
+    np.testing.assert_allclose(lev.energies, rec["energies"], atol=KSHELL_TOL, rtol=0)
+    np.testing.assert_array_equal(np.rint(2 * lev.spins).astype(int), rec["jj"])
