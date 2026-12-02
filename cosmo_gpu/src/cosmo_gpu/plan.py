@@ -265,3 +265,45 @@ def min_gpus(
         except ValueError:
             return None
     return None
+
+
+def density_shares(h: TableCounts, j2: TableCounts | None, n_gpus: int) -> RankShares:
+    """Per-rank table bytes and basis share of a density run (``cosmo-gpu density``).
+
+    H's blocks are dealt as for a solve; with J resolution the J^2 tables (``j2``) stay
+    resident beside H's on the same blocks, and no J+ or expectation tables follow.
+    """
+    sizes = np.diff(h.dst.block_offset)
+    if n_gpus == 1:
+        tables = float(h.device_bytes() + (j2.device_bytes() if j2 is not None else 0))
+        return RankShares(1, np.array([tables]), np.array([int(sizes.sum())]))
+    owner = deal_blocks(h.block_cost, n_gpus)
+    tables_r = np.zeros(n_gpus)
+    width = np.zeros(n_gpus, np.int64)
+    for r in range(n_gpus):
+        mine = np.flatnonzero(owner == r)
+        tables_r[r] = h.device_bytes(mine, n_source_chunks=n_gpus)
+        if j2 is not None:
+            tables_r[r] += j2.device_bytes(mine, n_source_chunks=n_gpus)
+        width[r] = int(sizes[mine].sum())
+    return RankShares(n_gpus, tables_r, width, idle_ranks(h.block_cost, n_gpus))
+
+
+def density_peak(
+    lay: RankShares, total: float, block: int, steps: int, reorthogonalize: bool, by_j: bool
+) -> tuple[float, bool]:
+    """Peak device bytes of a density run on the worst rank (with the context), and its fit.
+
+    The run's vectors are ``density_vector_bytes``; a split with idle GPUs never fits.
+    """
+    vec = np.array(
+        [
+            density_vector_bytes(
+                int(w), lay.max_width, block, steps, reorthogonalize, by_j, lay.n_gpus > 1
+            )
+            for w in lay.width
+        ]
+    )
+    need = lay.table_bytes + vec
+    fits = bool(np.all(need <= usable_bytes(total))) and lay.idle == 0
+    return float(need.max()) + CONTEXT_BYTES, fits

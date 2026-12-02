@@ -62,6 +62,8 @@ from cosmo_gpu.operators import (
 from cosmo_gpu.plan import (
     DEVICES_MIB,
     HOST_BUILD_FACTOR,
+    density_peak,
+    density_shares,
     device_total_bytes,
     min_gpus,
     option,
@@ -994,15 +996,19 @@ def _write_density(
 def _cmd_plan(args: argparse.Namespace) -> int:
     """Print, per GPU count, the device memory of the requested setting and a recommendation."""
     gpus: list[int] = args.gpus
+    if args.block is None:
+        args.block = 8 if args.density else 4
     total = args.gpu_mem * 1e9 if args.gpu_mem is not None else device_total_bytes(args.device)
     t0 = time.perf_counter()
     su = _system_for(args, args.nucleus, system=_cosmo_system(args))
     dim, nev = su.basis.dim, min(args.nev, su.basis.dim)
     secs = time.perf_counter() - t0
     print(f"# {args.nucleus}: D = {dim:,} in {su.basis.n_blocks:,} blocks ({secs:.1f} s)")
-    if dim <= DENSE_LIMIT:
+    if dim <= DENSE_LIMIT and not args.density:
         print(f"# D <= {DENSE_LIMIT}: solved densely on the host; nothing to fit")
         return 0
+    if args.density:
+        return _plan_density(args, su, total)
     t0 = time.perf_counter()
     h = hamiltonian_counts(su.basis, su.inter)
     j = jplus_counts(su.basis)
@@ -1059,6 +1065,55 @@ def _cmd_plan(args: argparse.Namespace) -> int:
             f"# {terms}: multi-GPU runs refuse them (the eigenvectors stay sharded); "
             "run on one GPU or without the terms"
         )
+    return 0
+
+
+def _plan_density(args: argparse.Namespace, su: SystemSetup, total: float) -> int:
+    """``plan --density``: the device memory of a density run per GPU count."""
+    dim = su.basis.dim
+    t0 = time.perf_counter()
+    h = hamiltonian_counts(su.basis, su.inter)
+    j2 = hamiltonian_counts(su.basis, j2_interaction(su.space)) if args.by_j else None
+    host = sum(h.nbytes().values()) + (sum(j2.nbytes().values()) if j2 is not None else 0)
+    what = "H and J^2 tables" if j2 is not None else "H tables"
+    print(
+        f"# {what} {host / 1e9:.2f} GB, counted in {time.perf_counter() - t0:.1f} s; every "
+        f"rank builds them on the host: about {HOST_BUILD_FACTOR * host / 1e9:.1f} GB of host "
+        "memory per rank at the build"
+    )
+    label = f"{args.gpu_mem:g} GB" if args.gpu_mem is not None else f"{args.device}"
+    print(
+        f"# per GPU: {label}, {total / 1e9:.1f} GB, of which {usable_bytes(total) / 1e9:.1f} GB "
+        f"usable (CUDA context and a margin of 4 GB + 4% kept free)"
+    )
+    steps = min(args.steps, dim)
+    kept = f", {steps} steps kept (--reorthogonalize)" if args.reorthogonalize else ""
+    by_j = ", split by J" if args.by_j else ""
+    print(f"# requested: density, {args.block} pivots per block{kept}{by_j}")
+    print("#  GPUs  tables/GPU  vector/GPU  peak/GPU  fits  advice")
+    penalty = bool(su.tt or su.jj)
+    need: int | None = None
+    for n in args.gpus:
+        lay = density_shares(h, j2, n)
+        peak, fits = density_peak(lay, total, args.block, steps, args.reorthogonalize, args.by_j)
+        if penalty:
+            advice = "refused: density refuses CoSMo's TT/JJ terms"
+        elif lay.idle:
+            advice = f"{lay.idle} GPU(s) would own no work: use at most {n - lay.idle}"
+        elif fits:
+            advice = "as requested"
+        else:
+            advice = "does not fit: more GPUs or a smaller --block"
+        if fits and need is None:
+            need = n
+        print(
+            f"   {n:4d}  {lay.table_bytes.max() / 1e9:7.2f} GB  {8 * lay.max_width / 1e9:7.2f} GB"
+            f"  {peak / 1e9:6.1f} GB  {'yes' if fits else 'no ':>4}  {advice}"
+        )
+    if need is not None:
+        print(f"# fits on {need} GPU(s) of those planned")
+    else:
+        print("# fits on none of the GPU counts planned: try more (--gpus)")
     return 0
 
 
@@ -1210,7 +1265,15 @@ def _solver_args(p: argparse.ArgumentParser, adv: Group, sizing_only: bool = Fal
             default="auto",
             help="H on the fly from tables on the CPU (auto) or the GPU (gpu)",
         )
-    p.add_argument("--block", type=_positive, default=4, help="Lanczos block size (default 4)")
+    if sizing_only:  # plan: 4 for levels, 8 for --density (as each command's default)
+        p.add_argument(
+            "--block",
+            type=_positive,
+            default=None,
+            help="Lanczos block size (default 4; with --density, pivots per block, default 8)",
+        )
+    else:
+        p.add_argument("--block", type=_positive, default=4, help="Lanczos block size (default 4)")
     if not sizing_only:
         p.add_argument("--tol", type=float, default=1e-8)
     p.add_argument(
@@ -1452,6 +1515,13 @@ def _build_parser() -> argparse.ArgumentParser:
     _cosmo_system_arg(pl)
     _solver_args(pl, adv, sizing_only=True)
     _gpu_args(pl)
+    dens = pl.add_argument_group("density", "plan a density run instead of a levels run")
+    dens.add_argument("--density", action="store_true", help="plan `cosmo-gpu density`")
+    dens.add_argument(
+        "--steps", type=_positive, default=100, help="Lanczos steps (kept with --reorthogonalize)"
+    )
+    dens.add_argument("--by-j", action="store_true", help="the J^2 tables stay resident too")
+    dens.add_argument("--reorthogonalize", action="store_true", help="every Lanczos vector is kept")
 
     about = "Lanczos strength function from the ground state"
     st, adv = command("strength", _cmd_strength, about, None)
