@@ -36,15 +36,20 @@ from cosmo_gpu.one_nucleon import _max_two_m
 from cosmo_gpu.strength import WORK_BLOCKS, lanczos_strengths, project_j
 
 #: A J part whose squared norm is below this share of ``|r|^2 = D`` is an empty J sector
-#: (rounding left by the projection), not a set of levels: it gets no quadrature.
+#: (rounding left by the projection: a relative norm of 1e-9 or less, a share of 1e-18), not
+#: a set of levels: it gets no quadrature. One level holds a share of about 1/D.
 EMPTY_PART = 1e-14
-#: The J parts of a pivot must add back to it to this (relative) accuracy.
-J_SUM_TOL = 1e-8
-#: A J part's recurrence stops at ``beta <= J_PART_BREAKDOWN * max(1, |alpha|)``: a part is
-#: J-pure only to about 1e-11, so once its J's levels are exhausted the next Lanczos vector is
-#: that rounding, and a run that went on would draw Ritz values of other J from it (where it
-#: stops would then depend on rounding: CPU, GPU, rank count).
-J_PART_BREAKDOWN = 1e-8
+#: The J parts of a pivot must add back to it to this relative RMS. Projected in Leja order
+#: they do to 2e-12 (22Na, 2J = 0..22), 2e-11 (28Si, 0..28), 5e-10 (46Ti, 0..32) and 7e-10
+#: (47V, 1..37); lowest J' first, to 3.5e-8 and 2.4e-7 in fp. A J left out of the range
+#: leaves its share, about sqrt(levels / D) >= 1e-5 for D up to 1e10: far above this.
+J_SUM_TOL = 1e-6
+#: A J part's recurrence stops at ``beta <= J_PART_BREAKDOWN * max(1, |alpha|)``. A part is
+#: J-pure only to rounding (``|J^2 p - J(J+1) p| / |p|`` about 1e-10 to 1e-8 in sd and up to
+#: 6e-7 for the smallest parts in fp, in Leja order), so once its J's levels are exhausted the
+#: next Lanczos vector is that rounding, and a run that went on would draw Ritz values of
+#: other J from it (where it stops would then depend on rounding: CPU, GPU, rank count).
+J_PART_BREAKDOWN = 1e-6
 
 
 @dataclass(frozen=True)
@@ -105,15 +110,16 @@ def stochastic_quadrature(
     copies share the state's weight, so the quadrature keeps its moments.
 
     ``j_projection = (j2_matvec, (2J_min, 2J_max))`` splits each pivot into its parts of every
-    2J from 2J_min to 2J_max (``strength.project_j``; 2J_min = |2M|, 2J_max at least the
-    basis's largest 2M) and returns one quadrature per pivot and nonempty part, sorted by
-    pivot then 2J.
+    2J from 2J_min to 2J_max (``strength.project_j`` in Leja order; 2J_min = |2M|, 2J_max at
+    least the basis's largest 2M) and returns one quadrature per pivot and nonempty part,
+    sorted by pivot then 2J.
 
     Raises
     ------
     ValueError
-        If the J parts of a pivot do not add back to it (to ``J_SUM_TOL``): the 2J range
-        misses a J the basis holds, or ``j2_matvec`` is not J^2.
+        If the J parts of a pivot do not add back to it (to ``J_SUM_TOL``): rounding in the
+        projection (Leja-ordered, ``strength.project_j``), the 2J range misses a J the basis
+        holds, or ``j2_matvec`` is not J^2.
     """
     out: list[Quadrature] = []
     for b0 in range(0, n_pivots, block):
@@ -129,28 +135,30 @@ def stochastic_quadrature(
         j2_matvec, (j2_min, j2_max) = j_projection
         total = backend.zeros(k, dim)
         for two_j in range(j2_min, j2_max + 1, 2):
-            part = project_j(j2_matvec, pivots, two_j, (j2_min, j2_max), backend)
+            part = project_j(j2_matvec, pivots, two_j, (j2_min, j2_max), backend, leja=True)
             backend.subtract_combine(total, -np.eye(k), part)
             norm2 = np.diag(backend.inner(part, part))
             keep = np.flatnonzero(norm2 > EMPTY_PART * dim)
             if not len(keep):
                 continue
-            rows = part if len(keep) == k else part[keep]
+            # every row runs (an empty one's result is dropped): selecting rows would copy
+            # the block while ``part`` is alive, one block more than ``density_blocks``
             runs = lanczos_strengths(
-                matvec, rows, n_steps, backend, reorthogonalize, J_PART_BREAKDOWN
+                matvec, part, n_steps, backend, reorthogonalize, J_PART_BREAKDOWN
             )
             out += [
-                Quadrature(b0 + int(i), two_j, s.energies, s.weights, s.residuals)
-                for i, s in zip(keep, runs, strict=True)
+                Quadrature(b0 + int(i), two_j, runs[i].energies, runs[i].weights, runs[i].residuals)
+                for i in keep
             ]
-            del part, rows
+            del part
         backend.subtract_combine(total, np.eye(k), pivots)  # total - pivots
         err = np.sqrt(np.maximum(np.diag(backend.inner(total, total)), 0.0) / dim)
         if np.any(err > J_SUM_TOL):
             p = b0 + int(np.argmax(err))
             msg = (
-                f"the J parts of pivot {p} leave {float(err.max()):.2e} of it: the 2J range "
-                f"{j2_min}..{j2_max} misses a J of the basis"
+                f"the J parts of pivot {p} miss it by {float(err.max()):.2e} (relative RMS, "
+                f"tolerance {J_SUM_TOL:g}): rounding in the projection over the 2J range "
+                f"{j2_min}..{j2_max}, or a J of the basis outside that range"
             )
             raise ValueError(msg)
     out.sort(key=lambda q: (q.pivot, -1 if q.two_j is None else q.two_j))
@@ -166,12 +174,21 @@ def density_blocks(by_j: bool) -> int:
     return WORK_BLOCKS + 1 + (2 if by_j else 0)
 
 
-def _by_pivot(quads: Sequence[Quadrature]) -> list[list[Quadrature]]:
-    """Quadratures of pivots 0 .. R - 1 (R: one past the largest pivot), grouped by pivot.
+def _by_pivot(quads: Sequence[Quadrature], n_pivots: int) -> list[list[Quadrature]]:
+    """Quadratures of pivots 0 .. ``n_pivots`` - 1 grouped by pivot.
 
-    A pivot without any (a J part that is empty) counts with zero weight.
+    A pivot without any (a J part that is empty) counts with zero weight, so ``n_pivots``
+    must be the run's R (``density_meta.json``: ``pivots``), not inferred from the rows.
+
+    Raises
+    ------
+    ValueError
+        If a quadrature's pivot is not below ``n_pivots``.
     """
-    groups: list[list[Quadrature]] = [[] for _ in range(1 + max(q.pivot for q in quads))]
+    if any(not 0 <= q.pivot < n_pivots for q in quads):
+        msg = f"a quadrature's pivot is outside 0..{n_pivots - 1}: is n_pivots the run's R?"
+        raise ValueError(msg)
+    groups: list[list[Quadrature]] = [[] for _ in range(n_pivots)]
     for q in quads:
         groups[q.pivot].append(q)
     return groups
@@ -186,13 +203,18 @@ def _mean_error(per_pivot: NDArray[np.float64]) -> tuple[NDArray[np.float64], ND
 
 
 def cumulative(
-    quads: Sequence[Quadrature], energies: NDArray[np.float64], width: float = 0.0
+    quads: Sequence[Quadrature],
+    energies: NDArray[np.float64],
+    width: float = 0.0,
+    *,
+    n_pivots: int,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Estimated number of levels below each energy, and its standard error.
 
     ``N(E) = (1/R) sum_r sum_k w_rk Phi((E - theta_rk) / width)`` with the normal CDF
-    ``Phi`` (``width`` 0: a step, counting theta_rk <= E); the parts of one pivot are summed
-    (pass the quadratures of one 2J for ``N_J``), and the error is the spread over pivots
+    ``Phi`` (``width`` 0: a step, counting theta_rk <= E) over the run's ``n_pivots`` = R; the
+    parts of one pivot are summed (pass the quadratures of one 2J for ``N_J``: a pivot with no
+    part in that J counts as zero), and the error is the spread over pivots
     over sqrt(R). The step is exact only where the Ritz values are converged states: in the
     dense part of the spectrum one quadrature node stands for about D/N levels, and its
     position biases the step's count by up to that much for every pivot alike. A ``width``
@@ -200,7 +222,7 @@ def cumulative(
     """
     e = np.asarray(energies, dtype=np.float64)
     rows = []
-    for qs in _by_pivot(quads):
+    for qs in _by_pivot(quads, n_pivots):
         n = np.zeros(len(e))
         for q in qs:
             if width > 0.0:
@@ -215,17 +237,18 @@ def cumulative(
 
 
 def smooth(
-    quads: Sequence[Quadrature], energies: NDArray[np.float64], width: float
+    quads: Sequence[Quadrature], energies: NDArray[np.float64], width: float, *, n_pivots: int
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Gaussian-folded density (levels per MeV) at each energy, and its standard error.
 
     ``rho(E) = (1/R) sum_r sum_k w_rk G(E - theta_rk)`` with a normalized Gaussian of standard
-    deviation ``width`` (MeV), which should exceed the Ritz spacing (spectral width / N).
+    deviation ``width`` (MeV), which should exceed the Ritz spacing (spectral width / N), over
+    the run's ``n_pivots`` = R (as ``cumulative``).
     """
     e = np.asarray(energies, dtype=np.float64)
     norm = 1.0 / (width * np.sqrt(2.0 * np.pi))
     rows = []
-    for qs in _by_pivot(quads):
+    for qs in _by_pivot(quads, n_pivots):
         rho = np.zeros(len(e))
         for q in qs:
             x = (e[:, None] - q.energies[None, :]) / width

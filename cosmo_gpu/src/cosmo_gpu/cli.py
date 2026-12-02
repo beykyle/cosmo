@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import sys
 import time
 from collections.abc import Callable
@@ -894,6 +895,7 @@ def _cmd_density(args: argparse.Namespace) -> int:
         raise ValueError(msg)
     su = _system_for(args, args.nucleus)
     _no_penalty_terms(su, "density")
+    _check_writable(out, rank)  # before any table is built
     b = su.basis
     j_range = basis_j2_range(b) if args.by_j else None
     t: dict[str, float] = {}
@@ -954,6 +956,27 @@ def _cmd_density(args: argparse.Namespace) -> int:
     rows = sum(len(q.energies) for q in quads)
     print(f"# wrote {out / CSV_NAME} ({rows} rows) and {out / META_NAME}")
     return 0
+
+
+def _check_writable(out: Path, rank: int) -> None:
+    """Create ``out`` and write and remove a probe file there, before any computation.
+
+    Every rank checks (its own probe), so a directory that cannot be written fails at once on
+    all of them, not after a long run when rank 0 writes.
+
+    Raises
+    ------
+    ValueError
+        If ``out`` cannot be created (an existing file, say) or written.
+    """
+    probe = out / f".density-probe-{os.getpid()}-{rank}"
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        probe.write_text("")
+        probe.unlink()
+    except OSError as err:
+        msg = f"--out {out} is not a writable directory: {err}"
+        raise ValueError(msg) from err
 
 
 def _write_density(

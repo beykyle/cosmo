@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 from scipy import special
 
+from cosmo_gpu.angular import jj
 from cosmo_gpu.backend import NumpyBackend
 from cosmo_gpu.center_of_mass import j2_interaction
 from cosmo_gpu.distributed import DistributedBackend, Layout, dealt_order, permute_tables
@@ -29,6 +30,7 @@ from cosmo_gpu.level_density import (
 )
 from cosmo_gpu.onthefly import OnTheFlyOperator
 from cosmo_gpu.operator_tables import hamiltonian_tables
+from cosmo_gpu.strength import project_j
 
 from .reference_spectroscopy import Spectrum, all_states
 from .systems import build_system, dist_h, run_ranks
@@ -135,10 +137,10 @@ def test_counts_agree_with_the_exact_levels(nucleus: str, steps: int):
     ex = _exact(nucleus)
     grid = _grid(ex)
     quads = _run(nucleus, n_pivots=32, n_steps=steps)
-    n, err = cumulative(quads, grid, WIDTH)
+    n, err = cumulative(quads, grid, WIDTH, n_pivots=32)
     want = _folded_count(ex.energies, grid)
     assert np.all(np.abs(n - want) <= 4.0 * err + 1e-6 * want), (n, want, err)
-    rho, rho_err = smooth(quads, grid, WIDTH)
+    rho, rho_err = smooth(quads, grid, WIDTH, n_pivots=32)
     x = (grid[:, None] - ex.energies[None, :]) / WIDTH
     rho_want = np.exp(-0.5 * x**2).sum(axis=1) / (WIDTH * np.sqrt(2.0 * np.pi))
     assert np.all(np.abs(rho - rho_want) <= 4.0 * rho_err + 1e-6 * rho_want)
@@ -153,7 +155,7 @@ def test_error_shrinks_as_one_over_sqrt_r():
     groups = [[q for q in quads if q.pivot // 8 == g] for g in range(16)]
     means = np.array([_group_mean(g, grid) for g in groups])
     spread8 = means.std(axis=0, ddof=1)
-    n128, err128 = cumulative(quads, grid, WIDTH)
+    n128, err128 = cumulative(quads, grid, WIDTH, n_pivots=128)
     ratio = float(np.mean(spread8) / np.mean(err128))
     assert 2.8 < ratio < 5.5, ratio
     want = _folded_count(ex.energies, grid)
@@ -166,7 +168,7 @@ def _group_mean(group: list[Quadrature], grid: np.ndarray) -> np.ndarray:
     renum = [
         Quadrature(q.pivot - first, q.two_j, q.energies, q.weights, q.residuals) for q in group
     ]
-    return cumulative(renum, grid, WIDTH)[0]
+    return cumulative(renum, grid, WIDTH, n_pivots=8)[0]
 
 
 def test_same_seed_is_bitwise_reproducible():
@@ -216,7 +218,7 @@ def test_density_per_j_agrees_with_the_exact_counts(nucleus: str):
         for q in mine:
             share[q.pivot] += q.weights.sum()
         assert abs(share.mean() - len(levels)) <= 4.0 * share.std(ddof=1) / np.sqrt(32) + 1e-6
-        n, err = cumulative(mine, grid, WIDTH)
+        n, err = cumulative(mine, grid, WIDTH, n_pivots=32)
         want = _folded_count(levels, grid)
         assert np.all(np.abs(n - want) <= 4.0 * err + 1e-6 * (1 + want)), (j2, n, want, err)
 
@@ -239,7 +241,7 @@ def test_24mg_low_energy_count_agrees_with_block_lanczos():
     quads = stochastic_quadrature(
         h, s.basis.dim, n_pivots=32, n_steps=200, backend=NumpyBackend(), seed=5
     )
-    n, err = cumulative(quads, grid, WIDTH)
+    n, err = cumulative(quads, grid, WIDTH, n_pivots=32)
     want = _folded_count(e, grid)
     assert np.all(np.abs(n - want) <= 4.0 * err + 1e-6 * (1 + want)), (n, want, err)
 
@@ -298,6 +300,126 @@ def test_thread_ranks_equal_one_device(n_ranks: int, by_j: bool):
                 assert mom[0] == pytest.approx(mom[1], rel=1e-11, abs=1e-12 * s.basis.dim)
         grid = np.linspace(-40.0, 0.0, 9)
         for j2 in {q.two_j for q in single}:
-            got_n = cumulative([q for q in quads if q.two_j == j2], grid, WIDTH)[0]
-            ref_n = cumulative([q for q in single if q.two_j == j2], grid, WIDTH)[0]
+            got_n = cumulative([q for q in quads if q.two_j == j2], grid, WIDTH, n_pivots=5)[0]
+            ref_n = cumulative([q for q in single if q.two_j == j2], grid, WIDTH, n_pivots=5)[0]
             np.testing.assert_allclose(got_n, ref_n, rtol=0, atol=1e-2)
+
+
+# ---- review fixes ------------------------------------------------------------------------------
+
+
+def test_leja_order_starts_farthest_and_is_a_permutation():
+    from cosmo_gpu.strength import leja_order
+
+    nodes = [jj(o) for o in range(0, 33, 2) if o != 8]
+    seq = leja_order(nodes, jj(8))
+    assert sorted(seq) == list(range(len(nodes)))
+    assert nodes[seq[0]] == max(nodes)  # the farthest from J(J+1) = 20
+
+
+@cache
+def _fp_ops(nucleus: str):
+    s = build_system(nucleus, "fp", "gx1a")
+    j2 = OnTheFlyOperator(hamiltonian_tables(s.basis, j2_interaction(s.space))).matvec
+    return s, j2
+
+
+def test_j_parts_sum_to_the_pivot_over_a_wide_j_range():
+    """46Ti fp (2J = 0..32): lowest-J'-first projection leaves 3.5e-8 of the pivot, which the
+    run refused; in Leja order the parts add back to it to 1e-9, and parts above the basis's
+    largest J (a range widened by 2 J values) are rounding only and are dropped."""
+    s, j2 = _fp_ops("46Ti")
+    lo, hi = basis_j2_range(s.basis)
+    assert (lo, hi) == (0, 32)
+    P = rademacher_pivots(0, 2, s.basis.dim, 0, NumpyBackend())
+    for leja, worst in ((True, 1e-9), (False, None)):
+        total = sum(
+            project_j(j2, P, tj, (lo, hi), NumpyBackend(), leja=leja) for tj in range(lo, hi + 1, 2)
+        )
+        err = float(np.max(np.sqrt(((total - P) ** 2).sum(axis=1) / s.basis.dim)))
+        if worst is not None:
+            assert err < worst
+        else:
+            assert err > 1e-8  # the old order, for the record
+    h = OnTheFlyOperator(hamiltonian_tables(s.basis, s.inter)).matvec
+    quads = stochastic_quadrature(
+        h,
+        s.basis.dim,
+        n_pivots=2,
+        n_steps=5,
+        backend=NumpyBackend(),
+        j_projection=(j2, (lo, hi + 4)),
+    )
+    assert {q.two_j for q in quads} == set(range(lo, hi + 1, 2))
+    for p in range(2):
+        w = sum(q.weights.sum() for q in quads if q.pivot == p)
+        assert w == pytest.approx(s.basis.dim, rel=1e-9)
+
+
+def test_density_by_j_runs_in_the_fp_shell(tmp_path):
+    """The reviewer's refused command: ``density 46Ti fp gx1a --by-j``."""
+    from cosmo_gpu.cli import main
+
+    out = tmp_path / "o46"
+    argv = ["density", "46Ti", "fp", "gx1a", "--out", str(out), "--pivots", "2", "--steps", "10"]
+    assert main([*argv, "--by-j"]) == 0
+    assert (out / "density_quadrature.csv").exists()
+
+
+def test_helpers_take_the_pivot_count():
+    """A J with no part in the last pivot: R comes from the caller, not the largest index."""
+    one = Quadrature(0, 4, np.array([0.0]), np.array([2.0]), np.zeros(1))
+    n, _ = cumulative([one], np.array([1.0]), n_pivots=2)
+    assert n[0] == pytest.approx(1.0)  # (2 + 0) / 2
+    rho, _ = smooth([one], np.array([0.0]), 1.0, n_pivots=4)
+    assert rho[0] == pytest.approx(2.0 / np.sqrt(2.0 * np.pi) / 4)
+    with pytest.raises(ValueError, match="outside 0..0"):
+        cumulative(
+            [Quadrature(1, 4, one.energies, one.weights, one.residuals)], np.zeros(1), n_pivots=1
+        )
+
+
+class _Tight(NumpyBackend):
+    """A host backend that reports little free memory (one rank's GPU nearly full)."""
+
+    def free_bytes(self) -> int:
+        return 10**6
+
+
+def test_memory_refusal_is_collective():
+    """--reorthogonalize with one rank short of memory: every rank raises MemoryError (each
+    rank's own free memory would make that rank alone raise and the others wait forever)."""
+    from .threadcomm import ThreadGroup
+
+    s, _, _ = _ops("20Ne")
+    th = hamiltonian_tables(s.basis, s.inter)
+    order, bounds = dealt_order(th, 2)
+    tp = permute_tables(th, order)
+    layout = Layout(bounds, tp.dst.block_offset)
+    lock = threading.Lock()
+    group = ThreadGroup(2)
+    group.barrier = threading.Barrier(2, timeout=60)  # a hang fails instead of blocking
+    seen: list[object] = [None, None]
+
+    def rank(r: int) -> None:
+        comm = group.comm(r)
+        local = _Tight() if r == 1 else NumpyBackend()
+        backend = DistributedBackend(local, comm, layout, s.basis.block_offset, order)
+        try:
+            stochastic_quadrature(
+                dist_h(tp, comm, lock, layout),
+                s.basis.dim,
+                n_pivots=2,
+                n_steps=300,
+                backend=backend,
+                reorthogonalize=True,
+            )
+        except BaseException as e:
+            seen[r] = e
+
+    threads = [threading.Thread(target=rank, args=(r,)) for r in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert all(isinstance(e, MemoryError) for e in seen), seen

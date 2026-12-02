@@ -797,4 +797,15 @@ def test_density_runs_on_several_tasks(monkeypatch, tmp_path: Path):
     assert len(_density_csv(tmp_path / "b")) == 10
     monkeypatch.setenv("SLURM_PROCID", "1")  # another rank writes nothing
     assert main([*argv, "--out", str(tmp_path / "c"), "--matvec", "gpu"]) == 0
-    assert not (tmp_path / "c").exists()
+    assert list((tmp_path / "c").iterdir()) == []  # checked writable, nothing written
+
+
+def test_density_out_must_be_a_writable_directory(tmp_path: Path, capsys):
+    """--out naming an existing file fails before any table is built (exit 2)."""
+    target = tmp_path / "file"
+    target.write_text("x")
+    with pytest.raises(SystemExit) as e:
+        main(["density", "20Ne", "sd", "usdb", "--out", str(target), "--pivots", "1"])
+    assert e.value.code == 2
+    assert "is not a writable directory" in capsys.readouterr().err
+    assert target.read_text() == "x"

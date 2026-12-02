@@ -417,6 +417,13 @@ def density_distributed(
     the built-basis positions of each rank's blocks, so they are the vectors of a one-GPU run
     for any rank count. With ``by_j`` the J^2 tables share H's layout. Returns the
     quadratures (identical on every rank) and the timings.
+
+    Every decision inside the run comes from collective data (allreduced norms and Lanczos
+    coefficients; the memory check of ``--reorthogonalize`` from the minimum free memory over
+    ranks, ``DistributedBackend.free_bytes``), so a refusal raises on every rank together.
+    ``guarded`` around the run only reports a failure that happens before its collectives;
+    a rank failing midway (a device error) can leave the others waiting until Slurm ends the
+    step (``srun --kill-on-bad-exit=1``).
     """
     comm = comm or init_nccl()
     faulthandler.register(signal.SIGUSR1, all_threads=True)
