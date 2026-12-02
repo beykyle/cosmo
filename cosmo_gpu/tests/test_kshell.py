@@ -147,6 +147,67 @@ def test_isospin_to_pn_matches_kshell_conversion(nucleus, space, ham, snt):
     _assert_equivalent(ours, theirs)
 
 
+@pytest.mark.parametrize(
+    ("nucleus", "space", "ham", "snt"),
+    [
+        ("24Mg", "sdpn", "usdbpn", "usdbpn_from_int.snt"),  # mass factor (18/24)^0.3
+        ("18O", "sdpn", "usdbpn", "usdbpn_from_int.snt"),
+        ("62Ni", "jj44pn", "jj44pna", "jj44pna_from_int.snt"),  # pp and nn only
+        ("64Ge", "jj44pn", "jj44bpn", "jj44bpn_from_int.snt"),
+        ("104Sn", "jj55pn", "sn100pn", "sn100pn_A104.snt"),  # four files, nn scaled by 0.9
+        ("110Te", "jj55pn", "sn100pn", "sn100pn_A104.snt"),  # no mass dependence
+    ],
+)
+def test_pn_reader_matches_kshell_conversion(nucleus, space, ham, snt):
+    """Every m-scheme element of a pn OXBASH Hamiltonian equals the nushell2snt route (1e-12).
+
+    The .snt files were converted by nushell2snt.py printing 17 digits (make_snt.py).
+    """
+    from cosmo_gpu.interaction import read_pn_interaction, to_mscheme
+    from cosmo_gpu.modelspace import load_hamiltonian_spec, load_model_space
+
+    from .test_interaction_pn import mscheme_difference
+
+    path = SNT / snt
+    if not path.exists():
+        pytest.skip(f"{snt} not generated yet")
+    Z, N = parse_nucleus(nucleus)
+    ours_space = load_model_space(space)
+    n_valence = Z + N - ours_space.core_z - ours_space.core_n
+    ours = read_pn_interaction(load_hamiltonian_spec(ham, space), ours_space, n_valence)
+    theirs_space, theirs = read_snt(path, Z + N)
+    assert [(o.n, o.l, o.j2) for o in theirs_space.orbits] == [
+        (o.n, o.l, o.j2) for o in ours_space.orbits
+    ]
+    worst = mscheme_difference(to_mscheme(ours), to_mscheme(theirs))
+    assert max(worst.values()) < 1e-12, worst
+
+
+#: KSHELL cases on a .snt converted from a pn OXBASH Hamiltonian: (space, Hamiltonian)
+PN_CASES = {"60Zn_jj44bpn": ("jj44pn", "jj44bpn"), "104Te_sn100pn": ("jj55pn", "sn100pn")}
+
+
+@pytest.mark.parametrize("name", sorted(PN_CASES))
+def test_pn_reader_levels_match_kshell(name):
+    """The catalogue names (our pn reader) give KSHELL's energies on the converted .snt."""
+    if name not in RECORDS:
+        pytest.skip(f"no KSHELL record {name}")
+    rec = RECORDS[name]
+    space, ham = PN_CASES[name]
+    lev = compute_levels(
+        rec["nucleus"],
+        space,
+        ham,
+        nev=len(rec["energies"]),
+        parity=rec["parity"],
+        m2=rec["m2"],
+        solver=SolverOptions(tol=1e-10),
+    )
+    assert lev.basis.dim == rec["dimension"]
+    np.testing.assert_allclose(lev.energies, rec["energies"], atol=KSHELL_TOL, rtol=0)
+    np.testing.assert_array_equal(np.rint(2 * lev.spins).astype(int), rec["jj"])
+
+
 TRANSIT = {k: r for k, r in RECORDS.items() if isinstance(r.get("transit"), dict)}
 
 

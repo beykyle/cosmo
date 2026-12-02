@@ -2,7 +2,10 @@
 
 Angular momenta are stored doubled (``j2 = 2j``, ``m2 = 2m``) so that every quantity is an
 integer. Orbits keep CoSMo's 1-based ``index``, which is the label used in OXBASH ``.int``
-files. Both species share the same orbit list (``type="pn"`` valence spaces).
+files. Both species share the same orbit list: in ``type="pn"`` valence spaces the label is
+the same for both; in proton-neutron spaces (``type="p"`` and ``type="n"`` orbitals, labelled
+protons first and then neutrons) whose two orbit sets coincide, the proton label is the orbit's
+``index`` and ``ModelSpace.neutron_labels`` holds the neutron label of each orbit.
 
 M-orbit ``k`` of a species is bit ``k`` of a determinant. M-orbits are ordered by orbit (in
 file order) and, within an orbit, by ascending ``m``.
@@ -66,11 +69,24 @@ class ModelSpace:
     orbits: tuple[Orbit, ...]
     core_z: int
     core_n: int
+    #: Neutron label of each orbit (in ``orbits`` order) in a proton-neutron space, whose
+    #: OXBASH files label protons and neutrons separately; empty for an isospin space.
+    neutron_labels: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         if self.n_morbits > MAX_MORBITS:
             msg = f"{self.name}: {self.n_morbits} m-orbits per species exceeds {MAX_MORBITS}"
             raise ValueError(msg)
+        if self.neutron_labels and len(self.neutron_labels) != self.n_orbits:
+            msg = (
+                f"{self.name}: {len(self.neutron_labels)} neutron labels for {self.n_orbits} orbits"
+            )
+            raise ValueError(msg)
+
+    @property
+    def proton_neutron(self) -> bool:
+        """True for a proton-neutron space (separate proton and neutron labels)."""
+        return bool(self.neutron_labels)
 
     @property
     def n_orbits(self) -> int:
@@ -109,12 +125,24 @@ class ModelSpace:
     def orbit_position(self, cosmo_index: int) -> int:
         """Map a CoSMo / OXBASH 1-based orbit label to its position in ``orbits``.
 
+        In a proton-neutron space both the proton and the neutron label of an orbit map to it.
         Raises ``ValueError`` for a label the space does not have.
+        """
+        return self.label_species(cosmo_index)[1]
+
+    def label_species(self, cosmo_index: int) -> tuple[bool, int]:
+        """Map an orbit label to (proton label, position in ``orbits``).
+
+        The first item is True for a proton label of a proton-neutron space and for every label
+        of an isospin space. Raises ``ValueError`` for a label the space does not have.
         """
         for i, o in enumerate(self.orbits):
             if o.index == cosmo_index:
-                return i
-        labels = sorted(o.index for o in self.orbits)
+                return True, i
+        for i, label in enumerate(self.neutron_labels):
+            if label == cosmo_index:
+                return False, i
+        labels = sorted([o.index for o in self.orbits] + list(self.neutron_labels))
         msg = f"orbit label {cosmo_index} is not in model space {self.name} (labels {labels})"
         raise ValueError(msg)
 
@@ -129,7 +157,7 @@ class InteractionFile:
 
 
 #: Interaction files that are the center-of-mass operator O (``center_of_mass``), by stem.
-CM_FILES = ("com", "spsdpfcm", "psdcm", "sdpfcm", "sdf7p3cm")
+CM_FILES = ("com", "spsdpfcm", "psdcm", "sdpfcm", "sdf7p3cm", "psdcmpn", "sdpfcmpn")
 
 
 @dataclass(frozen=True)
@@ -149,7 +177,8 @@ class HamiltonianSpec:
 
         Either the ``Lawson`` attribute or a center-of-mass file added with a scale (``CM_FILES``:
         psdpf's ``com.int``, the Strasbourg 4He-core operator, and the catalogue's
-        ``spsdpfcm``, ``psdcm``, ``sdpfcm`` and ``sdf7p3cm``; each equals
+        ``spsdpfcm``, ``psdcm``, ``sdpfcm``, ``sdf7p3cm`` and the proton-neutron ``psdcmpn``
+        and ``sdpfcmpn``; each equals
         ``center_of_mass.cm_interaction`` to its printed digits, tested).
         """
         files = sum(f.tbme_scale for f in self.files if f.path.stem.lower() in CM_FILES)
@@ -200,18 +229,28 @@ def spin2(text: str) -> int:
 
 
 def parse_valence_space(vs: ET.Element) -> ModelSpace:
-    """Build a ``ModelSpace`` from a ``<valencespace>`` element (``int.xml`` or a system XML)."""
+    """Build a ``ModelSpace`` from a ``<valencespace>`` element (``int.xml`` or a system XML).
+
+    Orbitals are ``type="pn"`` (one label for both species), or ``type="p"`` and ``type="n"``
+    (a proton-neutron space). The proton and neutron orbits of a proton-neutron space must have
+    the same (n, l, j) set: they are merged into the shared orbit list, in proton order, with
+    the proton labels as ``index`` and the neutron labels in ``neutron_labels``.
+
+    Raises ``NotImplementedError`` for different proton and neutron orbit sets or a mix of
+    ``pn`` with ``p``/``n`` orbitals.
+    """
     name = vs.get("name", "")
     core = vs.find("core")
     if core is None:
         msg = f"valence space {name} has no core"
         raise ValueError(msg)
-    orbits = []
+    by_type: dict[str, list[Orbit]] = {"pn": [], "p": [], "n": []}
     for o in vs.findall("orbital"):
-        if o.get("type", "pn") != "pn":
-            msg = f"valence space {name}: only type='pn' orbitals are supported"
-            raise NotImplementedError(msg)
-        orbits.append(
+        kind = o.get("type", "pn")
+        if kind not in by_type:
+            msg = f"valence space {name}: orbital type {kind!r} is not one of pn, p, n"
+            raise ValueError(msg)
+        by_type[kind].append(
             Orbit(
                 name=o.get("name", ""),
                 n=int(o.get("n", "0")),
@@ -220,11 +259,48 @@ def parse_valence_space(vs: ET.Element) -> ModelSpace:
                 index=int(o.get("index", "0")),
             )
         )
+    core_z, core_n = int(core.get("Z", "0")), int(core.get("N", "0"))
+    protons, neutrons = by_type["p"], by_type["n"]
+    if not (protons or neutrons):
+        return ModelSpace(name=name, orbits=tuple(by_type["pn"]), core_z=core_z, core_n=core_n)
+    if by_type["pn"]:
+        msg = f"valence space {name}: type='pn' orbitals mixed with type='p'/'n' ones"
+        raise NotImplementedError(msg)
+    return _merge_proton_neutron(name, protons, neutrons, core_z, core_n)
+
+
+def _merge_proton_neutron(
+    name: str, protons: list[Orbit], neutrons: list[Orbit], core_z: int, core_n: int
+) -> ModelSpace:
+    """One shared orbit list from coinciding proton and neutron orbits (see above)."""
+
+    def nlj(o: Orbit) -> tuple[int, int, int]:
+        return o.n, o.l, o.j2
+
+    def names(orbits: list[Orbit]) -> str:
+        return " ".join(orbit_name(*nlj(o)) for o in orbits)
+
+    p_set, n_set = [nlj(o) for o in protons], [nlj(o) for o in neutrons]
+    if sorted(p_set) != sorted(n_set) or len(set(p_set)) != len(p_set):
+        msg = (
+            f"valence space {name}: separate proton and neutron orbit sets are not supported "
+            f"yet (protons: {names(protons)}; neutrons: {names(neutrons)})"
+        )
+        raise NotImplementedError(msg)
+    labels = [o.index for o in protons + neutrons]
+    if len(set(labels)) != len(labels):
+        msg = f"valence space {name}: repeated orbital index in {sorted(labels)}"
+        raise ValueError(msg)
+    neutron_label = {nlj(o): o.index for o in neutrons}
+    orbits = tuple(
+        Orbit(name=orbit_name(*nlj(o)), n=o.n, l=o.l, j2=o.j2, index=o.index) for o in protons
+    )
     return ModelSpace(
         name=name,
-        orbits=tuple(orbits),
-        core_z=int(core.get("Z", "0")),
-        core_n=int(core.get("N", "0")),
+        orbits=orbits,
+        core_z=core_z,
+        core_n=core_n,
+        neutron_labels=tuple(neutron_label[nlj(o)] for o in protons),
     )
 
 
