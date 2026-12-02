@@ -174,3 +174,47 @@ def test_plan_says_multi_gpu_refuses_tt_jj(capsys: pytest.CaptureFixture[str]):
     out = capsys.readouterr().out
     assert "refuse" not in out
     assert out.count("as requested") == 2
+
+
+def test_density_plan_counts_h_and_j2_tables():
+    """Density: H (and with J resolution J^2) tables resident together, vectors by formula."""
+    from cosmo_gpu.center_of_mass import j2_interaction
+    from cosmo_gpu.level_density import density_blocks
+    from cosmo_gpu.plan import density_peak, density_shares, density_vector_bytes
+
+    su = setup_system("33Al", "spsdpf", "fsu9", parity=-1, hw=(1, 1))
+    h = hamiltonian_counts(su.basis, su.inter)
+    j2 = hamiltonian_counts(su.basis, j2_interaction(su.space))
+    one = density_shares(h, None, 1)
+    assert one.table_bytes[0] == h.device_bytes()
+    both = density_shares(h, j2, 1)
+    assert both.table_bytes[0] == h.device_bytes() + j2.device_bytes()
+    four = density_shares(h, j2, 4)
+    assert four.width.sum() == su.basis.dim
+    assert four.table_bytes.max() < both.table_bytes[0]
+    d = su.basis.dim
+    assert (
+        density_vector_bytes(d, d, 8, 100, False, False, False) == 8 * density_blocks(False) * 8 * d
+    )
+    kept = density_vector_bytes(d, d, 8, 100, True, True, False)
+    assert kept == (density_blocks(True) + 100) * 8 * 8 * d
+    peak, fits = density_peak(one, 80e9, 8, 100, False, False)
+    assert fits
+    assert peak > one.table_bytes[0]
+    assert not density_peak(one, 80e9, 8, 10**6, True, False)[1]
+
+
+def test_plan_density_command(capsys: pytest.CaptureFixture[str]):
+    argv = ["plan", "33Al", "spsdpf", "fsu9", "--parity", "-1", "--hw", "1:1", "--gpus", "1,2"]
+    assert main([*argv, "--density", "--by-j"]) == 0
+    out = capsys.readouterr().out
+    assert "# H and J^2 tables" in out
+    assert "# requested: density, 8 pivots per block, split by J" in out
+    assert "as requested" in out
+    assert main([*argv, "--density", "--reorthogonalize", "--steps", "300", "--block", "2"]) == 0
+    out = capsys.readouterr().out
+    assert "# requested: density, 2 pivots per block, 300 steps kept (--reorthogonalize)" in out
+    assert (
+        main([*argv, "--density", "--gpu-mem", "5", "--reorthogonalize", "--steps", "20000"]) == 0
+    )
+    assert "does not fit" in capsys.readouterr().out
