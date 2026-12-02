@@ -27,7 +27,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from cosmo_gpu.backend import Array, as_host
-from cosmo_gpu.basis import MBasis
+from cosmo_gpu.basis import MBasis, full_species
 from cosmo_gpu.distributed import (
     Comm,
     Layout,
@@ -97,8 +97,10 @@ def run_fingerprint(
         settings = [opts.tol, opts.criterion, opts.n_keep, None, []]
         h.update(json.dumps(settings).encode())
     arrays: list[NDArray[np.generic]] = [
-        basis.protons.dets,  # determinant order: the coordinates of the saved vectors
-        basis.neutrons.dets,
+        # determinant order, the coordinates of the saved vectors: every sub-block's, as when
+        # species bases held them all, so earlier runs' fingerprints stay the same
+        full_species(basis.space, basis.protons).dets,
+        full_species(basis.space, basis.neutrons).dets,
         basis.block_offset,
         basis.block_psub,
         basis.block_nsub,
