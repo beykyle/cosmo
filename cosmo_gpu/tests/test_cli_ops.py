@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 import math
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from cosmo_gpu.cli import main
@@ -671,3 +673,128 @@ def test_pairing_seniority_zero_with_hamiltonian_none(nucleus, pairs, capsys):
     n = 2 * pairs
     assert rows[0][0] == pytest.approx(-(g / 4) * n * (12 - n + 2), abs=1e-10)
     assert rows[0][1] == "0+"
+
+
+# ---- density ----------------------------------------------------------------------------------
+
+
+def _density_csv(out: Path) -> np.ndarray:
+    lines = (out / "density_quadrature.csv").read_text().splitlines()
+    assert lines[0] == "pivot,two_j,k,energy,weight,residual"
+    return np.loadtxt(lines[1:], delimiter=",").reshape(-1, 6)
+
+
+def test_density_writes_the_quadrature(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    out = tmp_path / "d"
+    argv = ["density", "20Ne", "sd", "usdb", "--out", str(out), "--pivots", "3", "--steps", "12"]
+    assert main([*argv, "--block", "2"]) == 0
+    text = capsys.readouterr().out
+    assert "# dimension 640: every level once; density total" in text
+    rows = _density_csv(out)
+    assert sorted(set(rows[:, 0])) == [0, 1, 2]
+    assert set(rows[:, 1]) == {-1}
+    assert len(rows) == 3 * 12
+    for p in range(3):
+        mine = rows[rows[:, 0] == p]
+        assert list(mine[:, 2]) == list(range(12))
+        assert mine[:, 4].sum() == pytest.approx(640, rel=1e-12)
+    meta = json.loads((out / "density_meta.json").read_text())
+    assert meta["dimension"] == 640
+    assert meta["pivots"] == 3
+    assert meta["steps"] == 12
+    assert meta["by_j"] is False
+    assert meta["columns"] == ["pivot", "two_j", "k", "energy", "weight", "residual"]
+    assert "sum to |r|^2 = D" in meta["normalization"]
+    # the same seed gives the same file, whatever the block size
+    again = tmp_path / "e"
+    assert main([*argv[:4], "--out", str(again), *argv[6:], "--block", "3"]) == 0
+    np.testing.assert_allclose(_density_csv(again), rows, rtol=0, atol=1e-11)
+
+
+def test_density_by_j(tmp_path: Path):
+    out = tmp_path / "d"
+    argv = ["density", "20Ne", "sd", "usdb", "--out", str(out), "--pivots", "2", "--steps", "8"]
+    assert main([*argv, "--by-j"]) == 0
+    rows = _density_csv(out)
+    assert set(rows[:, 1]) <= set(range(0, 17, 2))
+    assert len(set(rows[:, 1])) >= 8
+    for p in range(2):
+        assert rows[rows[:, 0] == p, 4].sum() == pytest.approx(640, rel=1e-10)
+    meta = json.loads((out / "density_meta.json").read_text())
+    assert meta["two_j_range"] == [0, 16]
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        (["--add", "tt=1"], "density prints energies of H"),
+        (["--add", "jj=0.5"], "density prints energies of H"),
+    ],
+)
+def test_density_refuses_penalty_terms(tmp_path, extra, message, capsys):
+    with pytest.raises(SystemExit) as e:
+        main(["density", "20Ne", "sd", "usdb", "--out", str(tmp_path / "d"), *extra])
+    assert e.value.code == 2
+    assert message in capsys.readouterr().err
+    assert not (tmp_path / "d").exists()
+
+
+def test_density_refuses_to_overwrite(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    (tmp_path / "density_meta.json").write_text("{}")
+    with pytest.raises(SystemExit) as e:
+        main(["density", "20Ne", "sd", "usdb", "--out", str(tmp_path), "--pivots", "1"])
+    assert e.value.code == 2
+    assert "already holds density_meta.json" in capsys.readouterr().err
+    assert (tmp_path / "density_meta.json").read_text() == "{}"
+
+
+def test_density_needs_out(capsys: pytest.CaptureFixture[str]):
+    with pytest.raises(SystemExit) as e:
+        main(["density", "20Ne", "sd", "usdb"])
+    assert e.value.code == 2
+    assert "--out" in capsys.readouterr().err
+
+
+def test_density_runs_on_several_tasks(monkeypatch, tmp_path: Path):
+    """The multi-task gate admits density (with --matvec gpu); rank 0 writes the files. The
+    multi-GPU run itself (``distributed_cuda.density_distributed``) is stood in for here by
+    the single-device one; tests/test_multigpu.py runs the real one."""
+    import sys
+    import types
+
+    from cosmo_gpu.backend import NumpyBackend
+    from cosmo_gpu.level_density import stochastic_quadrature
+    from cosmo_gpu.onthefly import OnTheFlyOperator
+    from cosmo_gpu.operator_tables import hamiltonian_tables
+
+    seen: dict[str, object] = {}
+
+    def fake(basis, inter, *, n_pivots, n_steps, block, seed, reorthogonalize, by_j):
+        seen.update(n_pivots=n_pivots, block=block, by_j=by_j)
+        h = OnTheFlyOperator(hamiltonian_tables(basis, inter)).matvec
+        quads = stochastic_quadrature(
+            h,
+            basis.dim,
+            n_pivots=n_pivots,
+            n_steps=n_steps,
+            backend=NumpyBackend(),
+            block=block,
+            seed=seed,
+        )
+        return quads, {"quadrature": 0.0}
+
+    monkeypatch.setitem(
+        sys.modules, "cosmo_gpu.distributed_cuda", types.SimpleNamespace(density_distributed=fake)
+    )
+    monkeypatch.setenv("SLURM_STEP_NUM_TASKS", "2")
+    monkeypatch.setenv("SLURM_PROCID", "0")
+    argv = ["density", "20Ne", "sd", "usdb", "--pivots", "2", "--steps", "5", "--block", "1"]
+    with pytest.raises(SystemExit) as e:
+        main([*argv, "--out", str(tmp_path / "a")])  # several tasks need the GPU path
+    assert e.value.code == 2
+    assert main([*argv, "--out", str(tmp_path / "b"), "--matvec", "gpu"]) == 0
+    assert seen == {"n_pivots": 2, "block": 1, "by_j": False}
+    assert len(_density_csv(tmp_path / "b")) == 10
+    monkeypatch.setenv("SLURM_PROCID", "1")  # another rank writes nothing
+    assert main([*argv, "--out", str(tmp_path / "c"), "--matvec", "gpu"]) == 0
+    assert not (tmp_path / "c").exists()

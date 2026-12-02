@@ -27,6 +27,7 @@ from numpy.typing import NDArray
 
 from cosmo_gpu.distributed import RING_BUFFERS, deal_blocks, idle_ranks
 from cosmo_gpu.lanczos import cliff_warning, planned_basis
+from cosmo_gpu.level_density import density_blocks
 from cosmo_gpu.operator_tables import TableCounts
 
 # matvec output, scratch, orthonormalization temporaries; 6 kept from when a warm-start block
@@ -68,6 +69,28 @@ def solve_vector_bytes(
     the widest rank's share.
     """
     v = (ncv + WORK_BLOCKS * block) * 8.0 * width
+    if distributed:
+        v += RING_BUFFERS * block * 8.0 * max_width
+    return v
+
+
+def density_vector_bytes(
+    width: int,
+    max_width: int,
+    block: int,
+    steps: int,
+    reorthogonalize: bool,
+    by_j: bool,
+    distributed: bool,
+) -> float:
+    """Device bytes of a density run's vectors on a rank owning ``width`` amplitudes.
+
+    ``level_density.density_blocks`` blocks of ``block`` pivots, with ``reorthogonalize`` the
+    kept basis of ``steps`` blocks too, and on several GPUs ``RING_BUFFERS`` receive buffers
+    of the widest rank's share (``steps`` capped at the dimension by the caller).
+    """
+    rows = density_blocks(by_j) * block + (steps * block if reorthogonalize else 0)
+    v = rows * 8.0 * width
     if distributed:
         v += RING_BUFFERS * block * 8.0 * max_width
     return v

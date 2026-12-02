@@ -1,0 +1,303 @@
+"""Level densities by stochastic Lanczos quadrature, against counts of discrete states.
+
+``all_states`` gives every level of 20Ne (D = 640) and 22Na (D = 6,116) with its J; the lowest-M
+basis holds each level once, so its eigenvalues are the levels. Counts are compared after the
+Gaussian folding of ``cumulative`` (width 1 MeV, above the Ritz spacing): a bare step is
+biased in the dense part of the spectrum by the position of the quadrature nodes, the same
+for every pivot (``level_density.cumulative``).
+"""
+
+from __future__ import annotations
+
+import threading
+from functools import cache
+
+import numpy as np
+import pytest
+from scipy import special
+
+from cosmo_gpu.backend import NumpyBackend
+from cosmo_gpu.center_of_mass import j2_interaction
+from cosmo_gpu.distributed import DistributedBackend, Layout, dealt_order, permute_tables
+from cosmo_gpu.level_density import (
+    Quadrature,
+    basis_j2_range,
+    cumulative,
+    rademacher_pivots,
+    smooth,
+    stochastic_quadrature,
+)
+from cosmo_gpu.onthefly import OnTheFlyOperator
+from cosmo_gpu.operator_tables import hamiltonian_tables
+
+from .reference_spectroscopy import Spectrum, all_states
+from .systems import build_system, dist_h, run_ranks
+from .threadcomm import ThreadComm
+
+WIDTH = 1.0  # MeV: the Gaussian folding of the comparisons
+
+
+@cache
+def _ops(nucleus: str):
+    """Basis, H and J^2 (CPU kernel) of an sd-shell nucleus with USDB."""
+    s = build_system(nucleus)
+    h = OnTheFlyOperator(hamiltonian_tables(s.basis, s.inter)).matvec
+    j2 = OnTheFlyOperator(hamiltonian_tables(s.basis, j2_interaction(s.space))).matvec
+    return s, h, j2
+
+
+@cache
+def _exact(nucleus: str) -> Spectrum:
+    s = build_system(nucleus)
+    return all_states(s.basis, s.inter)
+
+
+def _run(nucleus: str, by_j: bool = False, **kw) -> list[Quadrature]:
+    s, h, j2 = _ops(nucleus)
+    jp = (j2, basis_j2_range(s.basis)) if by_j else None
+    opts = {"n_pivots": 16, "n_steps": 100, "seed": 3} | kw
+    return stochastic_quadrature(h, s.basis.dim, backend=NumpyBackend(), j_projection=jp, **opts)
+
+
+def _folded_count(levels: np.ndarray, grid: np.ndarray, width: float = WIDTH) -> np.ndarray:
+    """Exact N(E) folded as ``cumulative`` folds the quadrature."""
+    x = (grid[:, None] - levels[None, :]) / (width * np.sqrt(2.0))
+    return np.asarray((0.5 * (1.0 + special.erf(x))).sum(axis=1))
+
+
+def _grid(ex: Spectrum, n: int = 12, span: float = 30.0) -> np.ndarray:
+    return np.linspace(ex.energies[0] + 1.0, ex.energies[0] + span, n)
+
+
+# ---- pivots ------------------------------------------------------------------------------------
+
+
+def test_rademacher_pivots_are_signs_of_one_stream():
+    dim = 1000
+    P = rademacher_pivots(0, 5, dim, 11, NumpyBackend())
+    assert set(np.unique(P)) == {-1.0, 1.0}
+    np.testing.assert_array_equal(np.einsum("ij,ij->i", P, P), dim)
+    # pivot 3 alone is row 3 of the block: independent of the block size
+    np.testing.assert_array_equal(rademacher_pivots(3, 1, dim, 11, NumpyBackend())[0], P[3])
+    assert not np.array_equal(rademacher_pivots(0, 1, dim, 12, NumpyBackend())[0], P[0])
+    # E|<n|r>|^2 = 1: over many pivots each component's square is 1, cross terms average out
+    Q = rademacher_pivots(0, 4000, 50, 1, NumpyBackend())
+    cov = Q.T @ Q / len(Q)
+    assert np.max(np.abs(cov - np.eye(50))) < 0.08
+
+
+# ---- exactness ---------------------------------------------------------------------------------
+
+
+def test_weights_sum_to_the_dimension():
+    s, _, _ = _ops("20Ne")
+    for q in _run("20Ne", n_pivots=5, n_steps=30, block=2):
+        assert q.weights.sum() == pytest.approx(s.basis.dim, rel=1e-12)
+        assert q.two_j is None
+
+
+def test_quadrature_reproduces_the_moments():
+    """sum_k w theta^m = r^T H^m r for m < 2N (H shifted and scaled to [-1, 1])."""
+    s, h, _ = _ops("20Ne")
+    n = 8
+    quads = _run("20Ne", n_pivots=3, n_steps=n)
+    ex = _exact("20Ne").energies
+    c, a = 0.5 * (ex[0] + ex[-1]), 0.5 * (ex[-1] - ex[0])
+    P = rademacher_pivots(0, 3, s.basis.dim, 3, NumpyBackend())
+    for q, r in zip(quads, P, strict=True):
+        v = r.copy()
+        for m in range(2 * n):
+            want = float(r @ v)
+            got = float(np.sum(q.weights * ((q.energies - c) / a) ** m))
+            assert got == pytest.approx(want, rel=1e-9, abs=1e-9 * s.basis.dim)
+            v = (h(v[None, :])[0] - c * v) / a
+
+
+def test_reorthogonalized_full_run_is_the_exact_spectrum():
+    """N = D with reorthogonalization: the Ritz values are every level of 20Ne, the weights
+    |<n|r>|^2."""
+    s, _, _ = _ops("20Ne")
+    ex = _exact("20Ne")
+    d = s.basis.dim
+    quads = _run("20Ne", n_pivots=2, n_steps=d, reorthogonalize=True)
+    P = rademacher_pivots(0, 2, d, 3, NumpyBackend())
+    for q, r in zip(quads, P, strict=True):
+        assert len(q.energies) == d
+        np.testing.assert_allclose(q.energies, ex.energies, rtol=0, atol=1e-9)
+        np.testing.assert_allclose(q.weights, (ex.vectors @ r) ** 2, rtol=0, atol=1e-7)
+
+
+# ---- statistics against the full spectrum --------------------------------------------------------
+
+
+@pytest.mark.parametrize(("nucleus", "steps"), [("20Ne", 100), ("22Na", 150)])
+def test_counts_agree_with_the_exact_levels(nucleus: str, steps: int):
+    ex = _exact(nucleus)
+    grid = _grid(ex)
+    quads = _run(nucleus, n_pivots=32, n_steps=steps)
+    n, err = cumulative(quads, grid, WIDTH)
+    want = _folded_count(ex.energies, grid)
+    assert np.all(np.abs(n - want) <= 4.0 * err + 1e-6 * want), (n, want, err)
+    rho, rho_err = smooth(quads, grid, WIDTH)
+    x = (grid[:, None] - ex.energies[None, :]) / WIDTH
+    rho_want = np.exp(-0.5 * x**2).sum(axis=1) / (WIDTH * np.sqrt(2.0 * np.pi))
+    assert np.all(np.abs(rho - rho_want) <= 4.0 * rho_err + 1e-6 * rho_want)
+
+
+def test_error_shrinks_as_one_over_sqrt_r():
+    """22Na, 128 pivots: the spread of the means of 16 groups of 8 is 4 times the standard
+    error of the mean of all 128, and that mean agrees with the exact count."""
+    ex = _exact("22Na")
+    grid = _grid(ex, 8)
+    quads = _run("22Na", n_pivots=128, n_steps=100, block=16)
+    groups = [[q for q in quads if q.pivot // 8 == g] for g in range(16)]
+    means = np.array([_group_mean(g, grid) for g in groups])
+    spread8 = means.std(axis=0, ddof=1)
+    n128, err128 = cumulative(quads, grid, WIDTH)
+    ratio = float(np.mean(spread8) / np.mean(err128))
+    assert 2.8 < ratio < 5.5, ratio
+    want = _folded_count(ex.energies, grid)
+    assert np.all(np.abs(n128 - want) <= 4.0 * err128), (n128, want, err128)
+
+
+def _group_mean(group: list[Quadrature], grid: np.ndarray) -> np.ndarray:
+    """N(E) of one group of pivots (renumbered from 0)."""
+    first = min(q.pivot for q in group)
+    renum = [
+        Quadrature(q.pivot - first, q.two_j, q.energies, q.weights, q.residuals) for q in group
+    ]
+    return cumulative(renum, grid, WIDTH)[0]
+
+
+def test_same_seed_is_bitwise_reproducible():
+    a = _run("20Ne", n_pivots=4, n_steps=20, block=3)
+    b = _run("20Ne", n_pivots=4, n_steps=20, block=4)
+    c = _run("20Ne", n_pivots=4, n_steps=20, block=4, seed=4)
+    for x, y in zip(a, b, strict=True):
+        np.testing.assert_allclose(x.energies, y.energies, rtol=0, atol=1e-11)
+    for x, y in zip(b, _run("20Ne", n_pivots=4, n_steps=20, block=4), strict=True):
+        np.testing.assert_array_equal(x.energies, y.energies)
+        np.testing.assert_array_equal(x.weights, y.weights)
+    assert not np.array_equal(b[0].energies, c[0].energies)
+
+
+# ---- J resolution ------------------------------------------------------------------------------
+
+
+def test_j_parts_sum_to_the_pivot():
+    """Per pivot, the J parts' weights sum to D, and their moments to the total's."""
+    s, _, _ = _ops("20Ne")
+    total = _run("20Ne", n_pivots=4, n_steps=30)
+    parts = _run("20Ne", by_j=True, n_pivots=4, n_steps=30)
+    j2s = {q.two_j for q in parts}
+    assert j2s <= set(range(0, 17, 2))
+    assert len(j2s) >= 8
+    for t in total:
+        mine = [q for q in parts if q.pivot == t.pivot]
+        w = sum(q.weights.sum() for q in mine)
+        assert w == pytest.approx(s.basis.dim, rel=1e-10)
+        for m in (1, 2, 3):
+            got = sum(float(np.sum(q.weights * q.energies**m)) for q in mine)
+            want = float(np.sum(t.weights * t.energies**m))
+            assert got == pytest.approx(want, rel=1e-10)
+
+
+@pytest.mark.parametrize("nucleus", ["20Ne", "22Na"])
+def test_density_per_j_agrees_with_the_exact_counts(nucleus: str):
+    ex = _exact(nucleus)
+    grid = _grid(ex, 8)
+    quads = _run(nucleus, by_j=True, n_pivots=32, n_steps=100)
+    j2_exact = np.rint(2 * ex.spins).astype(int)
+    for j2 in sorted({q.two_j for q in quads if q.two_j is not None}):
+        mine = [q for q in quads if q.two_j == j2]
+        levels = ex.energies[j2_exact == j2]
+        # the J share of |r|^2 counts the levels of that J
+        share = np.array([0.0] * 32)
+        for q in mine:
+            share[q.pivot] += q.weights.sum()
+        assert abs(share.mean() - len(levels)) <= 4.0 * share.std(ddof=1) / np.sqrt(32) + 1e-6
+        n, err = cumulative(mine, grid, WIDTH)
+        want = _folded_count(levels, grid)
+        assert np.all(np.abs(n - want) <= 4.0 * err + 1e-6 * (1 + want)), (j2, n, want, err)
+
+
+# ---- larger spaces -----------------------------------------------------------------------------
+
+
+@pytest.mark.slow
+def test_24mg_low_energy_count_agrees_with_block_lanczos():
+    """24Mg sd (D = 28,503): the lowest 200 levels from block Lanczos give N(E) at low energy."""
+    from cosmo_gpu.solve import compute_levels
+
+    lev = compute_levels("24Mg", "sd", "usdb", 200)
+    assert lev.converged
+    e = np.sort(lev.energies)
+    top = e[-1] - 4.0 * WIDTH  # the folded count is complete below here
+    grid = np.linspace(e[0] + 1.0, top, 8)
+    s = build_system("24Mg")
+    h = OnTheFlyOperator(hamiltonian_tables(s.basis, s.inter)).matvec
+    quads = stochastic_quadrature(
+        h, s.basis.dim, n_pivots=32, n_steps=200, backend=NumpyBackend(), seed=5
+    )
+    n, err = cumulative(quads, grid, WIDTH)
+    want = _folded_count(e, grid)
+    assert np.all(np.abs(n - want) <= 4.0 * err + 1e-6 * (1 + want)), (n, want, err)
+
+
+# ---- distributed -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("n_ranks", [2, 3])
+@pytest.mark.parametrize("by_j", [False, True])
+def test_thread_ranks_equal_one_device(n_ranks: int, by_j: bool):
+    """Blocks dealt and renumbered as on several GPUs: the pivots are the same vectors of the
+    built basis (bitwise), and the quadrature equals the single-device one."""
+    s, _, _ = _ops("20Ne")
+    kw = {"n_pivots": 5, "n_steps": 25, "block": 3, "seed": 9}
+    single = _run("20Ne", by_j=by_j, **kw)
+    th = hamiltonian_tables(s.basis, s.inter)
+    order, bounds = dealt_order(th, n_ranks)
+    tp = permute_tables(th, order)
+    tj = permute_tables(hamiltonian_tables(s.basis, j2_interaction(s.space)), order)
+    layout = Layout(bounds, tp.dst.block_offset)
+    lock = threading.Lock()
+    built = rademacher_pivots(0, 5, s.basis.dim, 9, NumpyBackend())
+
+    def rank(comm: ThreadComm):
+        h = dist_h(tp, comm, lock, layout)
+        backend = DistributedBackend(NumpyBackend(), comm, layout, s.basis.block_offset, order)
+        shard = rademacher_pivots(0, 5, s.basis.dim, 9, backend)
+        jp = (dist_h(tj, comm, lock, layout), basis_j2_range(s.basis)) if by_j else None
+        quads = stochastic_quadrature(
+            h,
+            s.basis.dim,
+            backend=backend,
+            j_projection=jp,
+            n_pivots=5,
+            n_steps=25,
+            block=3,
+            seed=9,
+        )
+        return backend.segments, shard, quads
+
+    for segments, shard, quads in run_ranks(n_ranks, rank):
+        want = np.concatenate([np.empty((5, 0))] + [built[:, a : a + n] for a, n in segments], 1)
+        np.testing.assert_array_equal(shard, want)
+        assert [(q.pivot, q.two_j, len(q.energies)) for q in quads] == [
+            (q.pivot, q.two_j, len(q.energies)) for q in single
+        ]
+        for got, ref in zip(quads, single, strict=True):
+            if not by_j:
+                np.testing.assert_allclose(got.energies, ref.energies, rtol=0, atol=1e-11)
+                np.testing.assert_allclose(got.weights, ref.weights, rtol=1e-9, atol=1e-9)
+            # a J part keeps rounding of the other J (1e-12), which the recurrence amplifies
+            # where those lie outside its J's spectrum: Ritz values beyond the converged ones
+            # move with the rounding, but the moments, which set any folded density, do not
+            for m in range(10):
+                mom = [float(np.sum(q.weights * (q.energies / 40.0) ** m)) for q in (got, ref)]
+                assert mom[0] == pytest.approx(mom[1], rel=1e-11, abs=1e-12 * s.basis.dim)
+        grid = np.linspace(-40.0, 0.0, 9)
+        for j2 in {q.two_j for q in single}:
+            got_n = cumulative([q for q in quads if q.two_j == j2], grid, WIDTH)[0]
+            ref_n = cumulative([q for q in single if q.two_j == j2], grid, WIDTH)[0]
+            np.testing.assert_allclose(got_n, ref_n, rtol=0, atol=1e-2)
