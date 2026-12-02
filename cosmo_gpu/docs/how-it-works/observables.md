@@ -1,7 +1,8 @@
 # Observables
 
 Once the lowest states are known, cosmo_gpu computes transitions, spectroscopic factors and
-strength functions from them, all with the same table machinery as the Hamiltonian.
+strength functions from them, all with the same table machinery as the Hamiltonian; level
+densities come from the Hamiltonian alone.
 
 ## Transitions and spectroscopic factors
 
@@ -115,7 +116,7 @@ $$
 which has the same first $2N$ energy moments as the exact distribution. The lowest peaks are
 converged final states with their exact strength; the rest is a smooth representation.
 Without reorthogonalization, read smoothed $S(E)$, not individual peaks: copies of converged
-states appear with no weight.
+states appear with no weight (see [Reconstructing S(E) and ρ(E)](#peaks-to-densities)).
 
 From an initial state with $J \ne 0$, the pivot mixes final $J$ values. It is split exactly into
 parts of good final $J$ (at most $2j+1$ of them), and each part gets its own strength function.
@@ -134,6 +135,111 @@ $$
 with $n_j$ the number of nucleons in orbit $j$ in $|i\rangle$. The first is the
 Macfarlane-French sum rule (addition fills the holes of the orbit). For Gamow-Teller strength
 the Ikeda sum rule, $S_- - S_+ = 3(N-Z)$, holds as well (see [Beta decay](#beta-decay-theory)).
+
+(level-densities)=
+## Level densities
+
+The level density $\rho(E) = \sum_n \delta(E - E_n)$ counts the eigenstates of one basis. A basis
+at $M$ holds each level of $J \ge |M|$ once (its other $2J$ magnetic substates sit in the bases
+of other $M$), so at the lowest $M$ (0 or ½) $\rho$ counts every level once: it is a level
+density, not a state density. Each parity is its own basis (`--parity`).
+
+`density` estimates $\rho$ without finding the levels, by stochastic Lanczos quadrature
+{cite:p}`ubaru2017`, as Shimizu et al. did for parity-dependent shell-model level densities
+{cite:p}`shimizu2016`. For a random vector $r$ whose components have
+$\mathrm{E}[r_i r_j] = \delta_{ij}$, $\mathrm{E}\langle r|f(H)|r\rangle = \operatorname{tr} f(H)$,
+and in the eigenbasis $\langle r|\delta(E-H)|r\rangle = \sum_n |\langle n|r\rangle|^2
+\delta(E-E_n)$ with $\mathrm{E}|\langle n|r\rangle|^2 = 1$. The pivots are Rademacher vectors
+(components $\pm1$, the signs of one seeded random stream), so $\lVert r\rVert^2 = D$ exactly;
+each is the same vector whatever the number of GPUs. $N$ Lanczos steps from $r$ give the Gauss
+quadrature
+
+$$
+\langle r|\delta(E-H)|r\rangle \approx \sum_{k=1}^{N} w_k\,\delta(E-\theta_k),\qquad
+w_k = D\,|y_{1k}|^2,
+$$
+
+exact for every polynomial of degree below $2N$, and the average over $R$ pivots estimates
+$\rho(E)$. The kernel polynomial method {cite:p}`weisse2006` builds the same estimate from
+Chebyshev moments; spin- and parity-dependent densities from moments go back to
+{cite:t}`horoi2003`. As for strength functions, the plain three-term recurrence (the default)
+repeats converged Ritz values (ghosts), but the copies share one level's weight, so every
+pivot's weights still sum to $D$ and folded densities are unaffected; `--reorthogonalize` keeps
+every Lanczos vector instead.
+
+**J by projection** (`--by-j`). Each pivot is split by
+$P_J = \prod_{J' \ne J} \bigl(J^2 - J'(J'+1)\bigr)/\bigl(J(J+1) - J'(J'+1)\bigr)$, the product
+running over every $J'$ the basis can hold ($|M|$ to the largest $M$ of the basis), applied
+with the operator $J^2$. These projectors sum to one, so the parts add up to the pivot (checked
+to $10^{-8}$), and $\mathrm{E}\lVert P_J r\rVert^2$ is the number of levels of that $J$. Each
+part gets its own quadrature, whose weights sum to $\lVert P_J r\rVert^2$ and estimate
+$\rho_J(E)$. A part keeps about $10^{-12}$ of the other $J$ from rounding, which the recurrence
+amplifies where those levels lie outside its own $J$'s spectrum (below its lowest level): the
+unconverged Ritz values of a part can then include other-$J$ energies with small weights and
+move with rounding (and with the number of GPUs), while the moments, and so any folded
+density, do not. Projection costs about $n_J^2$ $J^2$ products per block of pivots ($n_J$ the
+number of $J$ values) and $n_J N$ products with $H$, $n_J$ times the cost of the total density.
+
+**Resolution and noise.** The number of steps $N$ sets the energy resolution, the number of
+pivots $R$ the statistical error; see the next section.
+
+(peaks-to-densities)=
+## Reconstructing S(E) and ρ(E) from the printed peaks
+
+`strength` and `density` print Lanczos quadratures, not vectors: Ritz energies $\theta_k$ and
+weights $w_k$. For `strength` there is one pivot $p = O|i\rangle$ and
+$w_k = \lVert p\rVert^2 |y_{1k}|^2$. For `density` there is one row per pivot $r$, $J$ part and
+$k$; a pivot's weights sum to $D$ (with `--by-j`, a part's weights sum to its share in that $J$).
+
+**Folding.** At any energy $E$, with a normalized Gaussian $G_\sigma$ or Lorentzian
+$L_\eta(x) = (\eta/\pi)/(x^2 + \eta^2)$,
+
+$$
+S(E) \approx \sum_k w_k\,G_\sigma(E - \theta_k),\qquad
+\rho(E) \approx \frac{1}{R}\sum_r \sum_k w_{rk}\,G_\sigma(E - \theta_{rk}),\qquad
+N(E) \approx \frac{1}{R}\sum_r \sum_{\theta_{rk} \le E} w_{rk},
+$$
+
+and the standard error of $\rho$ or $N$ is the spread of the per-pivot sums over $\sqrt{R}$. The
+step in $N(E)$ is exact only below the dense part of the spectrum (converged levels); above it,
+fold the step too (replace it by the normal CDF of width $\sigma$), since one Ritz value there
+stands for about $D/N$ levels and its position biases every pivot's count alike. For the CSV of
+`density`:
+
+```python
+import numpy as np
+from scipy.special import erf
+
+
+def fold(csv, grid, sigma, two_j=None):
+    """rho(E) and N(E) on grid (MeV), Gaussian width sigma, each as (mean, standard error)."""
+    d = np.loadtxt(csv, delimiter=",", skiprows=1)  # pivot, two_j, k, energy, weight, residual
+    n_piv = int(d[:, 0].max()) + 1  # pivots with no row in this J count as zero
+    if two_j is not None:
+        d = d[d[:, 1] == two_j]
+    x = (grid[:, None] - d[None, :, 3]) / sigma
+    rho = np.exp(-0.5 * x**2) / (sigma * np.sqrt(2 * np.pi)) * d[:, 4]
+    cum = 0.5 * (1 + erf(x / np.sqrt(2))) * d[:, 4]
+    per_pivot = [np.stack([a[:, d[:, 0] == r].sum(1) for r in range(n_piv)]) for a in (rho, cum)]
+    return [(a.mean(0), a.std(0, ddof=1) / np.sqrt(n_piv)) for a in per_pivot]
+```
+
+**Lorentzian folding is the continued fraction.** Folding the peaks with $L_\eta$ is exact
+algebra, not an approximation on top of the quadrature:
+$\sum_k w_k/(z - \theta_k) = \lVert p\rVert^2\,[(z - T_N)^{-1}]_{11}$, the $N$-step continued
+fraction of the resolvent at $z = E + i\eta$ ($T_N$ the Lanczos tridiagonal matrix). So
+$S_\eta(E) = -\tfrac{1}{\pi}\operatorname{Im}\,\lVert p\rVert^2 [(E + i\eta - T_N)^{-1}]_{11}$,
+the standard Lanczos (continued-fraction) strength function.
+
+**Resolution versus pivots.**
+- The number of steps $N$ sets the energy resolution. The quadrature reproduces $2N$ moments;
+  in the dense part of the spectrum its Ritz values are spaced about (spectral width)$/N$
+  apart, so $\sigma$ or $\eta$ should be at least that.
+- Below that, converged peaks are individual states, exact in energy and weight.
+- The number of pivots $R$ does not sharpen one quadrature: the average still matches only
+  $2N$ moments. It reduces the statistical error, roughly as $1/\sqrt{R}$; the relative
+  error of $\rho$ in a window of width $\sigma$ is about $1/\sqrt{R\,\rho(E)\,\sigma}$.
+- So: $N$ for resolution, $R$ for noise.
 
 ## Center-of-mass motion
 
