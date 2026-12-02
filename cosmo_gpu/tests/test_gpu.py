@@ -413,3 +413,71 @@ def test_formula_terms_on_gpu_equal_cpu():
     X = np.random.default_rng(19).standard_normal((2, a.basis.dim))
     assert float(np.max(np.abs(b.matvec(X) - a.matvec(X)))) < 1e-10
     assert float(np.max(np.abs(a.matvec(X) - plain.matvec(X)))) > 1.0  # the terms are in
+
+
+def _density(nucleus: str, gpu: bool, by_j: bool, **kw: Any):
+    """Density quadrature of an sd nucleus (USDB) on the GPU or the CPU kernel."""
+    from cosmo_gpu.center_of_mass import j2_interaction
+    from cosmo_gpu.level_density import basis_j2_range, stochastic_quadrature
+    from cosmo_gpu.operator_tables import hamiltonian_tables
+    from cosmo_gpu.solve import device
+
+    s = build_system(nucleus)
+    make, backend, _ = device(gpu)
+    h = make(hamiltonian_tables(s.basis, s.inter)).matvec
+    jp = None
+    if by_j:
+        jp = (
+            make(hamiltonian_tables(s.basis, j2_interaction(s.space))).matvec,
+            basis_j2_range(s.basis),
+        )
+    return s, stochastic_quadrature(h, s.basis.dim, backend=backend, j_projection=jp, **kw)
+
+
+@pytest.mark.parametrize("nucleus", ["20Ne", "22Na"])
+@pytest.mark.parametrize("by_j", [False, True])
+def test_density_on_gpu_equals_cpu(nucleus: str, by_j: bool):
+    """The device-native quadrature (pivots drawn on the host, H and J^2 on the GPU) equals the
+    CPU kernel's: Ritz values for short runs, moments for longer ones (rounding moves the
+    unconverged Ritz values of long plain runs and of J parts, not the moments)."""
+    for steps in (15, 120):
+        kw: dict[str, Any] = {"n_pivots": 6, "n_steps": steps, "block": 4, "seed": 2}
+        s, gpu = _density(nucleus, True, by_j, **kw)
+        _, cpu = _density(nucleus, False, by_j, **kw)
+        assert [(q.pivot, q.two_j, len(q.energies)) for q in gpu] == [
+            (q.pivot, q.two_j, len(q.energies)) for q in cpu
+        ]
+        for g, c in zip(gpu, cpu, strict=True):
+            assert g.weights.sum() == pytest.approx(c.weights.sum(), rel=1e-11)
+            if steps == 15 and not by_j:
+                np.testing.assert_allclose(g.energies, c.energies, rtol=0, atol=1e-10)
+            for m in range(10):
+                mom = [float(np.sum(q.weights * (q.energies / 40.0) ** m)) for q in (g, c)]
+                assert mom[0] == pytest.approx(mom[1], rel=1e-10, abs=1e-12 * s.basis.dim)
+
+
+def test_density_command_on_gpu(tmp_path):
+    """``density --matvec gpu`` writes the CPU run's quadrature; the device peak stays within
+    the planned vectors and tables (``plan.density_vector_bytes``)."""
+    from cosmo_gpu.cli import main
+    from cosmo_gpu.plan import density_vector_bytes
+
+    argv = ["density", "22Na", "sd", "usdb", "--pivots", "8", "--steps", "15", "--block", "4"]
+    pool = cp.get_default_memory_pool()
+    pool.free_all_blocks()
+    assert main([*argv, "--out", str(tmp_path / "cpu")]) == 0
+    assert main([*argv, "--out", str(tmp_path / "gpu"), "--matvec", "gpu"]) == 0
+    peak = pool.total_bytes()  # the pool keeps what the run held at most (freed, cached)
+    a = np.loadtxt(tmp_path / "cpu" / "density_quadrature.csv", delimiter=",", skiprows=1)
+    b = np.loadtxt(tmp_path / "gpu" / "density_quadrature.csv", delimiter=",", skiprows=1)
+    np.testing.assert_array_equal(a[:, :3], b[:, :3])
+    np.testing.assert_allclose(b[:, 3], a[:, 3], rtol=0, atol=1e-10)
+    np.testing.assert_allclose(b[:, 4], a[:, 4], rtol=1e-8, atol=1e-10)
+    dim = 6116
+    from cosmo_gpu.onthefly_cuda import CudaOperator
+    from cosmo_gpu.operator_tables import hamiltonian_tables
+
+    s = build_system("22Na")
+    tables = CudaOperator(hamiltonian_tables(s.basis, s.inter)).device_bytes
+    planned = tables + density_vector_bytes(dim, dim, 4, 15, False, False, False)
+    assert peak <= 1.5 * planned + 2**21  # pool rounding of small arrays

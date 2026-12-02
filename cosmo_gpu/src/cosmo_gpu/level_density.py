@@ -40,6 +40,11 @@ from cosmo_gpu.strength import WORK_BLOCKS, lanczos_strengths, project_j
 EMPTY_PART = 1e-14
 #: The J parts of a pivot must add back to it to this (relative) accuracy.
 J_SUM_TOL = 1e-8
+#: A J part's recurrence stops at ``beta <= J_PART_BREAKDOWN * max(1, |alpha|)``: a part is
+#: J-pure only to about 1e-11, so once its J's levels are exhausted the next Lanczos vector is
+#: that rounding, and a run that went on would draw Ritz values of other J from it (where it
+#: stops would then depend on rounding: CPU, GPU, rank count).
+J_PART_BREAKDOWN = 1e-8
 
 
 @dataclass(frozen=True)
@@ -131,7 +136,9 @@ def stochastic_quadrature(
             if not len(keep):
                 continue
             rows = part if len(keep) == k else part[keep]
-            runs = lanczos_strengths(matvec, rows, n_steps, backend, reorthogonalize)
+            runs = lanczos_strengths(
+                matvec, rows, n_steps, backend, reorthogonalize, J_PART_BREAKDOWN
+            )
             out += [
                 Quadrature(b0 + int(i), two_j, s.energies, s.weights, s.residuals)
                 for i, s in zip(keep, runs, strict=True)

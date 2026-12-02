@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -379,3 +380,87 @@ def test_plan_predicts_tables_and_peak(comm):
     peaks[comm.rank] = res.info["peak_device_gb"] * 1e9
     worst = float(comm.allreduce(peaks).max())  # the worst rank, as the prediction
     assert worst <= predicted <= 1.2 * worst, (predicted, worst)
+
+
+def _single_gpu_density(basis, inter, by_j: bool, **kw):
+    from cosmo_gpu.backend_cuda import CupyBackend
+    from cosmo_gpu.center_of_mass import j2_interaction
+    from cosmo_gpu.level_density import basis_j2_range, stochastic_quadrature
+    from cosmo_gpu.onthefly_cuda import CudaOperator
+    from cosmo_gpu.operator_tables import hamiltonian_tables
+
+    h = CudaOperator(hamiltonian_tables(basis, inter)).matvec
+    jp = None
+    if by_j:
+        j2 = CudaOperator(hamiltonian_tables(basis, j2_interaction(basis.space))).matvec
+        jp = (j2, basis_j2_range(basis))
+    return stochastic_quadrature(h, basis.dim, backend=CupyBackend(), j_projection=jp, **kw)
+
+
+def _same_moments(got, want, dim: int) -> None:
+    for g, w in zip(got, want, strict=True):
+        for m in range(10):
+            mom = [float(np.sum(q.weights * (q.energies / 300.0) ** m)) for q in (g, w)]
+            assert mom[0] == pytest.approx(mom[1], rel=1e-10, abs=1e-12 * dim)
+
+
+@pytest.mark.parametrize("by_j", [False, True])
+def test_distributed_density_matches_single_gpu(comm, by_j: bool):
+    """24Mg 1hw- (spsdpf): the pivots are the one-GPU vectors (dealt blocks drawn at their
+    built positions), so a short run has the one-GPU Ritz values; longer runs (and J parts)
+    keep the moments."""
+    from cosmo_gpu.distributed_cuda import density_distributed
+
+    basis, inter = _system(MG24)
+    for steps in (12, 60):
+        kw: dict[str, Any] = {"n_pivots": 4, "n_steps": steps, "block": 2, "seed": 5}
+        dist, _ = density_distributed(basis, inter, by_j=by_j, comm=comm, **kw)
+        single = _single_gpu_density(basis, inter, by_j, **kw)
+        assert [(q.pivot, q.two_j, len(q.energies)) for q in dist] == [
+            (q.pivot, q.two_j, len(q.energies)) for q in single
+        ]
+        for d, s in zip(dist, single, strict=True):
+            assert d.weights.sum() == pytest.approx(s.weights.sum(), rel=1e-11)
+            if steps == 12 and not by_j:
+                np.testing.assert_allclose(d.energies, s.energies, rtol=0, atol=1e-11)
+        _same_moments(dist, single, basis.dim)
+
+
+def test_density_command_on_several_gpus(comm, tmp_path_factory):
+    """``cosmo-gpu density --matvec gpu`` under srun: rank 0 writes the one-GPU quadrature."""
+    from cosmo_gpu.cli import main
+
+    out = _shared_dir(comm, tmp_path_factory, "density") / "run"
+    argv = ["density", "24Mg", "spsdpf", "fsu9", "--parity", "-1", "--hw", "1:1"]
+    opts = ["--pivots", "4", "--steps", "12", "--block", "2", "--seed", "5"]
+    assert main([*argv, *opts, "--matvec", "gpu", "--out", str(out)]) == 0
+    comm.barrier()
+    if comm.rank == 0:
+        basis, inter = _system(MG24)
+        single = _single_gpu_density(basis, inter, False, n_pivots=4, n_steps=12, block=2, seed=5)
+        rows = np.loadtxt(out / "density_quadrature.csv", delimiter=",", skiprows=1)
+        want = np.concatenate([q.energies for q in single])
+        np.testing.assert_allclose(rows[:, 3], want, rtol=0, atol=1e-11)
+        meta = (out / "density_meta.json").read_text()
+        assert f'"ranks": {comm.size}' in meta
+    comm.barrier()
+
+
+def test_density_that_does_not_fit_fails_on_every_rank(comm):
+    from cosmo_gpu.distributed_cuda import density_distributed
+
+    basis, inter = _system(MG24)
+    steps = int(4e11 // (8 * 8 * basis.dim / comm.size))  # about 400 GB of kept vectors
+    if steps >= basis.dim:
+        pytest.skip("the case is too small to overfill a GPU")
+    with pytest.raises(RuntimeError, match="density run's vectors need"):
+        density_distributed(
+            basis,
+            inter,
+            n_pivots=8,
+            n_steps=steps,
+            block=8,
+            seed=0,
+            reorthogonalize=True,
+            comm=comm,
+        )

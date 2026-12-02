@@ -166,14 +166,16 @@ def lanczos_strengths(
     n_steps: int,
     backend: VectorBackend,
     reorthogonalize: bool = False,
+    breakdown: float = BREAKDOWN,
 ) -> list[Strength]:
     """Strength functions of every row of ``pivots`` (``(k, D)``) in one block of recurrences.
 
     Each step applies ``matvec`` once to all k rows (block throughput on the GPU kernel), but
     every row keeps its own tridiagonal, exactly as k separate runs of ``lanczos_strength``.
+    A row stops at ``beta <= breakdown * max(1, |alpha|)`` (an invariant subspace).
     """
     alpha, beta, norm2, _, last = _krylov(
-        matvec, pivots, n_steps, backend, reorthogonalize, BREAKDOWN
+        matvec, pivots, n_steps, backend, reorthogonalize, breakdown
     )
     return [_strength(alpha[r], beta[r], float(norm2[r]), last[r]) for r in range(len(alpha))]
 
