@@ -1,0 +1,61 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<cosmo version="4.1">
+	<valencespace name="jj44pn">
+		<core name="56Ni" N="28" Z="28"/>
+		<orbital name="p0f5" n="0" l="3" j="5/2" type="p" index="1"/>
+		<orbital name="p1p3" n="1" l="1" j="3/2" type="p" index="2"/>
+		<orbital name="p1p1" n="1" l="1" j="1/2" type="p" index="3"/>
+		<orbital name="p0g9" n="0" l="4" j="9/2" type="p" index="4"/>
+		<orbital name="n0f5" n="0" l="3" j="5/2" type="n" index="5"/>
+		<orbital name="n1p3" n="1" l="1" j="3/2" type="n" index="6"/>
+		<orbital name="n1p1" n="1" l="1" j="1/2" type="n" index="7"/>
+		<orbital name="n0g9" n="0" l="4" j="9/2" type="n" index="8"/>
+		<outercore name="100Sn" N="50" Z="50"/>
+	</valencespace>
+	<hamiltonian name="jj44bpn" valencespace="jj44pn">
+		<file format="ascii">
+			<name>jj44bpn.int</name>
+		</file>
+		<comment>pn version of jj44b</comment>
+	</hamiltonian>
+	<system Av="4" Nv="2" Zv="2" A="60" Tz="0" Jz="0" P="+" name="60Zn_jj44bpn_M0T0+">
+		<ManyBodyStates name="60Zn_jj44bpn_M0T0+.mbs" size="2533" creator="MakeMBS2"/>
+		<matrix name="60Zn_jj44bpn_M0T0+.HH" format="pp"/>
+		<state J="0" P="+" T="0" E="-50.2205" dE="4.9738e-14" name="0+(1)" Ex="0">
+			<wavefunction Jz="0" Tz="0" file="60Zn_jj44bpn_M0T0+.HH.EE" id="0"/>
+		</state>
+		<state J="2" P="+" T="0" E="-49.2126" dE="1.42109e-14" name="2+(1)" Ex="1.0079">
+			<wavefunction Jz="0" Tz="0" file="60Zn_jj44bpn_M0T0+.HH.EE" id="1"/>
+		</state>
+		<state J="4" P="+" T="0" E="-48.0847" dE="2.13163e-14" name="4+(1)" Ex="2.1358">
+			<wavefunction Jz="0" Tz="0" file="60Zn_jj44bpn_M0T0+.HH.EE" id="2"/>
+		</state>
+		<state J="0" P="+" T="0" E="-47.7477" dE="2.13163e-14" name="0+(2)" Ex="2.4728">
+			<wavefunction Jz="0" Tz="0" file="60Zn_jj44bpn_M0T0+.HH.EE" id="3"/>
+		</state>
+		<state J="2" P="+" T="0" E="-46.9814" dE="0" name="2+(2)" Ex="3.2391">
+			<wavefunction Jz="0" Tz="0" file="60Zn_jj44bpn_M0T0+.HH.EE" id="4"/>
+		</state>
+		<state J="6" P="+" T="0" E="-46.3456" dE="2.13163e-14" name="6+(1)" Ex="3.8749">
+			<wavefunction Jz="0" Tz="0" file="60Zn_jj44bpn_M0T0+.HH.EE" id="5"/>
+		</state>
+		<state J="1" P="+" T="0" E="-46.1955" dE="0" name="1+(1)" Ex="4.025">
+			<wavefunction Jz="0" Tz="0" file="60Zn_jj44bpn_M0T0+.HH.EE" id="6"/>
+		</state>
+		<state J="2" P="+" T="0" E="-46.0827" dE="1.42109e-14" name="2+(3)" Ex="4.1378">
+			<wavefunction Jz="0" Tz="0" file="60Zn_jj44bpn_M0T0+.HH.EE" id="7"/>
+		</state>
+		<state J="2" P="+" T="0" E="-45.8004" dE="1.42109e-14" name="2+(4)" Ex="4.4201">
+			<wavefunction Jz="0" Tz="0" file="60Zn_jj44bpn_M0T0+.HH.EE" id="8"/>
+		</state>
+		<state J="3" P="+" T="0" E="-45.5301" dE="2.84217e-14" name="3+(1)" Ex="4.6904">
+			<wavefunction Jz="0" Tz="0" file="60Zn_jj44bpn_M0T0+.HH.EE" id="9"/>
+		</state>
+		<state J="4" P="+" T="0" E="-45.3755" dE="2.84217e-14" name="4+(2)" Ex="4.845">
+			<wavefunction Jz="0" Tz="0" file="60Zn_jj44bpn_M0T0+.HH.EE" id="10"/>
+		</state>
+		<state J="1" P="+" T="0" E="-45.3104" dE="7.10543e-15" name="1+(2)" Ex="4.9101">
+			<wavefunction Jz="0" Tz="0" file="60Zn_jj44bpn_M0T0+.HH.EE" id="11"/>
+		</state>
+	</system>
+</cosmo>

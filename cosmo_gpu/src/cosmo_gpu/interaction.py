@@ -13,6 +13,16 @@ Conventions
   neutrons (proton operators to the left of neutron operators).
 * Isospin-format files carry no Coulomb term, so pp and nn matrix elements are equal.
 
+Proton-neutron OXBASH files (``ModelSpace.proton_neutron`` spaces, ``_read_oxbash_pn``) label
+the proton orbits 1..k and the neutron orbits k+1..2k, give s.p. energies for all labels, and
+list pp, nn and pn matrix elements, each with a T column. Like-particle lines are the
+normalized antisymmetrized ``T = 1`` elements. A pn line ``<a_p b_n|V|c_p d_n>`` with its T is
+the isospin-form ``V_JT(ab, cd)``, so that, as in KSHELL's ``nushell2snt.py``, the product-state
+element is ``sum_T V_JT`` divided by sqrt(2) for each pair whose two orbits differ (the same
+factor as ``CoupledInteraction.to_pn``); files that write ``T = 1`` on every line carry the
+whole pn element in that line. A pair written neutron first takes the exchange phase
+``(-1)^(ja + jb - J - T)`` of its T.
+
 Mass scaling follows CoSMo (``sm/sphericalint.cxx``): a negative line count in the header means
 the last three header numbers are ``Acore A0 p`` and every TBME of that file is multiplied by
 ``(A0 / (n_valence + Acore))^p``. CoSMo's ``<scale rank="1|2">`` elements multiply the s.p.
@@ -222,6 +232,116 @@ def _read_oxbash(
     return spe, tbme
 
 
+def _read_oxbash_pn(
+    f: InteractionFile, space: ModelSpace, n_valence: int, num: Callable[[str], float]
+) -> PNCoupledInteraction:
+    """One proton-neutron OXBASH file (module docstring), scaled; ``num`` parses numbers."""
+    path = f.path
+    numbered = [(n + 1, ln.strip()) for n, ln in enumerate(path.read_text().splitlines())]
+    numbered = [(n, ln) for n, ln in numbered if ln and ln[0] not in "!#$%"]
+    values, mass_factor, first_tbme = _oxbash_header(numbered, n_valence, num)
+    spe = {True: np.zeros(space.n_orbits), False: np.zeros(space.n_orbits)}
+    for i, e in enumerate(values):
+        try:
+            proton, a = space.label_species(i + 1)
+        except ValueError:  # CoSMo ignores these; we accept only zeros
+            if e != 0.0:
+                msg = (
+                    f"{path.name}, line {numbered[0][0]}: nonzero s.p. energy {e} for orbit "
+                    f"label {i + 1}, which model space {space.name} does not have"
+                )
+                raise ValueError(msg) from None
+            continue
+        spe[proton][a] = e * f.spe_scale
+    like: dict[bool, dict[TBMEKey, float]] = {True: {}, False: {}}
+    raw_pn: dict[JTKey, float] = {}  # V_JT(a_p b_n, c_p d_n), proton first, (a, b) <= (c, d)
+    scale = f.tbme_scale * mass_factor
+    for lineno, ln in numbered[first_tbme:]:
+        tok = ln.split()
+        if len(tok) < 7:
+            msg = f"{path.name}: line {ln!r} has {len(tok)} fields; expected i j k l J T V"
+            raise ValueError(msg)
+        J, T = int(tok[4]), int(tok[5])
+        where = f"{path.name}, line {lineno}: <{tok[0]} {tok[1]}|V|{tok[2]} {tok[3]}> J={J} T={T}"
+        labels = [_label_species(space, int(x), f"{path.name}, line {lineno}") for x in tok[:4]]
+        species = {p for p, _ in labels}
+        if len(species) == 1:
+            proton = species.pop()
+            key, phase = _like_key(space.orbits, [o for _, o in labels], J, T, where)
+            store_once(like[proton], key, phase * num(tok[6]) * scale, where)
+        else:
+            jt_key, phase = _pn_key(space.orbits, labels, J, T, where)
+            store_once(raw_pn, jt_key, phase * num(tok[6]) * scale, where)
+    return PNCoupledInteraction(
+        space=space,
+        spe_p=spe[True],
+        spe_n=spe[False],
+        pp=like[True],
+        nn=like[False],
+        pn=_pn_product_states(raw_pn),
+    )
+
+
+def _like_key(
+    orbits: tuple[Orbit, ...], abcd: list[int], J: int, T: int, where: str
+) -> tuple[TBMEKey, int]:
+    """Canonical key and phase of a pp or nn line of a proton-neutron file (``T = 1``)."""
+    a, b, c, d = abcd
+    reason = forbidden_reason(orbits, a, b, c, d, J, T)
+    if reason is None and T != 1:
+        reason = "two protons or two neutrons have T=1"
+    if reason is not None:
+        msg = f"{where}: impossible matrix element: {reason}"
+        raise ValueError(msg)
+    key, phase = canonical(orbits, a, b, c, d, J, 1)
+    return (*key, J), phase
+
+
+def _pn_key(
+    orbits: tuple[Orbit, ...], labels: list[tuple[bool, int]], J: int, T: int, where: str
+) -> tuple[JTKey, int]:
+    """Key ``(a_p, b_n, c_p, d_n, J, T)``, ``(a, b) <= (c, d)``, and phase of a pn line.
+
+    A pair written neutron first is exchanged with the phase ``(-1)^(ja + jb - J - T)``.
+    """
+    (pa, a), (pb, b), (pc, c), (pd, d) = labels
+    if pa == pb or pc == pd:
+        msg = f"{where}: does not conserve charge"
+        raise ValueError(msg)
+    reason = forbidden_reason(orbits, a, b, c, d, J, None)
+    if reason is None and T not in (0, 1):
+        reason = f"T={T} is neither 0 nor 1"
+    if reason is not None:
+        msg = f"{where}: impossible matrix element: {reason}"
+        raise ValueError(msg)
+    phase = 1
+    if not pa:
+        a, b = b, a
+        phase *= _exchange_phase(orbits[a].j2, orbits[b].j2, J, T)
+    if not pc:
+        c, d = d, c
+        phase *= _exchange_phase(orbits[c].j2, orbits[d].j2, J, T)
+    if (a, b) > (c, d):
+        a, b, c, d = c, d, a, b
+    return (a, b, c, d, J, T), phase
+
+
+def _pn_product_states(raw: dict[JTKey, float]) -> dict[TBMEKey, float]:
+    """Product-state pn elements: ``sum_T V_JT``, over sqrt(2) per pair of different orbits.
+
+    As KSHELL's ``nushell2snt.py`` (which divides once per such pair).
+    """
+    pn: dict[TBMEKey, float] = {}
+    for (a, b, c, d, J, _T), v in raw.items():
+        w = v
+        if a != b:
+            w /= sqrt(2.0)
+        if c != d:
+            w /= sqrt(2.0)
+        pn[(a, b, c, d, J)] = pn.get((a, b, c, d, J), 0.0) + w
+    return pn
+
+
 def _oxbash_header(
     numbered: list[tuple[int, str]], n_valence: int, num: Callable[[str], float]
 ) -> tuple[list[float], float, int]:
@@ -250,6 +370,15 @@ def _position(space: ModelSpace, label: int, where: str) -> int:
         raise ValueError(msg) from None
 
 
+def _label_species(space: ModelSpace, label: int, where: str) -> tuple[bool, int]:
+    """``space.label_species(label)``, with ``where`` (file and line) in the error."""
+    try:
+        return space.label_species(label)
+    except ValueError as err:
+        msg = f"{where}: {err}"
+        raise ValueError(msg) from None
+
+
 def _parse_float32(text: str) -> float:
     return float(np.float32(text))
 
@@ -264,6 +393,12 @@ def read_interaction(
     of about 1e-6 MeV and is meant for code-code comparisons only. The ``Lawson``, ``Coulomb``
     and ``Delta`` attributes are not read here (``solve.build_interaction``).
     """
+    if space.proton_neutron:
+        msg = (
+            f"model space {space.name} labels protons and neutrons separately: its files are "
+            "read by read_pn_interaction"
+        )
+        raise ValueError(msg)
     num = _parse_float32 if cosmo_float32 else float
     spe = np.zeros(space.n_orbits)
     tbme: dict[JTKey, float] = {}
@@ -273,6 +408,39 @@ def read_interaction(
         for k, v in t.items():
             tbme[k] = tbme.get(k, 0.0) + v
     return CoupledInteraction(space=space, spe=spe, tbme=tbme)
+
+
+def read_pn_interaction(
+    spec: HamiltonianSpec, space: ModelSpace, n_valence: int, cosmo_float32: bool = False
+) -> PNCoupledInteraction:
+    """``read_interaction`` for a proton-neutron space: sum its proton-neutron OXBASH files.
+
+    Every file of such a space labels protons and neutrons separately (``_read_oxbash_pn``).
+    """
+    if not space.proton_neutron:
+        msg = f"model space {space.name} is an isospin space: use read_interaction"
+        raise ValueError(msg)
+    num = _parse_float32 if cosmo_float32 else float
+    total = PNCoupledInteraction(
+        space, np.zeros(space.n_orbits), np.zeros(space.n_orbits), {}, {}, {}
+    )
+    for f in spec.files:
+        part = _read_oxbash_pn(f, space, n_valence, num)
+        total.spe_p += part.spe_p
+        total.spe_n += part.spe_n
+        for mine, theirs in ((total.pp, part.pp), (total.nn, part.nn), (total.pn, part.pn)):
+            for k, v in theirs.items():
+                mine[k] = mine.get(k, 0.0) + v
+    return total
+
+
+def read_any_interaction(
+    spec: HamiltonianSpec, space: ModelSpace, n_valence: int, cosmo_float32: bool = False
+) -> CoupledInteraction | PNCoupledInteraction:
+    """``read_interaction`` or, for a proton-neutron space, ``read_pn_interaction``."""
+    if space.proton_neutron:
+        return read_pn_interaction(spec, space, n_valence, cosmo_float32)
+    return read_interaction(spec, space, n_valence, cosmo_float32)
 
 
 # ------------------------------------------------------------------ m-scheme interaction
