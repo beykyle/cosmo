@@ -1,12 +1,13 @@
 # Command reference
 
 ```console
-$ cosmo-gpu {levels,transitions,strength,transfer,plan} ...
+$ cosmo-gpu {levels,transitions,strength,transfer,density,plan} ...
 ```
 
 Every subcommand builds the M-scheme basis of one nucleus, finds its lowest states, and then
-does its own work with them. They all share the same options for describing the system and for
-running the solver, listed first below. Options must be typed in full.
+does its own work with them (`density` uses the Hamiltonian alone and finds no states). They
+all share the same options for describing the system and for running the solver, listed first
+below. Options must be typed in full.
 
 A command exits with status 0 on success and 2 on bad input, such as an unknown space or
 Hamiltonian, an impossible parity or truncation, a count out of range, or a missing or
@@ -61,7 +62,8 @@ subcommands stop with `error: not all requested states converged`.
   two are solved with one Hamiltonian; give `--add coulomb=VALUE` ($e^2/b$ in MeV) to choose
   it explicitly. A first line `# --add: H + ...` lists the terms. A CoSMo system file sets
   its own terms and refuses `--add`; `strength`,
-  `transfer` and multi-GPU runs (whose eigenvectors stay sharded) refuse `tt` and `jj`. The
+  `transfer`, `density` (which report energies of H itself) and multi-GPU runs of `levels`
+  (whose eigenvectors stay sharded) refuse `tt` and `jj`. The
   SDI uses the correct pair normalization, which differs from CoSMo's `Delta` in spaces with
   two orbits of equal $l$ and $j$. Definitions and conventions:
   {doc}`../how-it-works/interactions`.
@@ -267,7 +269,79 @@ $ cosmo-gpu strength 20Ne sd usdb --op M1 --steps 100
 : Lanczos steps (default 100). Takes the `transitions` operator options.
 
 From a $J = 0$ ground state the weights are $B$ values; otherwise they are summed over final
-$J$ and labelled so.
+$J$ and labelled so. The peaks are a Lanczos quadrature: fold them into $S(E)$ as in
+{ref}`Reconstructing S(E) and ρ(E) <peaks-to-densities>`.
+
+(cli-density)=
+## `density`
+
+The level density of one basis by stochastic Lanczos quadrature (see
+{ref}`level-densities`): no levels are solved for. The command writes the raw
+quadrature to a directory; smoothing and plotting are left to the reader.
+
+```console
+$ cosmo-gpu density 22Na sd usdb --out 22Na-density --pivots 32 --steps 150
+$ cosmo-gpu density 20Ne sd usdb --out 20Ne-by-j --by-j
+```
+
+It takes the system options; `--m2` and `--matvec` as above; and:
+
+`--out DIR`
+: Required. Writes `density_quadrature.csv` and `density_meta.json` in `DIR` (created if
+  needed). Existing files of these names are refused, never overwritten.
+
+`--pivots R`
+: Random pivots (default 32). The statistical error falls as $1/\sqrt{R}$.
+
+`--steps N`
+: Lanczos steps per pivot (default 100, capped at the dimension). Sets the energy resolution:
+  about (spectral width)$/N$ in the dense part of the spectrum.
+
+`--block B`
+: Pivots advanced together, one block product with $H$ per step (default 8).
+
+`--seed S`
+: Seed of the pivots (default 0). A seed gives the same pivots for any `--block`, CPU or GPU,
+  and any number of GPUs.
+
+`--by-j`
+: Split each pivot by $J$ (projection with $J^2$) and give each $J$ its own quadrature. Costs
+  about $n_J$ times the total density ($n_J$ the number of $J$ values).
+
+`--reorthogonalize`
+: Keep every Lanczos vector ($N \times B$ vectors in memory): no repeated (ghost) Ritz values.
+  The default, the plain recurrence, needs a few blocks of vectors and gives the same folded
+  density.
+
+The basis is the lowest $M$ by default, which holds every level once; at a larger `--m2` it
+holds the levels with $J \ge |M|$. Each parity is one basis (`--parity` where the space has
+both). The terms `--add tt`/`jj` are refused (they shift the energies). On several GPUs (one
+task per GPU, `--matvec gpu`) the pivots are the same vectors as on one GPU, and rank 0 writes
+the files.
+
+`density_quadrature.csv` has a header and one row per Ritz value:
+
+| column | meaning |
+| --- | --- |
+| `pivot` | pivot index $r$, 0 to $R-1$ |
+| `two_j` | $2J$ of the part (`--by-j`), or $-1$ for the whole pivot |
+| `k` | index of the Ritz value within the quadrature, from 0, in increasing energy |
+| `energy` | Ritz value $\theta_{rk}$ (MeV, eigenvalue of $H$, with `--lawson` of $H + \beta_\mathrm{cm} O$) |
+| `weight` | quadrature weight $w_{rk}$ |
+| `residual` | Ritz residual $\beta_N \lvert y_{Nk}\rvert$ (MeV); small means a converged level |
+
+Normalization: the weights of one pivot (`two_j` $-1$) sum to $\lVert r\rVert^2 = D$, the
+dimension, and $\rho(E) \approx \frac{1}{R}\sum_r\sum_k w_{rk}\,\delta(E - \theta_{rk})$
+counts levels (each $J$ once at the lowest $M$). With `--by-j` the rows of one `two_j` estimate
+the levels of that $J$, and a part's weights sum to the pivot's share in that $J$; summed over
+`two_j` they give the total. To smooth, fold with a Gaussian (or Lorentzian) wider than the
+Ritz spacing, (spectral width)$/N$, and take the error from the spread over pivots: see
+{ref}`Reconstructing S(E) and ρ(E) <peaks-to-densities>`, which has a short NumPy function for
+this file. `density_meta.json` records the system (nucleus, space, Hamiltonian, terms, Lawson
+$\beta_\mathrm{cm}$, $2M$, parity, truncation, $D$), the run ($R$, $N$, block, seed, `by_j`,
+the $2J$ range, reorthogonalization, the number of GPUs), the code version, the columns and the
+normalization. The standard output is a short header with $D$, $R$, $N$, the timings and the
+path of the CSV.
 
 ## `transfer`
 
@@ -304,5 +378,6 @@ the smaller $|M|$. A final $J$ that cannot be measured at that $M$ is marked
 
 ## `plan`
 
-Checks whether a `levels` run fits on a given number of GPUs, without a GPU. See
-{doc}`gpu-runs`.
+Checks whether a `levels` run, or with `--density` a `density` run (with its `--block`,
+`--steps`, `--by-j` and `--reorthogonalize`), fits on a given number of GPUs, without a GPU.
+See {doc}`gpu-runs`.

@@ -13,6 +13,7 @@ Most of these checks run as automated tests.
 | CoSMo operators | B(E2) $2\times10^{-5}$ relative, occupations $6\times10^{-6}$, spectroscopic factors $2\times10^{-5}$, M1 within $5\times10^{-5}$; stage-7 runs (E1-E4, M1-M3, GT, F, moments) to CoSMo's 6 printed digits |
 | PSDPF paper | all printed digits |
 | Internal | tables and kernels $10^{-13}$ relative; sum rules $10^{-10}$ |
+| Level densities | stochastic $N(E)$ and $\rho(E)$, total and per $J$, within 4 standard errors of the exact level counts (20Ne, 22Na, 24Mg) |
 
 ## KSHELL
 
@@ -57,6 +58,24 @@ In our transfer runs around 24Mg (see {doc}`tutorials/04-mg-transfer`), every su
 to $6\times10^{-15}$, and proton transfer equals neutron transfer to $3.4\times10^{-12}$, as
 isospin symmetry requires without Coulomb.
 
+## Level densities
+
+`density` is checked against counting discrete levels (`test_level_density.py`). The exact
+levels of 20Ne and 22Na (dimensions 640 and 6,116) come from the dense all-states reference
+({doc}`how-it-works/observables`), and those of 24Mg below about 200 levels from block Lanczos.
+Counts are compared folded with a 1 MeV Gaussian (see
+{ref}`Reconstructing S(E) and ρ(E) <peaks-to-densities>`).
+
+| Check | Agreement |
+| --- | --- |
+| Weights of a pivot | sum to $D$ to $10^{-12}$; moments $\langle r\vert H^m\vert r\rangle$, $m < 2N$, to $10^{-9}$ |
+| Reorthogonalized, $N = D$ (20Ne) | the Ritz values are all 640 levels ($10^{-9}$ MeV), the weights $\lvert\langle n\vert r\rangle\rvert^2$ |
+| $N(E)$, $\rho(E)$ of 20Ne, 22Na; $N(E)$ of 24Mg (slow) | within 4 standard errors on an energy grid |
+| Error versus pivots (22Na) | the spread of 8-pivot means is 4 times (within 2.8–5.5) the error of 128 pivots: $1/\sqrt{R}$ |
+| $J$ parts | sum to the pivot ($10^{-8}$; measured $10^{-11}$); their weights to $D$, moments to the total's ($10^{-10}$) |
+| $\rho_J$ of 20Ne, 22Na | every $J$: weight share and folded $N_J(E)$ within 4 standard errors of the exact counts per $J$ |
+| CPU, GPU, several GPUs (and thread ranks) | the same pivots bitwise; Ritz values to $10^{-11}$ MeV (short runs); moments to $10^{-10}$ |
+
 ## Published results
 
 The binding energies, shell gaps and the 40Ca 0⁻ state of the PSDPF paper are reproduced to all
@@ -92,6 +111,7 @@ several GPU tasks.
 - `test_operators.py`, `test_strength.py`, `test_one_nucleon.py`, `test_spectroscopy.py`,
   `test_center_of_mass.py`: sum rules, strength functions, the dense all-states reference, the
   Lawson term.
+- `test_level_density.py`: level densities against the exact level counts.
 - `test_basis.py`, `test_truncation.py`, `test_interaction.py`, `test_snt.py`,
   `test_modelspace.py`, `test_input_errors.py`, `test_edge_cases.py`: inputs (including the
   refused ones), basis and truncations.

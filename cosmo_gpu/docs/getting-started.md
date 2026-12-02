@@ -12,7 +12,7 @@ See {doc}`installation` for requirements, cluster setup and how to check the ins
 
 ## The `cosmo-gpu` command
 
-Installing the package provides one command, `cosmo-gpu`, with five subcommands:
+Installing the package provides one command, `cosmo-gpu`, with six subcommands:
 
 | Command | Computes |
 | --- | --- |
@@ -20,6 +20,7 @@ Installing the package provides one command, `cosmo-gpu`, with five subcommands:
 | `transitions` | B(Eλ) or B(Mλ) among the lowest levels, static moments; B(GT), B(F) and log ft to a neighbouring nucleus (`--final`) |
 | `strength` | an Eλ or Mλ strength function from the ground state (parity-conserving operators) |
 | `transfer` | one-nucleon addition or removal strength, with spectroscopic factors |
+| `density` | the level density (total or per $J$) by stochastic Lanczos quadrature, written as raw data |
 | `plan` | whether a large run fits on a given number of GPUs |
 
 Every option is described in {doc}`user-guide/cli`.

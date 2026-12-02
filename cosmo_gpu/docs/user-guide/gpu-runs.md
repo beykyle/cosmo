@@ -20,7 +20,7 @@ $ cosmo-gpu levels 28Si spsdpf fsu9 --parity -1 --hw 1:1 --matvec gpu -n 10
 ```
 
 The operator tables are built on the CPU and uploaded once; the solve then runs entirely on the
-GPU. `transitions`, `strength` and `transfer` accept `--matvec gpu` as well.
+GPU. `transitions`, `strength`, `transfer` and `density` accept `--matvec gpu` as well.
 
 ## Several GPUs
 
@@ -39,7 +39,20 @@ directory) stops every rank with the same error, but a task that crashes outrigh
 the others, which would wait for it until the time limit; with this option Slurm ends the
 whole step instead.
 
-Only `levels` runs on several GPUs. If the Lanczos basis does not fit in GPU memory, the run
+Only `levels` and `density` run on several GPUs. A density run deals the basis to the GPUs as
+a solve does; its pivots are drawn at each amplitude's place in the basis as built, so they are
+the vectors of a one-GPU run, and its CSV agrees with the one-GPU file to rounding (Ritz values
+to about $10^{-11}$ MeV for short runs; for long plain runs and `--by-j` parts the unconverged
+Ritz values move with rounding while the moments and folded densities agree). Rank 0 writes
+the files:
+
+```console
+$ srun --kill-on-bad-exit=1 --ntasks-per-node=4 --gpus-per-node=4 uv run --no-sync \
+    cosmo-gpu density 24Mg spsdpf fsu9 --parity -1 --hw 1:1 --matvec gpu \
+    --out 24Mg-1hw-density --pivots 32 --steps 200
+```
+
+If the Lanczos basis does not fit in GPU memory, the run
 stops before the solve and says how many GPUs it needs; you can check this in advance with
 `cosmo-gpu plan` (below). A step with more tasks on a node than visible GPUs, or with more GPUs
 than the basis has blocks with work, is refused as well.
@@ -123,6 +136,11 @@ the measured one. On one GPU it includes the tables of $T$ (and $N_\mathrm{cm}$ 
 term), computed after the solve while the Hamiltonian's tables are still on the device. With
 CoSMo's TT or JJ terms (`--add tt=`, `jj=` or a system file's), the rows of several GPUs read
 `refused`: a multi-GPU run keeps the eigenvectors sharded and cannot take the terms off.
+
+With `--density`, `plan` sizes a `density` run instead: the Hamiltonian's tables (and with
+`--by-j` the $J^2$ tables, resident beside them), a few blocks of `--block` pivots (default 8),
+with `--reorthogonalize` the `--steps` blocks of the kept basis, and on several GPUs the ring's
+receive buffers. A multi-GPU density run checks the same count before it starts.
 
 `plan` takes the system options of `levels`, the solver settings `--m2`, `--block`, `--ncv`
 and `--n-keep`, the GPU counts `--gpus` (default `1,2,4,8`), and either a GPU model with
