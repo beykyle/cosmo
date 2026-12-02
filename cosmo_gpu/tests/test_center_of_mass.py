@@ -8,7 +8,7 @@ import scipy.linalg as sla
 
 from cosmo_gpu.basis import build_basis
 from cosmo_gpu.center_of_mass import cm_interaction, position_matrices, with_lawson
-from cosmo_gpu.interaction import read_interaction, to_mscheme
+from cosmo_gpu.interaction import read_any_interaction, read_interaction, to_mscheme
 from cosmo_gpu.modelspace import load_hamiltonian_spec, load_model_space
 from cosmo_gpu.operator_tables import expand_to_csr, hamiltonian_tables
 from cosmo_gpu.solve import compute_levels
@@ -194,13 +194,18 @@ def test_closed_form_radials_match_quadrature():
 
 
 @pytest.mark.parametrize(
-    ("ham", "space_name", "nucleus", "parity", "hw"),
+    ("ham", "space_name", "nucleus", "parity", "hw", "tol"),
     [
-        ("psdmk", "psd", (2, 3), 1, (1, 1)),  # psdcm.int, 4He core: 9Be 1hw is +
-        ("sdpf-mu", "sdpf", (2, 3), -1, (1, 1)),  # sdpfcm.int, 16O core
+        ("psdmk", "psd", (2, 3), 1, (1, 1), 1e-6),  # psdcm.int, 4He core: 9Be 1hw is +
+        ("sdpf-mu", "sdpf", (2, 3), -1, (1, 1), 1e-6),  # sdpfcm.int, 16O core
+        # proton-neutron files: psdcmpn.int (4He core) prints 5 decimals, sdpfcmpn.int (16O)
+        ("psdu", "psdpn", (2, 3), 1, (1, 1), 1e-5),
+        ("spdfpn-nr", "sdpfpn", (2, 3), -1, (1, 1), 1e-5),
     ],
 )
-def test_other_catalogue_cm_files_equal_the_folded_operator(ham, space_name, nucleus, parity, hw):
+def test_other_catalogue_cm_files_equal_the_folded_operator(
+    ham, space_name, nucleus, parity, hw, tol
+):
     """Every CM file the catalogue adds is recognized and equals O (folded) to its digits."""
     import dataclasses
 
@@ -217,8 +222,9 @@ def test_other_catalogue_cm_files_equal_the_folded_operator(ham, space_name, nuc
     b = build_basis(space, z, n, parity=parity, truncation=make_truncation(space, z, n, hw))
     x = np.random.default_rng(3).standard_normal((3, b.dim))
     got = hamiltonian_operator(b, cm_interaction(space)).matvec(x)
-    want = hamiltonian_operator(b, to_mscheme(read_interaction(one, space, z + n))).matvec(x)
-    assert float(np.abs(got - want).max() / np.abs(want).max()) < 1e-6
+    inter = to_mscheme(read_any_interaction(one, space, z + n))
+    want = hamiltonian_operator(b, inter).matvec(x)
+    assert float(np.abs(got - want).max() / np.abs(want).max()) < tol
 
 
 def test_lawson_attribute_with_a_core_warns_at_the_caller(monkeypatch: pytest.MonkeyPatch):
