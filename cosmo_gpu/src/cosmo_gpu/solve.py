@@ -125,6 +125,20 @@ class Levels:
         if self.vectors is None:
             msg = "no eigenvectors stored"
             raise ValueError(msg)
+        j2 = self.good_j2()
+        return [State(self.vectors[k], self.basis, int(j2[k])) for k in range(len(j2))]
+
+    def good_j2(self) -> NDArray[np.int64]:
+        """Return each level's doubled J, checked as ``states`` checks it.
+
+        Needs no eigenvectors: the multi-GPU transfer checks its sharded states with it.
+
+        Raises
+        ------
+        ValueError
+            If the solver did not converge or a level's <J> is not a half-integer (within
+            ``BAD_SPIN_TOL``).
+        """
         if not self.converged:
             msg = "not all requested states converged; raise --nev or check the residuals"
             raise ValueError(msg)
@@ -134,7 +148,7 @@ class Levels:
             js = ", ".join(f"level {k + 1}: <J> = {self.spins[k]:.4f}" for k in bad)
             msg = f"levels without good J ({js}); near-degenerate states of different J?"
             raise ValueError(msg)
-        return [State(self.vectors[k], self.basis, int(j2[k])) for k in range(len(j2))]
+        return np.asarray(j2, dtype=np.int64)
 
 
 @dataclass(frozen=True)

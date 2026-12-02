@@ -464,3 +464,172 @@ def test_density_that_does_not_fit_fails_on_every_rank(comm):
             reorthogonalize=True,
             comm=comm,
         )
+
+
+def _transfer_systems():
+    """24Mg 0hw+ -> 25Mg 1hw- (spsdpf, FSU), the bases as ``cosmo-gpu transfer`` sets them up."""
+    from cosmo_gpu.solve import setup_system
+
+    lo = setup_system("24Mg", "spsdpf", "fsu9", parity=1, hw=(0, 0))
+    hi = setup_system("25Mg", "spsdpf", "fsu9", m2=1, parity=-1, hw=(1, 1))
+    return lo, hi
+
+
+def _one_gpu_states(basis, inter, nev: int):
+    """Lowest ``nev`` states on this rank's GPU alone: vectors (host) and doubled J."""
+    from cosmo_gpu.angular import doubled_j
+    from cosmo_gpu.backend_cuda import CupyBackend
+    from cosmo_gpu.lanczos import block_lanczos
+    from cosmo_gpu.onthefly import j_expectation
+    from cosmo_gpu.onthefly_cuda import CudaOperator
+    from cosmo_gpu.operator_tables import hamiltonian_tables, jplus_tables
+
+    res = block_lanczos(
+        CudaOperator(hamiltonian_tables(basis, inter)).matvec, basis.dim, nev, CupyBackend()
+    )
+    assert res.converged
+    spins = j_expectation(res.eigenvectors, CudaOperator(jplus_tables(basis)), basis.m2)
+    return res.eigenvalues, cp.asnumpy(res.eigenvectors), doubled_j(spins)
+
+
+def test_transfer_distributed_matches_one_gpu(comm):
+    """``transfer_distributed`` (both nuclei solved on all ranks, each basis in its own dealt
+    order, H kept for the strength functions) against one GPU on its own solves: level
+    energies, n_j, totals, S of the resolved states and the strength-function peaks."""
+    from cosmo_gpu.backend_cuda import CupyBackend
+    from cosmo_gpu.center_of_mass import j2_interaction
+    from cosmo_gpu.distributed_cuda import transfer_distributed
+    from cosmo_gpu.one_nucleon import one_nucleon_strength
+    from cosmo_gpu.onthefly_cuda import CudaOperator
+    from cosmo_gpu.operator_tables import hamiltonian_tables
+    from cosmo_gpu.operators import State, expectation, number
+
+    lo, hi = _transfer_systems()
+    run = transfer_distributed(
+        lo.basis, lo.inter, [(-1, hi.basis, hi.inter)],
+        proton=False, n_initial=2, n_resolved=6, n_steps=20, comm=comm,
+    )  # fmt: skip
+    assert run.error is None
+    e_i, v_i, ji2 = _one_gpu_states(lo.basis, lo.inter, 2)
+    e_f, v_f, jf2 = _one_gpu_states(hi.basis, hi.inter, 6)
+    np.testing.assert_allclose(run.initial.energies, e_i, rtol=0, atol=1e-7)
+    np.testing.assert_array_equal(run.initial_j2, ji2)
+    (fr,) = run.finals
+    assert fr.levels is not None
+    np.testing.assert_allclose(fr.levels.energies, e_f, rtol=0, atol=1e-7)
+    np.testing.assert_array_equal(fr.final_j2, jf2)
+    space = lo.basis.space
+    n_j = [
+        [expectation(number(space, o, False), State(v, lo.basis, 0)) for o in range(space.n_orbits)]
+        for v in v_i
+    ]
+    np.testing.assert_allclose(run.occupations, n_j, rtol=0, atol=1e-8)
+    tj = j2_interaction(space)
+    single = one_nucleon_strength(
+        hi.basis, lo.basis, False, cp.asarray(v_i), ji2,
+        lambda t: CudaOperator(t).matvec,
+        CudaOperator(hamiltonian_tables(hi.basis, hi.inter)).matvec,
+        CudaOperator(hamiltonian_tables(hi.basis, tj)).matvec,
+        CupyBackend(),
+        initial_j2_matvec=CudaOperator(hamiltonian_tables(lo.basis, tj)).matvec,
+        n_steps=20, final=cp.asarray(v_f), final_j2=jf2,
+    )  # fmt: skip
+    assert len(fr.channels) == len(single) > 0
+    worst = {"total": 0.0, "S": 0.0, "peak": 0.0}
+    for got, want in zip(fr.channels, single, strict=True):
+        assert (got.orbit, got.initial, got.jf2) == (want.orbit, want.initial, want.jf2)
+        if np.isnan(want.total):
+            assert np.isnan(got.total)
+            continue
+        worst["total"] = max(worst["total"], abs(got.total - want.total))
+        assert got.total == pytest.approx(want.total, rel=1e-7, abs=1e-9)
+        worst["S"] = max(worst["S"], float(np.max(np.abs(got.resolved**2 - want.resolved**2))))
+        np.testing.assert_allclose(got.resolved**2, want.resolved**2, rtol=0, atol=1e-8)
+        assert got.strength is not None
+        assert want.strength is not None
+        big = want.strength.weights * want.scale > 1e-4
+        d = np.abs(got.strength.energies - want.strength.energies)[big]
+        worst["peak"] = max(worst["peak"], float(d.max(initial=0.0)))
+        np.testing.assert_allclose(
+            got.strength.energies[big], want.strength.energies[big], rtol=0, atol=1e-5
+        )
+    if comm.rank == 0:
+        print(f"\n# transfer 24Mg -> 25Mg on {comm.size} GPUs vs one: largest differences {worst}")
+
+
+def _tokens_agree(single: str, multi: str) -> None:
+    """The report lines (not the comments) agree: words equal, numbers to their last digit."""
+
+    def lines(text: str) -> list[list[str]]:
+        keep = [x for x in text.splitlines() if not x.startswith("#") or "final parity" in x]
+        return [x.split() for x in keep]
+
+    a, b = lines(single), lines(multi)
+    assert len(a) == len(b) > 5
+    for x, y in zip(a, b, strict=True):
+        assert len(x) == len(y), (x, y)
+        for u, v in zip(x, y, strict=True):
+            try:
+                fu, fv = float(u), float(v)
+            except ValueError:
+                assert u == v, (x, y)
+                continue
+            digits = len(u.split(".")[1]) if "." in u else 0
+            assert abs(fu - fv) <= 1.01 * 10.0**-digits + 1e-7, (x, y)
+
+
+def test_transfer_command_on_several_gpus(comm, monkeypatch, capsys):
+    """``srun -n N cosmo-gpu transfer ... --matvec gpu`` prints the one-GPU report on rank 0
+    (to the printed digits) and nothing on the other ranks."""
+    from cosmo_gpu.cli import main
+
+    argv = ["transfer", "24Mg", "25Mg", "spsdpf", "fsu9", "--parity", "1", "--hw", "0:0"]
+    argv += ["--final-hw", "1:1", "--final-parity", "-1", "--initial", "2", "--resolved", "4"]
+    argv += ["--steps", "10", "--matvec", "gpu"]
+    tasks = os.environ["SLURM_STEP_NUM_TASKS"]
+    monkeypatch.delenv("SLURM_STEP_NUM_TASKS")  # one task: every rank runs on its own GPU
+    assert main(argv) == 0
+    single = capsys.readouterr().out
+    monkeypatch.setenv("SLURM_STEP_NUM_TASKS", tasks)
+    comm.barrier()
+    assert main(argv) == 0
+    multi = capsys.readouterr()
+    if comm.rank == 0:
+        _tokens_agree(single, multi.out)
+    else:
+        assert multi.out == ""
+    comm.barrier()
+
+
+def test_transfer_with_idle_ranks_and_dense_bases(comm):
+    """16O -> 17O (sd): one initial state in one block and three final blocks, both solved
+    densely and dealt over more ranks than blocks; every orbit's total is 2j + 1 and each
+    single-particle state has S = 1."""
+    from cosmo_gpu.distributed_cuda import transfer_distributed
+    from cosmo_gpu.solve import setup_system
+
+    lo = setup_system("16O", "sd", "usdb")
+    hi = setup_system("17O", "sd", "usdb", m2=1)
+    run = transfer_distributed(
+        lo.basis, lo.inter, [(1, hi.basis, hi.inter)],
+        proton=False, n_initial=1, n_resolved=3, n_steps=2, comm=comm,
+    )  # fmt: skip
+    (fr,) = run.finals
+    assert sorted(round(c.total, 10) for c in fr.channels) == [2.0, 4.0, 6.0]
+    for c in fr.channels:
+        s = c.resolved[np.abs(c.resolved) > 1e-8] ** 2 / (c.jf2 + 1)
+        np.testing.assert_allclose(s, [1.0], atol=1e-12)
+
+
+def test_transfer_that_does_not_fit_fails_on_every_rank(comm, monkeypatch):
+    """One rank short of device memory: the transfer run refuses on every rank."""
+    import cosmo_gpu.distributed_cuda as dc
+
+    real = dc._room
+    monkeypatch.setattr(dc, "_room", lambda: 1e3 if comm.rank == 1 else real())
+    lo, hi = _transfer_systems()
+    with pytest.raises(RuntimeError, match="transfer run's vectors need .* on rank 1"):
+        dc.transfer_distributed(
+            lo.basis, lo.inter, [(-1, hi.basis, hi.inter)],
+            proton=False, n_initial=1, n_resolved=0, n_steps=0, comm=comm,
+        )  # fmt: skip
