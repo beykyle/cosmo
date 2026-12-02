@@ -466,6 +466,11 @@ def test_density_that_does_not_fit_fails_on_every_rank(comm):
         )
 
 
+# both runs solve their states separately: a tight tolerance keeps the strength functions
+# interior Ritz values (sensitive to the pivots: 5e-4 MeV apart at the default 1e-8) together
+TIGHT = 1e-11
+
+
 def _transfer_systems():
     """24Mg 0hw+ -> 25Mg 1hw- (spsdpf, FSU), the bases as ``cosmo-gpu transfer`` sets them up."""
     from cosmo_gpu.solve import setup_system
@@ -485,7 +490,11 @@ def _one_gpu_states(basis, inter, nev: int):
     from cosmo_gpu.operator_tables import hamiltonian_tables, jplus_tables
 
     res = block_lanczos(
-        CudaOperator(hamiltonian_tables(basis, inter)).matvec, basis.dim, nev, CupyBackend()
+        CudaOperator(hamiltonian_tables(basis, inter)).matvec,
+        basis.dim,
+        nev,
+        CupyBackend(),
+        SolverOptions(tol=TIGHT),
     )
     assert res.converged
     spins = j_expectation(res.eigenvectors, CudaOperator(jplus_tables(basis)), basis.m2)
@@ -508,6 +517,7 @@ def test_transfer_distributed_matches_one_gpu(comm):
     run = transfer_distributed(
         lo.basis, lo.inter, [(-1, hi.basis, hi.inter)],
         proton=False, n_initial=2, n_resolved=6, n_steps=20, comm=comm,
+        opts=SolverOptions(tol=TIGHT),
     )  # fmt: skip
     assert run.error is None
     e_i, v_i, ji2 = _one_gpu_states(lo.basis, lo.inter, 2)
@@ -593,7 +603,7 @@ def test_transfer_command_on_several_gpus(comm, monkeypatch, capsys):
 
     argv = ["transfer", "24Mg", "25Mg", "spsdpf", "fsu9", "--parity", "1", "--hw", "0:0"]
     argv += ["--final-hw", "1:1", "--final-parity", "-1", "--initial", "2", "--resolved", "4"]
-    argv += ["--steps", "10", "--matvec", "gpu"]
+    argv += ["--steps", "10", "--tol", str(TIGHT), "--matvec", "gpu"]
     tasks = os.environ["SLURM_STEP_NUM_TASKS"]
     monkeypatch.delenv("SLURM_STEP_NUM_TASKS")  # one task: every rank runs on its own GPU
     assert main(argv) == 0
