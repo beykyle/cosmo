@@ -13,20 +13,25 @@ single-GPU path on its vector shards (``DistributedBackend``).
 
 from __future__ import annotations
 
+import contextlib
 import faulthandler
 import hashlib
+import itertools
 import os
 import signal
 import time
-from dataclasses import replace
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import cupy as cp
 import numpy as np
+import scipy.linalg as sla
 from cupy.cuda import nccl
 from numpy.typing import NDArray
 
 from cosmo_gpu.angular import j_from_squares
+from cosmo_gpu.backend import Array
 from cosmo_gpu.backend_cuda import CupyBackend, DeviceArray
 from cosmo_gpu.basis import MBasis
 from cosmo_gpu.center_of_mass import j2_interaction
@@ -51,6 +56,16 @@ from cosmo_gpu.distributed import (
     select_device,
     slurm_world,
 )
+from cosmo_gpu.distributed_transfer import (
+    FinalRun,
+    MakeOperator,
+    Side,
+    TransferRun,
+    built_shard,
+    check_transfer_memory,
+    occupations,
+    sharded_one_nucleon,
+)
 from cosmo_gpu.interaction import MSchemeInteraction
 from cosmo_gpu.lanczos import (
     ProgressLog,
@@ -60,21 +75,26 @@ from cosmo_gpu.lanczos import (
     planned_basis,
 )
 from cosmo_gpu.level_density import Quadrature, basis_j2_range, stochastic_quadrature
+from cosmo_gpu.one_nucleon import Channel, pivot_counts
+from cosmo_gpu.onthefly import j_expectation, jplus_operator
 from cosmo_gpu.onthefly_cuda import CudaOperator
 from cosmo_gpu.operator_tables import (
     OperatorTables,
     block_costs,
+    expand_to_csr,
     hamiltonian_tables,
     jplus_tables,
 )
 from cosmo_gpu.plan import (
     MARGIN_BYTES,
     MARGIN_SHARE,
+    TransferRows,
     density_vector_bytes,
     memory_shortfall,
     solve_vector_bytes,
+    transfer_vector_bytes,
 )
-from cosmo_gpu.solve import Levels
+from cosmo_gpu.solve import DENSE_LIMIT, Levels
 
 
 class NcclComm:
@@ -131,6 +151,19 @@ class NcclComm:
         self.allreduce(np.zeros(1))
 
 
+def _stack_dumps() -> None:
+    """Dump every thread's stack to stderr on ``scancel --signal=USR1`` (a hung rank).
+
+    Skipped when stderr has no file descriptor (captured, as under pytest's ``capsys``):
+    ``faulthandler`` needs one, and the run itself must not fail for it.
+    """
+    with contextlib.suppress(ValueError, OSError):  # io.UnsupportedOperation: no fileno
+        faulthandler.register(signal.SIGUSR1, all_threads=True)
+
+
+_COMMUNICATORS = itertools.count()  # communicators created by this process (init_nccl)
+
+
 def init_nccl(id_dir: Path | None = None) -> NcclComm:
     """Select this rank's GPU and create the communicator (NCCL id shared through a file)."""
     rank, size = slurm_world()
@@ -148,7 +181,10 @@ def init_nccl(id_dir: Path | None = None) -> NcclComm:
     step = os.environ.get("SLURM_STEP_ID", "0")
     attempt = os.environ.get("SLURM_RESTART_COUNT", "0")  # a requeued job reuses its id
     base = id_dir or Path(os.environ.get("SLURM_SUBMIT_DIR", "."))
-    path = base / f".nccl-id-{job}.{step}.{attempt}"
+    # one file per communicator: every rank creates its communicators in the same order, so
+    # the count agrees; a reused name let a rank read the file of an earlier communicator (a
+    # stale or vanishing entry) and fail alone while the others waited for it
+    path = base / f".nccl-id-{job}.{step}.{attempt}.{next(_COMMUNICATORS)}"
     if rank == 0:
         tmp = path.with_name(path.name + ".tmp")  # per step: concurrent steps do not collide
         tmp.write_text(bytes(nccl.get_unique_id()).hex())
@@ -230,12 +266,12 @@ def _check_memory(ncv: int, block: int, layout: Layout, comm: NcclComm) -> None:
 
 
 def _dealt_tables(
-    basis: MBasis, inter: MSchemeInteraction, comm: NcclComm
+    basis: MBasis, inter: MSchemeInteraction, comm: NcclComm, idle_ok: bool = False
 ) -> tuple[OperatorTables, Layout, NDArray[np.int64]]:
     """H's tables with the blocks dealt to the ranks and renumbered; the layout and block order.
 
-    A build that fails on one rank (host memory) and more ranks than blocks with work raise
-    on every rank.
+    A build that fails on one rank (host memory) and, unless ``idle_ok``, more ranks than
+    blocks with work raise on every rank.
     """
 
     def build() -> tuple[OperatorTables, NDArray[np.int64], NDArray[np.int64]]:
@@ -244,7 +280,10 @@ def _dealt_tables(
         return permute_tables(th, order), order, bounds
 
     th, order, bounds = guarded(comm, "building the H tables", build)
-    guarded(comm, "checking the GPU count", lambda: check_rank_count(block_costs(th), comm.size))
+    if not idle_ok:
+        guarded(
+            comm, "checking the GPU count", lambda: check_rank_count(block_costs(th), comm.size)
+        )
     return th, Layout(bounds, th.dst.block_offset), order
 
 
@@ -271,6 +310,24 @@ def _resume_point(
     return fp, gens
 
 
+@dataclass
+class Solved:
+    """A multi-GPU solve with its eigenvectors kept: this rank's shards and their layout.
+
+    ``vectors`` holds this rank's columns of every eigenvector (rows), in the basis
+    ``basis`` (the built one with its blocks renumbered rank by rank: ``order[i]`` is the
+    built block now at ``i``, as ``MBasis.permuted``); ``layout`` splits it over the ranks.
+    ``H`` is the Hamiltonian on these shards when it was kept (``keep_h``).
+    """
+
+    levels: Levels
+    vectors: DeviceArray
+    layout: Layout
+    order: NDArray[np.int64]
+    basis: MBasis
+    H: DistributedOperator | None = None
+
+
 def solve_distributed(
     basis: MBasis,
     inter: MSchemeInteraction,
@@ -287,19 +344,39 @@ def solve_distributed(
     ``opts`` sets the solver (``SolverOptions``), ``run`` the checkpoints and eigenvector
     output (``RunOptions``). With a checkpoint the solver state is
     saved at the first thick restart after every ``run.checkpoint_every`` seconds (rank 0
-    decides, so all ranks save the same restart).
+    decides, so all ranks save the same restart). ``solve_sharded`` also returns the
+    eigenvector shards.
+    """
+    return solve_sharded(basis, inter, nev, opts, run, comm).levels
+
+
+def solve_sharded(
+    basis: MBasis,
+    inter: MSchemeInteraction,
+    nev: int,
+    opts: SolverOptions | None = None,
+    run: RunOptions | None = None,
+    comm: NcclComm | None = None,
+    *,
+    keep_h: bool = False,
+    idle_ok: bool = False,
+) -> Solved:
+    """``solve_distributed`` that keeps this rank's eigenvector shards (``Solved``).
+
+    ``keep_h`` keeps H's device tables (else they are freed before J is measured);
+    ``idle_ok`` allows ranks without blocks (a basis with fewer blocks than GPUs).
     """
     opts = opts or SolverOptions()
     run = run or RunOptions()
     comm = comm or init_nccl()
-    faulthandler.register(signal.SIGUSR1, all_threads=True)  # `scancel --signal=USR1` dumps stacks
+    _stack_dumps()
     nev = min(nev, basis.dim)
     ncv, kept = planned_basis(nev, opts.block, basis.dim, opts.ncv, opts.n_keep)
     t: dict[str, float] = {}
     t0 = time.perf_counter()
     fp, gens = _resume_point(basis, inter, nev, ncv, opts, run, comm)
     built, built_offset = basis, basis.block_offset
-    th, layout, order = _dealt_tables(basis, inter, comm)
+    th, layout, order = _dealt_tables(basis, inter, comm, idle_ok)
     basis = th.dst  # the blocks renumbered rank by rank: vectors live in this order
     t["build_tables"] = time.perf_counter() - t0
 
@@ -347,7 +424,8 @@ def solve_distributed(
     peak_solve = cp.get_default_memory_pool().total_bytes()
 
     t0 = time.perf_counter()
-    del H  # free the device tables before J+ is uploaded
+    h_kept = H if keep_h else None
+    del H  # free the device tables before J+ is uploaded (unless kept)
     cp.get_default_memory_pool().free_all_blocks()
     spins, jplus_bytes = _spins(basis, res.eigenvectors, comm, layout, opts.block)
     t["spins"] = time.perf_counter() - t0
@@ -371,9 +449,10 @@ def solve_distributed(
         "matvec_calls": float(res.n_matvec // opts.block),
         "ncv": float(ncv),
     }
-    return Levels(
+    lev = Levels(
         built, res.eigenvalues, spins, res.residuals, res.converged, res.n_matvec, t, info=info
     )
+    return Solved(lev, res.eigenvectors, layout, order, basis, h_kept)
 
 
 def _check_density_memory(
@@ -426,7 +505,7 @@ def density_distributed(
     step (``srun --kill-on-bad-exit=1``).
     """
     comm = comm or init_nccl()
-    faulthandler.register(signal.SIGUSR1, all_threads=True)
+    _stack_dumps()
     t: dict[str, float] = {}
     t0 = time.perf_counter()
     built_offset = basis.block_offset
@@ -468,3 +547,227 @@ def density_distributed(
     cp.cuda.Device().synchronize()
     t["quadrature"] = time.perf_counter() - t0
     return quads, t
+
+
+def _dense_sharded(
+    basis: MBasis, inter: MSchemeInteraction, nev: int, comm: NcclComm, keep_h: bool
+) -> Solved:
+    """Solve a basis of at most ``DENSE_LIMIT`` states densely, as one GPU does, and shard it.
+
+    Rank 0 diagonalizes H in the built order (the single-device path of ``solve``) and sends
+    the levels and vectors to every rank, which keeps its shard of the dealt layout; ranks
+    may own no block (``idle_ok``). ``keep_h`` uploads H's tables on that layout.
+    """
+    t0 = time.perf_counter()
+    th, layout, order = _dealt_tables(basis, inter, comm, idle_ok=True)
+    nev = min(nev, basis.dim)
+
+    def solve() -> NDArray[np.float64]:
+        out = np.zeros(nev * (2 + basis.dim))
+        if comm.rank == 0:  # one solve, so every rank gets the same eigenvector signs
+            w, v = sla.eigh(expand_to_csr(hamiltonian_tables(basis, inter)).toarray())
+            vecs = np.ascontiguousarray(v[:, :nev].T)
+            spins = j_expectation(vecs, jplus_operator(basis), basis.m2)
+            out[:] = np.concatenate([w[:nev], spins, vecs.ravel()])
+        return out
+
+    data = comm.allreduce(guarded(comm, "the dense solve", solve))
+    energies, spins = data[:nev], data[nev : 2 * nev]
+    vecs = data[2 * nev :].reshape(nev, basis.dim)
+    shard = cp.asarray(built_shard(vecs, basis.block_offset, order, layout, comm.rank))
+    H = distributed_cuda_operator(th, comm, layout, layout)[0] if keep_h else None
+    perm = th.dst
+    del th
+    t = {"solve": time.perf_counter() - t0}
+    lev = Levels(basis, energies, spins, np.zeros(nev), True, 0, t)
+    return Solved(lev, shard, layout, order, perm, H)
+
+
+def _solve_side(
+    basis: MBasis,
+    inter: MSchemeInteraction,
+    nev: int,
+    opts: SolverOptions,
+    comm: NcclComm,
+    keep_h: bool,
+) -> Solved:
+    """One basis of a transfer run, solved as on one GPU: densely when small, else Lanczos."""
+    if basis.dim <= DENSE_LIMIT:
+        return _dense_sharded(basis, inter, nev, comm, keep_h)
+    return solve_sharded(basis, inter, nev, opts, comm=comm, keep_h=keep_h, idle_ok=True)
+
+
+def _room() -> float:
+    """Device bytes this rank can still give to vectors (the solver's margin kept free)."""
+    pool = cp.get_default_memory_pool()
+    pool.free_all_blocks()
+    free, total = cp.cuda.runtime.memGetInfo()
+    avail = free + pool.total_bytes() - pool.used_bytes()
+    return float(avail - MARGIN_BYTES - MARGIN_SHARE * total)
+
+
+def transfer_distributed(
+    src: MBasis,
+    src_inter: MSchemeInteraction,
+    finals: list[tuple[int, MBasis, MSchemeInteraction]],
+    *,
+    proton: bool,
+    n_initial: int,
+    n_resolved: int,
+    n_steps: int,
+    opts: SolverOptions | None = None,
+    comm: NcclComm | None = None,
+) -> TransferRun:
+    """``cosmo-gpu transfer`` on all ranks of the job, one GPU each (``distributed_transfer``).
+
+    Solves the lowest ``n_initial`` states of ``src`` (A) with their shards kept, takes their
+    occupations of the transferred species, then for each ``(parity, basis, interaction)`` of
+    ``finals`` (A +- 1) solves its lowest ``n_resolved`` states (none for 0: its blocks are
+    then dealt by H's cost alone) with H kept when ``n_steps`` > 0, and runs
+    ``one_nucleon.one_nucleon_strength`` on the shards. Each side keeps the block order of its
+    own solve (``Side``); a basis of at most ``DENSE_LIMIT`` states is solved densely and
+    sharded, and ranks without blocks of a small basis are allowed.
+
+    Before each J split a collective check (``check_transfer_memory``) refuses, on every
+    rank, vectors that would not fit beside the resident tables. Energies are eigenvalues of
+    the Hamiltonian as given: a Lawson term is not taken off (as in multi-GPU ``levels``).
+    Returns the same ``TransferRun`` on every rank; one with ``error`` set stops at states
+    without convergence or good J, as one GPU does.
+    """
+    comm = comm or init_nccl()
+    _stack_dumps()
+    opts = opts or SolverOptions()
+    a = _solve_side(src, src_inter, n_initial, opts, comm, keep_h=False)
+    try:
+        ji2 = a.levels.good_j2()
+    except ValueError as err:
+        return TransferRun(a.levels, np.zeros(0, np.int64), np.zeros((0, 0)), error=str(err))
+    side_a = Side(src, a.order, a.basis, a.layout)
+    occ = occupations(comm, side_a, a.vectors, proton, _maker(comm), CupyBackend())
+    cp.get_default_memory_pool().free_all_blocks()
+    out = TransferRun(a.levels, ji2, occ)
+    for parity, basis, inter in finals:
+        try:
+            out.finals.append(
+                _transfer_final(
+                    comm,
+                    side_a,
+                    a.vectors,
+                    ji2,
+                    parity,
+                    basis,
+                    inter,
+                    proton,
+                    n_resolved,
+                    n_steps,
+                    opts,
+                )
+            )
+        except _StatesError as err:
+            out.error = str(err)
+            return out
+        cp.get_default_memory_pool().free_all_blocks()
+    return out
+
+
+class _StatesError(ValueError):
+    """Final states that cannot be used (not converged, no good J): the run stops there."""
+
+
+def _maker(comm: NcclComm) -> MakeOperator:
+    """Return the operator factory of ``distributed_transfer`` on NCCL and the CUDA kernel."""
+
+    def make(t: OperatorTables, dst: Layout, src: Layout) -> Callable[[Array], Array]:
+        return distributed_cuda_operator(t, comm, dst, src)[0].matvec
+
+    return make
+
+
+def _transfer_final(
+    comm: NcclComm,
+    side_a: Side,
+    initial: DeviceArray,
+    ji2: NDArray[np.int64],
+    parity: int,
+    basis: MBasis,
+    inter: MSchemeInteraction,
+    proton: bool,
+    n_resolved: int,
+    n_steps: int,
+    opts: SolverOptions,
+) -> FinalRun:
+    """One final parity of ``transfer_distributed``; its device tables are freed on return."""
+    lev_f: Levels | None = None
+    jf2: NDArray[np.int64] | None = None
+    final: DeviceArray | None = None
+    if n_resolved:
+        f = _solve_side(basis, inter, n_resolved, opts, comm, keep_h=n_steps > 0)
+        try:
+            jf2 = f.levels.good_j2()
+        except ValueError as err:
+            raise _StatesError(str(err)) from err
+        lev_f, final, H = f.levels, f.vectors, f.H
+        side_f = Side(basis, f.order, f.basis, f.layout)
+    else:
+        th, layout, order = _dealt_tables(basis, inter, comm, idle_ok=True)
+        H = distributed_cuda_operator(th, comm, layout, layout)[0] if n_steps else None
+        side_f = Side(basis, order, th.dst, layout)
+        del th
+
+    chans = transfer_on_shards(
+        comm, side_a, initial, ji2, side_f, final, jf2, H, proton=proton, n_steps=n_steps
+    )
+    return FinalRun(parity, lev_f, jf2, chans)
+
+
+def transfer_on_shards(
+    comm: NcclComm,
+    side_a: Side,
+    initial: DeviceArray,
+    ji2: NDArray[np.int64],
+    side_f: Side,
+    final: DeviceArray | None,
+    jf2: NDArray[np.int64] | None,
+    H: DistributedOperator | None,
+    *,
+    proton: bool,
+    n_steps: int,
+) -> list[Channel]:
+    """Run the strength part of ``transfer_distributed`` on given shards (after both solves).
+
+    ``initial`` are this rank's shards of the initial states on ``side_a`` (in its block
+    order), ``final`` those of the final states on ``side_f`` (or None), ``H`` the
+    Hamiltonian on ``side_f``'s shards (needed for ``n_steps`` > 0). Checks the memory on
+    every rank first (``check_transfer_memory``); the channels are identical on every rank.
+    """
+
+    def check() -> None:
+        k, j_steps, parts = pivot_counts(side_f.basis, side_a.basis, ji2)
+        n_final = 0 if jf2 is None else len(jf2)
+        rows = TransferRows(len(ji2), n_final, k, j_steps, parts, n_steps > 0)
+        # every rank counts the widest shares: then each memory check inside the run
+        # (strength._check_basis_memory: this rank's width against the least free memory of
+        # all ranks) passes on every rank, and none raises alone
+        wide, wide_a = side_f.layout.max_width, side_a.layout.max_width
+        need = transfer_vector_bytes(rows, wide, wide, wide_a, wide_a, True)
+        check_transfer_memory(comm, need, _room())
+
+    return guarded(
+        comm,
+        "the transfer run",
+        lambda: sharded_one_nucleon(
+            comm,
+            side_a,
+            side_f,
+            proton,
+            initial,
+            ji2,
+            _maker(comm),
+            CupyBackend(),
+            None if H is None else H.matvec,
+            n_steps=n_steps,
+            final=final,
+            final_j2=jf2,
+            before_split=check,
+        ),
+    )

@@ -8,6 +8,7 @@ from cosmo_gpu/.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -464,3 +465,338 @@ def test_density_that_does_not_fit_fails_on_every_rank(comm):
             reorthogonalize=True,
             comm=comm,
         )
+
+
+# both runs solve their states separately: a tight tolerance keeps the strength functions
+# interior Ritz values (sensitive to the pivots: 5e-4 MeV apart at the default 1e-8) together
+TIGHT = 1e-11
+
+
+def _transfer_systems():
+    """24Mg 0hw+ -> 25Mg 1hw- (spsdpf, FSU), the bases as ``cosmo-gpu transfer`` sets them up."""
+    from cosmo_gpu.solve import setup_system
+
+    lo = setup_system("24Mg", "spsdpf", "fsu9", parity=1, hw=(0, 0))
+    hi = setup_system("25Mg", "spsdpf", "fsu9", m2=1, parity=-1, hw=(1, 1))
+    return lo, hi
+
+
+def _one_gpu_states(basis, inter, nev: int):
+    """Lowest ``nev`` states on this rank's GPU alone: vectors (host) and doubled J."""
+    from cosmo_gpu.angular import doubled_j
+    from cosmo_gpu.backend_cuda import CupyBackend
+    from cosmo_gpu.lanczos import block_lanczos
+    from cosmo_gpu.onthefly import j_expectation
+    from cosmo_gpu.onthefly_cuda import CudaOperator
+    from cosmo_gpu.operator_tables import hamiltonian_tables, jplus_tables
+
+    res = block_lanczos(
+        CudaOperator(hamiltonian_tables(basis, inter)).matvec,
+        basis.dim,
+        nev,
+        CupyBackend(),
+        SolverOptions(tol=TIGHT),
+    )
+    assert res.converged
+    spins = j_expectation(res.eigenvectors, CudaOperator(jplus_tables(basis)), basis.m2)
+    return res.eigenvalues, cp.asnumpy(res.eigenvectors), doubled_j(spins)
+
+
+def test_transfer_distributed_matches_one_gpu(comm):
+    """``transfer_distributed`` (both nuclei solved on all ranks, each basis in its own dealt
+    order, H kept for the strength functions) against one GPU on its own solves: level
+    energies, n_j, totals, S of the resolved states and the strength-function peaks."""
+    from cosmo_gpu.backend_cuda import CupyBackend
+    from cosmo_gpu.center_of_mass import j2_interaction
+    from cosmo_gpu.distributed_cuda import transfer_distributed
+    from cosmo_gpu.one_nucleon import one_nucleon_strength
+    from cosmo_gpu.onthefly_cuda import CudaOperator
+    from cosmo_gpu.operator_tables import hamiltonian_tables
+    from cosmo_gpu.operators import State, expectation, number
+
+    lo, hi = _transfer_systems()
+    run = transfer_distributed(
+        lo.basis, lo.inter, [(-1, hi.basis, hi.inter)],
+        proton=False, n_initial=2, n_resolved=6, n_steps=20, comm=comm,
+        opts=SolverOptions(tol=TIGHT),
+    )  # fmt: skip
+    assert run.error is None
+    # rank 0's one-GPU solve on every rank: the same reference, so every rank takes the
+    # same verdict (a rank failing alone would leave the others in the next collective)
+    v_i, ji2 = _states_from_rank_0(comm, lo, 2)
+    v_f, jf2 = _states_from_rank_0(comm, hi, 6)
+    e_i, e_f = (np.einsum("ij,ij->i", v, _host_h(su, v)) for su, v in ((lo, v_i), (hi, v_f)))
+    np.testing.assert_allclose(run.initial.energies, e_i, rtol=0, atol=1e-7)
+    np.testing.assert_array_equal(run.initial_j2, ji2)
+    (fr,) = run.finals
+    assert fr.levels is not None
+    np.testing.assert_allclose(fr.levels.energies, e_f, rtol=0, atol=1e-7)
+    np.testing.assert_array_equal(fr.final_j2, jf2)
+    space = lo.basis.space
+    n_j = [
+        [expectation(number(space, o, False), State(v, lo.basis, 0)) for o in range(space.n_orbits)]
+        for v in v_i
+    ]
+    # the two runs solve separately: their states differ at the solver's tolerance, and so
+    # do n_j, totals and S (2.6e-8 seen in n_j); the exact match on the same states is the
+    # thread-rank test (test_distributed_transfer.py)
+    np.testing.assert_allclose(run.occupations, n_j, rtol=0, atol=1e-6)
+    tj = j2_interaction(space)
+    single = one_nucleon_strength(
+        hi.basis, lo.basis, False, cp.asarray(v_i), ji2,
+        lambda t: CudaOperator(t).matvec,
+        CudaOperator(hamiltonian_tables(hi.basis, hi.inter)).matvec,
+        CudaOperator(hamiltonian_tables(hi.basis, tj)).matvec,
+        CupyBackend(),
+        initial_j2_matvec=CudaOperator(hamiltonian_tables(lo.basis, tj)).matvec,
+        n_steps=20, final=cp.asarray(v_f), final_j2=jf2,
+    )  # fmt: skip
+    assert len(fr.channels) == len(single) > 0
+    worst = {"n_j": float(np.max(np.abs(run.occupations - np.array(n_j)))), "total": 0.0}
+    worst |= {"S": 0.0, "peak": 0.0}
+    for got, want in zip(fr.channels, single, strict=True):
+        assert (got.orbit, got.initial, got.jf2) == (want.orbit, want.initial, want.jf2)
+        if np.isnan(want.total):
+            assert np.isnan(got.total)
+            continue
+        worst["total"] = max(worst["total"], abs(got.total - want.total))
+        assert got.total == pytest.approx(want.total, rel=1e-6, abs=1e-8)
+        worst["S"] = max(worst["S"], float(np.max(np.abs(got.resolved**2 - want.resolved**2))))
+        np.testing.assert_allclose(got.resolved**2, want.resolved**2, rtol=0, atol=1e-6)
+        assert got.strength is not None
+        assert want.strength is not None
+        big = want.strength.weights * want.scale > 1e-4
+        d = np.abs(got.strength.energies - want.strength.energies)[big]
+        worst["peak"] = max(worst["peak"], float(d.max(initial=0.0)))
+        np.testing.assert_allclose(
+            got.strength.energies[big], want.strength.energies[big], rtol=0, atol=1e-5
+        )
+    if comm.rank == 0:  # the agreement, for the record (logs/ of the submission directory)
+        job = os.environ.get("SLURM_JOB_ID", "local")
+        Path("logs").mkdir(exist_ok=True)
+        Path(f"logs/transfer-agreement-{job}.txt").write_text(
+            f"24Mg -> 25Mg 1hw- on {comm.size} GPUs vs one: largest differences {worst}\n"
+        )
+
+
+def _tokens_agree(single: str, multi: str) -> None:
+    """The report lines (not the comments) agree: words equal, numbers to their last digit."""
+
+    def lines(text: str) -> list[list[str]]:
+        keep = [x for x in text.splitlines() if not x.startswith("#") or "final parity" in x]
+        return [x.split() for x in keep if not x.startswith("rank ")]  # init_nccl's line
+
+    a, b = lines(single), lines(multi)
+    assert len(a) == len(b) > 5
+    for x, y in zip(a, b, strict=True):
+        assert len(x) == len(y), (x, y)
+        for u, v in zip(x, y, strict=True):
+            try:
+                fu, fv = float(u), float(v)
+            except ValueError:
+                assert u == v, (x, y)
+                continue
+            digits = len(u.split(".")[1]) if "." in u else 0
+            assert abs(fu - fv) <= 1.01 * 10.0**-digits + 1e-7, (x, y)
+
+
+def test_transfer_with_idle_ranks_and_dense_bases(comm):
+    """16O -> 17O (sd): one initial state in one block and three final blocks, both solved
+    densely and dealt over more ranks than blocks; every orbit's total is 2j + 1 and each
+    single-particle state has S = 1."""
+    from cosmo_gpu.distributed_cuda import transfer_distributed
+    from cosmo_gpu.solve import setup_system
+
+    lo = setup_system("16O", "sd", "usdb")
+    hi = setup_system("17O", "sd", "usdb", m2=1)
+    run = transfer_distributed(
+        lo.basis, lo.inter, [(1, hi.basis, hi.inter)],
+        proton=False, n_initial=1, n_resolved=3, n_steps=2, comm=comm,
+    )  # fmt: skip
+    (fr,) = run.finals
+    assert sorted(round(c.total, 10) for c in fr.channels) == [2.0, 4.0, 6.0]
+    for c in fr.channels:
+        s = c.resolved[np.abs(c.resolved) > 1e-8] ** 2 / (c.jf2 + 1)
+        np.testing.assert_allclose(s, [1.0], atol=1e-12)
+
+
+def test_transfer_that_does_not_fit_fails_on_every_rank(comm, monkeypatch):
+    """One rank short of device memory: the transfer run refuses on every rank."""
+    import cosmo_gpu.distributed_cuda as dc
+
+    real = dc._room
+    monkeypatch.setattr(dc, "_room", lambda: 1e3 if comm.rank == 1 else real())
+    lo, hi = _transfer_systems()
+    with pytest.raises(RuntimeError, match="transfer run's vectors need .* on rank 1"):
+        dc.transfer_distributed(
+            lo.basis, lo.inter, [(-1, hi.basis, hi.inter)],
+            proton=False, n_initial=1, n_resolved=0, n_steps=0, comm=comm,
+        )  # fmt: skip
+
+
+def _from_rank_0(comm, a: np.ndarray) -> np.ndarray:
+    """Rank 0's array on every rank, bit for bit (an allreduce of zeros from the others)."""
+    return np.asarray(comm.allreduce(a if comm.rank == 0 else np.zeros_like(a)))
+
+
+def test_transfer_on_the_same_states_matches_one_gpu_exactly(comm):
+    """The multi-GPU strength part on bitwise the one-GPU states: 24Mg -> 25Mg 1hw- solved
+    once (rank 0's GPU), the vectors scattered into shards dealt and renumbered by each
+    basis's own H (different orders on the two sides), H kept on the final side. Totals,
+    S, every Ritz value and weight of the strength functions and n_j agree with the one-GPU
+    path on the same vectors to rounding: this isolates the driver and its block orders
+    from solver noise."""
+    from cosmo_gpu.backend_cuda import CupyBackend
+    from cosmo_gpu.center_of_mass import j2_interaction
+    from cosmo_gpu.distributed_cuda import (
+        _dealt_tables,
+        _maker,
+        distributed_cuda_operator,
+        transfer_on_shards,
+    )
+    from cosmo_gpu.distributed_transfer import Side, built_shard, occupations
+    from cosmo_gpu.one_nucleon import one_nucleon_strength
+    from cosmo_gpu.onthefly_cuda import CudaOperator
+    from cosmo_gpu.operator_tables import hamiltonian_tables
+    from cosmo_gpu.operators import State, expectation, number
+
+    lo, hi = _transfer_systems()
+    v_i, ji2 = _states_from_rank_0(comm, lo, 2)
+    v_f, jf2 = _states_from_rank_0(comm, hi, 6)
+    th_a, lay_a, o_a = _dealt_tables(lo.basis, lo.inter, comm, idle_ok=True)
+    th_f, lay_f, o_f = _dealt_tables(hi.basis, hi.inter, comm, idle_ok=True)
+    assert not np.array_equal(o_a, np.arange(len(o_a)))
+    assert not np.array_equal(o_f, np.arange(len(o_f)))
+    side_a, side_f = Side(lo.basis, o_a, th_a.dst, lay_a), Side(hi.basis, o_f, th_f.dst, lay_f)
+    del th_a
+    H, _ = distributed_cuda_operator(th_f, comm, lay_f, lay_f)
+    del th_f
+    r = comm.rank
+    ini = cp.asarray(built_shard(v_i, lo.basis.block_offset, o_a, lay_a, r))
+    fin = cp.asarray(built_shard(v_f, hi.basis.block_offset, o_f, lay_f, r))
+    occ = occupations(comm, side_a, ini, False, _maker(comm), CupyBackend())
+    got = transfer_on_shards(comm, side_a, ini, ji2, side_f, fin, jf2, H, proton=False, n_steps=20)
+    tj = j2_interaction(lo.basis.space)
+    want = one_nucleon_strength(
+        hi.basis, lo.basis, False, cp.asarray(v_i), ji2,
+        lambda t: CudaOperator(t).matvec,
+        CudaOperator(hamiltonian_tables(hi.basis, hi.inter)).matvec,
+        CudaOperator(hamiltonian_tables(hi.basis, tj)).matvec,
+        CupyBackend(),
+        initial_j2_matvec=CudaOperator(hamiltonian_tables(lo.basis, tj)).matvec,
+        n_steps=20, final=cp.asarray(v_f), final_j2=jf2,
+    )  # fmt: skip
+    space = lo.basis.space
+    n_j = [
+        [expectation(number(space, o, False), State(v, lo.basis, 0)) for o in range(space.n_orbits)]
+        for v in v_i
+    ]
+    worst = {"n_j": float(np.max(np.abs(occ - np.array(n_j))))} | _channel_differences(got, want)
+    # the worst over ranks, so that every rank takes the same verdict (no rank leaves alone)
+    names = list(worst)
+    worst = dict(
+        zip(
+            names,
+            comm.allreduce(np.eye(comm.size)[r][:, None] * [worst[k] for k in names])
+            .max(axis=0)
+            .tolist(),
+            strict=True,
+        )
+    )
+    if r == 0:
+        job = os.environ.get("SLURM_JOB_ID", "local")
+        Path("logs").mkdir(exist_ok=True)
+        Path(f"logs/transfer-same-states-{job}.txt").write_text(
+            f"24Mg -> 25Mg 1hw-, the same states on {comm.size} GPUs and one: {worst}\n"
+        )
+    assert worst["n_j"] < 1e-11
+    assert worst["total_rel"] < 1e-11
+    assert worst["S"] < 1e-11  # the reduced amplitudes, signs included
+    # every Ritz value to rounding: up to 6.7e-10 MeV, 8.5e-12 relative, seen on 4 A100
+    # (1.1e-12 on 4 H200): the inner products sum in another order on 4 ranks, and 20 plain
+    # Lanczos steps amplify it; totals, S and weights stay at 1e-13 and below
+    assert worst["ritz_rel"] < 5e-11
+    assert worst["weight"] < 1e-11
+
+
+def _states_from_rank_0(comm, su, nev: int) -> tuple[np.ndarray, np.ndarray]:
+    """The lowest states of rank 0's one-GPU solve, bit for bit on every rank."""
+    if comm.rank == 0:
+        _, v, j2 = _one_gpu_states(su.basis, su.inter, nev)
+    else:
+        v, j2 = np.zeros((nev, su.basis.dim)), np.zeros(nev, np.int64)
+    return _from_rank_0(comm, v), _from_rank_0(comm, j2.astype(float)).astype(np.int64)
+
+
+def _channel_differences(got, want) -> dict[str, float]:
+    """Largest differences of two channel lists of the same run (inf on any mismatch)."""
+    out = {"total_rel": 0.0, "S": 0.0, "ritz": 0.0, "ritz_rel": 0.0, "weight": 0.0}
+    if len(got) != len(want) or not want:
+        return dict.fromkeys(out, np.inf)
+    for g, w in zip(got, want, strict=True):
+        if (g.orbit, g.initial, g.jf2) != (w.orbit, w.initial, w.jf2):
+            return dict.fromkeys(out, np.inf)
+        if np.isnan(w.total):
+            if not np.isnan(g.total):
+                return dict.fromkeys(out, np.inf)
+            continue
+        out["total_rel"] = max(out["total_rel"], abs(g.total / w.total - 1))
+        out["S"] = max(out["S"], float(np.max(np.abs(g.resolved - w.resolved), initial=0)))
+        if g.strength is None or w.strength is None:
+            return dict.fromkeys(out, np.inf)
+        if len(g.strength.energies) != len(w.strength.energies):
+            return dict.fromkeys(out, np.inf)
+        d_e = np.abs(g.strength.energies - w.strength.energies)
+        d_w = np.abs(g.strength.weights - w.strength.weights) * w.scale
+        out["ritz"] = max(out["ritz"], float(d_e.max(initial=0)))
+        rel = d_e / np.maximum(1.0, np.abs(w.strength.energies))
+        out["ritz_rel"] = max(out["ritz_rel"], float(rel.max(initial=0)))
+        out["weight"] = max(out["weight"], float(d_w.max(initial=0)))
+    return out
+
+
+def _host_h(su, v: np.ndarray) -> np.ndarray:
+    """H on the rows of ``v`` (this rank's GPU), back on the host."""
+    from cosmo_gpu.onthefly_cuda import CudaOperator
+    from cosmo_gpu.operator_tables import hamiltonian_tables
+
+    op = CudaOperator(hamiltonian_tables(su.basis, su.inter))
+    return np.asarray(cp.asnumpy(op.matvec(cp.asarray(v))))
+
+
+# last: it starts a second NCCL communicator (main), as the density command test does
+def test_transfer_command_on_several_gpus(comm, monkeypatch, capsys):
+    """``srun -n N cosmo-gpu transfer ... --matvec gpu`` prints the one-GPU report on rank 0
+    (to the printed digits) and nothing on the other ranks."""
+    from cosmo_gpu.cli import main
+
+    argv = ["transfer", "24Mg", "25Mg", "spsdpf", "fsu9", "--parity", "1", "--hw", "0:0"]
+    argv += ["--final-hw", "1:1", "--final-parity", "-1", "--initial", "2", "--resolved", "6"]
+    argv += ["--steps", "10", "--tol", str(TIGHT), "--matvec", "gpu"]
+    tasks = os.environ["SLURM_STEP_NUM_TASKS"]
+    monkeypatch.delenv("SLURM_STEP_NUM_TASKS")  # one task: every rank runs on its own GPU
+    assert main(argv) == 0
+    single = capsys.readouterr().out
+    monkeypatch.setenv("SLURM_STEP_NUM_TASKS", tasks)
+    comm.barrier()
+    try:  # an input error exits rank 0 with 2 and the others with 0: no rank may leave alone
+        code: int | str | None = main(argv)
+    except SystemExit as e:
+        code = e.code
+    multi = capsys.readouterr()
+    if code != 0:
+        print(f"rank {comm.rank}: exit {code}: {multi.err[-2000:]}", file=sys.stderr, flush=True)
+    # every rank asserts the same collective verdict: a rank that failed alone would leave
+    # the next test's collectives while the others wait in a barrier (a deadlock)
+    error = ""
+    try:
+        assert code == 0, multi.err[-2000:]
+        if comm.rank == 0:
+            _tokens_agree(single, multi.out)
+        else:  # only the device line of init_nccl, which every rank prints
+            extra = [x for x in multi.out.splitlines() if not x.startswith(f"rank {comm.rank}/")]
+            assert extra == [], extra
+    except AssertionError as e:
+        error = f"rank {comm.rank}: {e}"
+    flags = comm.allreduce(np.eye(comm.size)[comm.rank] * float(bool(error)))
+    assert not flags.any(), error or f"failed on rank(s) {np.flatnonzero(flags).tolist()}"
