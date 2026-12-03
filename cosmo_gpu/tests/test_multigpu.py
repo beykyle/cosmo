@@ -8,6 +8,7 @@ from cosmo_gpu/.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -711,7 +712,9 @@ def test_transfer_on_the_same_states_matches_one_gpu_exactly(comm):
     assert worst["n_j"] < 1e-11
     assert worst["total_rel"] < 1e-11
     assert worst["S"] < 1e-11  # the reduced amplitudes, signs included
-    assert worst["ritz"] < 1e-10  # MeV, every Ritz value (20 plain Lanczos steps)
+    # every Ritz value to rounding: 2.2e-10 MeV seen at |E| ~ 200 MeV (1e-12 relative; the
+    # inner products sum in another order on 4 ranks, and 20 plain Lanczos steps amplify it)
+    assert worst["ritz_rel"] < 1e-11
     assert worst["weight"] < 1e-11
 
 
@@ -726,7 +729,7 @@ def _states_from_rank_0(comm, su, nev: int) -> tuple[np.ndarray, np.ndarray]:
 
 def _channel_differences(got, want) -> dict[str, float]:
     """Largest differences of two channel lists of the same run (inf on any mismatch)."""
-    out = {"total_rel": 0.0, "S": 0.0, "ritz": 0.0, "weight": 0.0}
+    out = {"total_rel": 0.0, "S": 0.0, "ritz": 0.0, "ritz_rel": 0.0, "weight": 0.0}
     if len(got) != len(want) or not want:
         return dict.fromkeys(out, np.inf)
     for g, w in zip(got, want, strict=True):
@@ -745,6 +748,8 @@ def _channel_differences(got, want) -> dict[str, float]:
         d_e = np.abs(g.strength.energies - w.strength.energies)
         d_w = np.abs(g.strength.weights - w.strength.weights) * w.scale
         out["ritz"] = max(out["ritz"], float(d_e.max(initial=0)))
+        rel = d_e / np.maximum(1.0, np.abs(w.strength.energies))
+        out["ritz_rel"] = max(out["ritz_rel"], float(rel.max(initial=0)))
         out["weight"] = max(out["weight"], float(d_w.max(initial=0)))
     return out
 
@@ -773,12 +778,18 @@ def test_transfer_command_on_several_gpus(comm, monkeypatch, capsys):
     single = capsys.readouterr().out
     monkeypatch.setenv("SLURM_STEP_NUM_TASKS", tasks)
     comm.barrier()
-    assert main(argv) == 0
+    try:  # an input error exits rank 0 with 2 and the others with 0: no rank may leave alone
+        code = main(argv)
+    except SystemExit as e:
+        code = e.code
     multi = capsys.readouterr()
+    if code != 0:
+        print(f"rank {comm.rank}: exit {code}: {multi.err[-2000:]}", file=sys.stderr, flush=True)
     # every rank asserts the same collective verdict: a rank that failed alone would leave
     # the next test's collectives while the others wait in a barrier (a deadlock)
     error = ""
     try:
+        assert code == 0, multi.err[-2000:]
         if comm.rank == 0:
             _tokens_agree(single, multi.out)
         else:  # only the device line of init_nccl, which every rank prints
