@@ -1764,6 +1764,4 @@ def main(argv: list[str] | None = None) -> int:
             print(f"# --add: H + {added} MeV" + (f"; {sub} subtracted per level" if sub else ""))
         return int(args.func(args))
     except (ValueError, FileNotFoundError, NotImplementedError) as e:
-        if args.command == "transfer" and slurm_world()[0] != 0:
-            return 0  # every rank meets the same input error; rank 0 reports it (exit 2)
         parser.error(str(e))
