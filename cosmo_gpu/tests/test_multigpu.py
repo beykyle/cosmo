@@ -779,7 +779,7 @@ def test_transfer_command_on_several_gpus(comm, monkeypatch, capsys):
     monkeypatch.setenv("SLURM_STEP_NUM_TASKS", tasks)
     comm.barrier()
     try:  # an input error exits rank 0 with 2 and the others with 0: no rank may leave alone
-        code = main(argv)
+        code: int | str | None = main(argv)
     except SystemExit as e:
         code = e.code
     multi = capsys.readouterr()
