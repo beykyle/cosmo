@@ -73,7 +73,7 @@ from cosmo_gpu.lanczos import (
     planned_basis,
 )
 from cosmo_gpu.level_density import Quadrature, basis_j2_range, stochastic_quadrature
-from cosmo_gpu.one_nucleon import pivot_counts
+from cosmo_gpu.one_nucleon import Channel, pivot_counts
 from cosmo_gpu.onthefly import j_expectation, jplus_operator
 from cosmo_gpu.onthefly_cuda import CudaOperator
 from cosmo_gpu.operator_tables import (
@@ -696,6 +696,33 @@ def _transfer_final(
         side_f = Side(basis, order, th.dst, layout)
         del th
 
+    chans = transfer_on_shards(
+        comm, side_a, initial, ji2, side_f, final, jf2, H, proton=proton, n_steps=n_steps
+    )
+    return FinalRun(parity, lev_f, jf2, chans)
+
+
+def transfer_on_shards(
+    comm: NcclComm,
+    side_a: Side,
+    initial: DeviceArray,
+    ji2: NDArray[np.int64],
+    side_f: Side,
+    final: DeviceArray | None,
+    jf2: NDArray[np.int64] | None,
+    H: DistributedOperator | None,
+    *,
+    proton: bool,
+    n_steps: int,
+) -> list[Channel]:
+    """Run the strength part of ``transfer_distributed`` on given shards (after both solves).
+
+    ``initial`` are this rank's shards of the initial states on ``side_a`` (in its block
+    order), ``final`` those of the final states on ``side_f`` (or None), ``H`` the
+    Hamiltonian on ``side_f``'s shards (needed for ``n_steps`` > 0). Checks the memory on
+    every rank first (``check_transfer_memory``); the channels are identical on every rank.
+    """
+
     def check() -> None:
         k, j_steps, parts = pivot_counts(side_f.basis, side_a.basis, ji2)
         n_final = 0 if jf2 is None else len(jf2)
@@ -707,7 +734,7 @@ def _transfer_final(
         need = transfer_vector_bytes(rows, wide, wide, wide_a, wide_a, True)
         check_transfer_memory(comm, need, _room())
 
-    chans = guarded(
+    return guarded(
         comm,
         "the transfer run",
         lambda: sharded_one_nucleon(
@@ -726,4 +753,3 @@ def _transfer_final(
             before_split=check,
         ),
     )
-    return FinalRun(parity, lev_f, jf2, chans)
