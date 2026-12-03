@@ -55,9 +55,12 @@ $ srun --kill-on-bad-exit=1 --ntasks-per-node=4 --gpus-per-node=4 uv run --no-sy
 A transfer run solves the initial nucleus on all GPUs and keeps its eigenvectors there, split
 by blocks as the solve dealt them; then, for each final parity, it solves the final nucleus the
 same way (unless `--resolved 0`) and forms and splits the pivots on the GPUs, each basis in the
-block order of its own solve. Rank 0 prints the one-GPU report; it agrees with one GPU to the
-convergence of the solves (sums and rules to about $10^{-9}$, $S$ and the peaks to their printed
-digits). A small basis (at most 2,000 states) is solved on the host, as on one GPU, and shared
+block order of its own solve. Rank 0 prints the one-GPU report. On the same states the two
+agree to rounding; since each run solves its own states, they agree to the convergence of
+the solves: at the default `--tol 1e-8`, sum rules and $S$ to about $10^{-8}$, and the inner
+peaks of a strength function (unconverged Ritz values, sensitive to the pivot) to about
+$10^{-3}$ MeV; with `--tol 1e-11`, $S$ to $10^{-10}$ and the peaks to $10^{-6}$ MeV (24Mg to
+25Mg 1ħω⁻ on 4 GPUs). A small basis (at most 2,000 states) is solved on the host, as on one GPU, and shared
 out; a basis with fewer blocks than GPUs leaves some GPUs without a share of it, which a
 transfer run allows. Before the pivots are split, every rank checks that the vectors of the
 run fit beside its tables (`cosmo-gpu plan --transfer`, below), and all ranks stop together if
