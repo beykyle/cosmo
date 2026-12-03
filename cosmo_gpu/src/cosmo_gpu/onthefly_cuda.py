@@ -1,0 +1,396 @@
+"""GPU on-the-fly operator: the kernel ABI of ``onthefly_kernels`` as one CUDA C kernel.
+
+Mapping: a work item is 32 consecutive output amplitudes of one destination block, one per
+lane of a warp (amplitude ``k = ip * dn + jn`` of the block). Every lane walks the same task
+list, so branches on the task kind are uniform across the warp; each lane sums its own output
+in registers over all tasks (pn, pp, nn) and writes it once. This is gather only: no atomics,
+a fixed summation order (task, proton entry, neutron entry), so reruns are bitwise equal.
+
+The pn path uses 32-bit offsets inside a block, hoists the identity cases out of the inner
+loops and applies signs by flipping the sign bit; jump entries are packed into one 64-bit load,
+and the launch caps registers (``_default_launch``) to raise occupancy.
+
+Vectors are rows: ``x`` and ``y`` are ``(nvec, D)``, as in the ABI.
+"""
+
+from __future__ import annotations
+
+from functools import cache
+
+import cupy as cp
+import numpy as np
+from numpy.typing import NDArray
+
+from cosmo_gpu.backend_cuda import DeviceArray
+from cosmo_gpu.onthefly import TablesOperator
+from cosmo_gpu.operator_tables import OperatorTables
+
+WARP = 32
+UNCAPPED_THREADS = 128  # launch without a register cap (more than CAP_MAX_NVEC vectors)
+CAP_MAX_NVEC = 4  # the register cap of _default_launch applies up to this many vectors
+
+KERNEL = r"""
+// flip the sign of v when bit 15 of the label is set, without a branch
+__device__ __forceinline__ double signed_by(double v, int o) {
+    return __longlong_as_double(__double_as_longlong(v) ^ ((long long)(o & 0x8000) << 48));
+}
+
+// Jump entry e (packed as src << 16 | label): source local index and label (sign in bit 15).
+#define JGET(e, s, o) { \
+    const unsigned long long w_ = jump_pk[e]; s = (int)(w_ >> 16); o = (int)(w_ & 0xFFFFull); }
+
+#define XAT(v, pos) x[(long long)(v) * x_len + (pos)]
+#define YAT(v, pos) y[(long long)(v) * y_len + (pos)]
+
+extern "C" __global__ void __launch_bounds__(TPB, MINBLOCKS) apply_tables(
+    const int* __restrict__ item_block, const int* __restrict__ item_k0, const long long n_items,
+    const long long* __restrict__ dst_block_offset, const int* __restrict__ dst_block_psub,
+    const int* __restrict__ dst_block_nsub, const long long* __restrict__ src_block_offset,
+    const int* __restrict__ src_block_nsub, const long long* __restrict__ dst_p_dim,
+    const long long* __restrict__ dst_n_dim, const long long* __restrict__ src_n_dim,
+    const long long* __restrict__ task_ptr, const int* __restrict__ task_src_block,
+    const int* __restrict__ task_pjump, const int* __restrict__ task_njump,
+    const int* __restrict__ task_coupling, const signed char* __restrict__ task_kind,
+    const long long* __restrict__ jump_table_start, const long long* __restrict__ jump_row_ptr,
+    const unsigned long long* __restrict__ jump_pk,
+    const long long* __restrict__ coup_start, const int* __restrict__ coup_ncol,
+    const double* __restrict__ coup_data,
+    const long long* __restrict__ ss_start, const long long* __restrict__ ss_row_ptr,
+    const int* __restrict__ ss_col, const double* __restrict__ ss_val,
+    const double* __restrict__ x, double* __restrict__ y,
+    const long long x_len, const long long y_len, const long long x0, const long long y0,
+    const int src_first, const int src_last, const int accumulate)
+{
+    const int lane = threadIdx.x & 31;
+    const long long warp = ((long long)blockIdx.x * blockDim.x + threadIdx.x) >> 5;
+    const long long n_warps = ((long long)gridDim.x * blockDim.x) >> 5;
+    for (long long it = warp; it < n_items; it += n_warps) {
+        const int B = item_block[it];
+        const long long dpd = dst_p_dim[dst_block_psub[B]];
+        const long long dnd = dst_n_dim[dst_block_nsub[B]];
+        const long long k = (long long)item_k0[it] + lane;
+        if (k >= dpd * dnd) continue;
+        const long long ip = k / dnd;
+        const long long jn = k - ip * dnd;
+        const long long out = dst_block_offset[B] + k - y0;
+        double acc[NVEC];
+        #pragma unroll
+        for (int v = 0; v < NVEC; ++v) acc[v] = 0.0;
+        for (long long t = task_ptr[B]; t < task_ptr[B + 1]; ++t) {
+            const int sb = task_src_block[t];
+            if (sb < src_first || sb >= src_last) continue;
+            const long long off_s = src_block_offset[sb] - x0;
+            const long long dns = src_n_dim[src_block_nsub[sb]];
+            const int kind = task_kind[t];
+            if (kind == 1) {            // pp: proton CSR row ip, neutron spectator jn
+                const long long base = ss_start[task_coupling[t]] + ip;
+                for (long long e = ss_row_ptr[base]; e < ss_row_ptr[base + 1]; ++e) {
+                    const double val = ss_val[e];
+                    const long long xs = off_s + (long long)ss_col[e] * dns + jn;
+                    #pragma unroll
+                    for (int v = 0; v < NVEC; ++v) acc[v] += val * XAT(v, xs);
+                }
+            } else if (kind == 2) {     // nn: neutron CSR row jn, proton spectator ip
+                const long long base = ss_start[task_coupling[t]] + jn;
+                for (long long e = ss_row_ptr[base]; e < ss_row_ptr[base + 1]; ++e) {
+                    const double val = ss_val[e];
+                    const long long xs = off_s + ip * dns + ss_col[e];
+                    #pragma unroll
+                    for (int v = 0; v < NVEC; ++v) acc[v] += val * XAT(v, xs);
+                }
+            } else {                    // pn: proton jumps x neutron jumps x coupling
+                const int pj = task_pjump[t];
+                const int nj = task_njump[t];
+                const long long cs = coup_start[task_coupling[t]];
+                const long long ncol = coup_ncol[task_coupling[t]];
+                long long p_lo = 0, p_hi = 1;
+                if (pj >= 0) {
+                    const long long pb = jump_table_start[pj] + ip;
+                    p_lo = jump_row_ptr[pb];
+                    p_hi = jump_row_ptr[pb + 1];
+                }
+                long long n_lo = 0, n_hi = 1;
+                if (nj >= 0) {
+                    const long long nb = jump_table_start[nj] + jn;
+                    n_lo = jump_row_ptr[nb];
+                    n_hi = jump_row_ptr[nb + 1];
+                }
+                // per-vector base pointers once per task, 32-bit offsets inside the block,
+                // identity cases hoisted out of the loops, signs applied by bit flips; a task
+                // with both jumps identity never occurs (CudaOperator checks)
+                const double* xb[NVEC];
+                #pragma unroll
+                for (int v = 0; v < NVEC; ++v) xb[v] = x + (long long)v * x_len + off_s;
+                const int dnsi = (int)dns;
+                if (pj >= 0 && nj >= 0) {
+                    for (long long pe = p_lo; pe < p_hi; ++pe) {
+                        int i_src, o;
+                        JGET(pe, i_src, o);
+                        const double* __restrict__ vr =
+                            coup_data + cs + (long long)(o & 0x7FFF) * ncol;
+                        const int prow = i_src * dnsi;
+                        const int sgn = o & 0x8000;
+                        for (long long ne = n_lo; ne < n_hi; ++ne) {
+                            int j_src, on;
+                            JGET(ne, j_src, on);
+                            const double val = signed_by(vr[on & 0x7FFF], (on ^ sgn) & 0x8000);
+                            const int xs = prow + j_src;
+                            #pragma unroll
+                            for (int v = 0; v < NVEC; ++v) acc[v] = fma(val, xb[v][xs], acc[v]);
+                        }
+                    }
+                } else if (pj >= 0) {           // neutron identity: j_src = jn, label 0
+                    for (long long pe = p_lo; pe < p_hi; ++pe) {
+                        int i_src, o;
+                        JGET(pe, i_src, o);
+                        const double val =
+                            signed_by(coup_data[cs + (long long)(o & 0x7FFF) * ncol], o);
+                        const int xs = i_src * dnsi + (int)jn;
+                        #pragma unroll
+                        for (int v = 0; v < NVEC; ++v) acc[v] = fma(val, xb[v][xs], acc[v]);
+                    }
+                } else if (nj >= 0) {           // proton identity: i_src = ip, label 0
+                    const int prow = (int)ip * dnsi;
+                    for (long long ne = n_lo; ne < n_hi; ++ne) {
+                        int j_src, on;
+                        JGET(ne, j_src, on);
+                        const double val = signed_by(coup_data[cs + (on & 0x7FFF)], on);
+                        const int xs = prow + j_src;
+                        #pragma unroll
+                        for (int v = 0; v < NVEC; ++v) acc[v] = fma(val, xb[v][xs], acc[v]);
+                    }
+                }
+            }
+        }
+        #pragma unroll
+        for (int v = 0; v < NVEC; ++v) {
+            if (accumulate) YAT(v, out) += acc[v];
+            else YAT(v, out) = acc[v];
+        }
+    }
+}
+"""
+
+
+@cache
+def _kernel(nvec: int, threads: int, min_blocks: int) -> cp.RawKernel:
+    """Compile (once per vector count and launch bounds) and return the kernel."""
+    mod = cp.RawModule(
+        code=KERNEL,
+        options=(
+            "-std=c++14",
+            f"-DNVEC={nvec}",
+            f"-DTPB={threads}",
+            f"-DMINBLOCKS={min_blocks}",
+        ),
+    )
+    return mod.get_function("apply_tables")
+
+
+def _default_launch() -> tuple[int, int]:
+    """Threads per block and minimum resident blocks (register cap) for this GPU.
+
+    Measured on 28Si spsdpf 1hw, 24Mg 1hw and 48Cr (Nov 2026): 256 threads with at least 3
+    resident blocks per SM is fastest on H200 (compute capability 9.0), with 4 on A100 (8.0),
+    both 1.5 to 1.6x faster than the unconstrained 128-thread launch.
+    """
+    cc = int(cp.cuda.Device().compute_capability)  # e.g. "90" for H200, "80" for A100
+    return (256, 3) if cc >= 90 else (256, 4)
+
+
+def _work_items(
+    t: OperatorTables, b0: int, b1: int
+) -> tuple[NDArray[np.int32], NDArray[np.int32], NDArray[np.int64]]:
+    """Items (block, first amplitude) of 32 outputs each for blocks ``[b0, b1)``, in block order.
+
+    The third array gives the first item of each block, relative to ``b0`` (length
+    ``b1 - b0 + 1``).
+    """
+    dst = t.dst
+    sizes = np.diff(dst.block_offset[b0 : b1 + 1])
+    n_items = (sizes + WARP - 1) // WARP
+    local = np.repeat(np.arange(b1 - b0, dtype=np.int64), n_items)
+    first = np.concatenate([[0], np.cumsum(n_items)]).astype(np.int64)
+    k0 = (np.arange(len(local), dtype=np.int64) - first[local]) * WARP
+    return (local + b0).astype(np.int32), k0.astype(np.int32), first
+
+
+class CudaOperator(TablesOperator):
+    """A linear operator applied on the GPU from its tables (uploaded once)."""
+
+    def __init__(
+        self,
+        tables: OperatorTables,
+        threads: int | None = None,
+        min_blocks: int | None = None,
+        dst_blocks: tuple[int, int] | None = None,
+        src_bounds: NDArray[np.int64] | None = None,
+    ) -> None:
+        """Upload ``tables``; ``threads`` and ``min_blocks`` override ``_default_launch``.
+
+        ``dst_blocks`` limits the operator to a range of destination blocks (one rank of a
+        distributed run): work items exist only there, and ``apply`` accepts only sub-ranges.
+
+        ``src_bounds`` (source blocks of each rank, ``bounds[o]:bounds[o+1]``) splits the task
+        list by source owner, so a ring step reads only the tasks of the chunk it holds instead
+        of skipping the others; ``apply`` then accepts exactly those source ranges.
+        """
+        t = tables
+        both_identity = (t.task_kind == 0) & (t.task_pjump < 0) & (t.task_njump < 0)
+        if both_identity.any():  # the kernel has no branch for it (build_tasks never emits one)
+            msg = f"{int(both_identity.sum())} pn tasks have identity proton and neutron jumps"
+            raise ValueError(msg)
+        if threads is not None and (threads <= 0 or threads % WARP):
+            msg = f"threads must be a positive multiple of {WARP} (one warp per work item)"
+            raise ValueError(msg)
+        dst, src = t.dst, t.src
+        for name, b in (("destination", dst), ("source", src)):
+            sizes = np.diff(b.block_offset)
+            if sizes.size and int(sizes.max()) >= 2**31:  # the kernel's in-block offsets
+                msg = f"a {name} block has {int(sizes.max())} amplitudes, over 2**31 - 1"
+                raise ValueError(msg)
+        self.tables = tables
+        d_threads, d_min_blocks = _default_launch()
+        self.threads = d_threads if threads is None else threads
+        self.min_blocks = d_min_blocks if min_blocks is None else min_blocks
+        self.dst_blocks = dst_blocks if dst_blocks is not None else (0, dst.n_blocks)
+        block, k0, self.items_first = _work_items(t, *self.dst_blocks)
+        dev = cp.asarray
+
+        def i32(a: DeviceArray) -> DeviceArray:
+            return dev(np.ascontiguousarray(a, dtype=np.int32))
+
+        def i64(a: DeviceArray) -> DeviceArray:
+            return dev(np.ascontiguousarray(a, dtype=np.int64))
+
+        def upload_tasks(
+            ptr: NDArray[np.int64], sel: slice | NDArray[np.int64]
+        ) -> tuple[DeviceArray, ...]:
+            return (
+                i64(ptr),
+                i32(t.task_src_block[sel]),
+                i32(t.task_pjump[sel]),
+                i32(t.task_njump[sel]),
+                i32(t.task_coupling[sel]),
+                dev(np.ascontiguousarray(t.task_kind[sel], dtype=np.int8)),
+            )
+
+        self._item_block = i32(block)
+        self._item_k0 = i32(k0)
+        pk = (np.asarray(t.jump_src, dtype=np.uint64) << np.uint64(16)) | np.asarray(
+            t.jump_op, dtype=np.int16
+        ).view(np.uint16).astype(np.uint64)
+        self._block_args = (
+            i64(dst.block_offset),
+            i32(dst.block_psub),
+            i32(dst.block_nsub),
+            i64(src.block_offset),
+            i32(src.block_nsub),
+            i64(dst.protons.sub_dim),
+            i64(dst.neutrons.sub_dim),
+            i64(src.neutrons.sub_dim),
+        )
+        self._table_args = (
+            i64(t.jump_table_start),
+            i64(t.jump_row_ptr),
+            dev(pk),
+            i64(t.coup_start),
+            i32(t.coup_ncol),
+            dev(np.ascontiguousarray(t.coup_data, dtype=np.float64)),
+            i64(t.ss_start),
+            i64(t.ss_row_ptr),
+            i32(t.ss_col),
+            dev(np.ascontiguousarray(t.ss_val, dtype=np.float64)),
+        )
+        # the task list: whole (key None), or one task CSR over all destination blocks per
+        # source range (key (s0, s1)), task order within a block kept
+        self._tasks: dict[tuple[int, int] | None, tuple[DeviceArray, ...]] = {}
+        if src_bounds is None:
+            self._tasks[None] = upload_tasks(t.task_ptr, slice(None))
+        else:
+            bounds = np.asarray(src_bounds, dtype=np.int64)
+            nb = dst.n_blocks
+            block_of = np.repeat(np.arange(nb, dtype=np.int64), np.diff(t.task_ptr))
+            owner_of = np.searchsorted(bounds, t.task_src_block, side="right") - 1
+            for o in range(len(bounds) - 1):
+                sel = np.flatnonzero(owner_of == o)
+                ptr = np.zeros(nb + 1, dtype=np.int64)
+                np.cumsum(np.bincount(block_of[sel], minlength=nb), out=ptr[1:])
+                self._tasks[(int(bounds[o]), int(bounds[o + 1]))] = upload_tasks(ptr, sel)
+        uploaded = (self._item_block, self._item_k0, *self._block_args, *self._table_args)
+        self.device_bytes = sum(int(a.nbytes) for a in uploaded) + sum(
+            int(a.nbytes) for v in self._tasks.values() for a in v
+        )
+
+    def apply(
+        self,
+        x: DeviceArray,
+        y: DeviceArray,
+        dst_range: tuple[int, int] | None = None,
+        src_range: tuple[int, int] | None = None,
+        accumulate: bool = False,
+    ) -> None:
+        """Raw ABI call on device arrays.
+
+        ``x`` is ``(nvec, width)`` and holds the source blocks of ``src_range`` only. ``y`` is
+        ``(nvec, n)`` and holds either the full destination dimension or exactly the blocks of
+        ``dst_range`` (a shard, as on one rank of a distributed run). Outputs outside
+        ``dst_range`` are untouched. ``y`` must be C-contiguous float64 (the kernel writes it
+        in place).
+        """
+        if x.ndim != 2 or y.ndim != 2:
+            msg = f"x and y must be 2-D (nvec, n); got {x.ndim}-D and {y.ndim}-D"
+            raise ValueError(msg)
+        if y.dtype != cp.float64 or not y.flags.c_contiguous:
+            msg = f"y must be a C-contiguous float64 array; got {y.dtype}"
+            raise ValueError(msg)
+        dst_range = dst_range if dst_range is not None else self.dst_blocks
+        d0, d1, s0, s1, width, y0 = self._ranges(x.shape, y.shape, dst_range, src_range)
+        nvec = x.shape[0]
+        b0, b1 = self.dst_blocks
+        if d0 < b0 or d1 > b1:
+            msg = f"dst_range {(d0, d1)} outside this operator's blocks {self.dst_blocks}"
+            raise ValueError(msg)
+        i0, i1 = int(self.items_first[d0 - b0]), int(self.items_first[d1 - b0])
+        n_items = i1 - i0
+        if n_items == 0 or nvec == 0:
+            return
+        item_block, item_k0 = self._item_block[i0:i1], self._item_k0[i0:i1]
+        threads, min_blocks = self.threads, self.min_blocks
+        if nvec > CAP_MAX_NVEC:  # more accumulators: a register cap would spill (3-6x slower)
+            threads, min_blocks = UNCAPPED_THREADS, 1
+        blocks = min((n_items * WARP + threads - 1) // threads, 65535 * 8)
+        tasks = self._tasks.get(None if None in self._tasks else (s0, s1))
+        if tasks is None:
+            msg = f"src_range {(s0, s1)} is not one of {list(self._tasks)}"
+            raise ValueError(msg)
+        _kernel(nvec, threads, min_blocks)(
+            (blocks,),
+            (threads,),
+            (
+                item_block,
+                item_k0,
+                np.int64(n_items),
+                *self._block_args,
+                *tasks,
+                *self._table_args,
+                cp.ascontiguousarray(x, dtype=cp.float64),
+                y,
+                np.int64(width),
+                np.int64(y.shape[1]),
+                np.int64(self.tables.src.block_offset[s0]),
+                np.int64(y0),
+                np.int32(s0),
+                np.int32(s1),
+                np.int32(1 if accumulate else 0),
+            ),
+        )
+
+    def matvec(self, X: DeviceArray) -> DeviceArray:
+        """``X O^T`` for a device block of row vectors ``(nvec, D)``."""
+        X = cp.ascontiguousarray(cp.atleast_2d(cp.asarray(X, dtype=cp.float64)))
+        full = self.dst_blocks == (0, self.tables.dst.n_blocks)
+        # rows outside this operator's destination blocks are not written: zero, not garbage
+        Y = (cp.empty if full else cp.zeros)((X.shape[0], self.tables.dst.dim))
+        self.apply(X, Y)
+        return Y

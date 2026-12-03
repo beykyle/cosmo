@@ -1,0 +1,21 @@
+<?xml version='1.0' encoding='utf-8'?>
+<cosmo version="4.1">
+	<valencespace name="f5pg9">
+		<core name="56Ni" N="28" Z="28" />
+		<orbital name="1p3" n="1" l="1" j="3/2" type="pn" index="1" />
+		<orbital name="0f5" n="0" l="3" j="5/2" type="pn" index="2" />
+		<orbital name="1p1" n="1" l="1" j="1/2" type="pn" index="3" />
+		<orbital name="0g9" n="0" l="4" j="9/2" type="pn" index="4" />
+		<outercore name="100Sn" N="50" Z="50" />
+	</valencespace>
+	<hamiltonian name="jun45" valencespace="f5pg9">
+		<file format="ascii">
+			<name>jun45.int</name>
+			<formulascale rank="2">(58/A)^(0.3)</formulascale>
+		</file>
+		<operator name="M1" J="1" mu_n="-1.339128" mu_p="1.954995" gl_n="0" gl_p="1" />
+		<comment>Fit, M1 quenching factor 0.7, E2 use (0.5,1.5), try (0.8,1.8) </comment>
+		<reference>Phys. Rev. C 80, 064323 (2009)</reference>
+	</hamiltonian>
+	<system Av="6" Nv="6" Zv="0" A="62" Tz="3" Jz="0" P="+" name="62Ni_jun45_M0T6+" />
+</cosmo>

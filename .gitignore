@@ -1,0 +1,35 @@
+# CoSMo build outputs and local deps
+bin/
+bin-O3/
+eigen/
+# CoSMo run side files
+*.mbs
+*.HH.EE
+# benchmark binaries
+bench-psdpf/csbbench_bin*
+bench-psdpf/smoke/
+# Python
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+bench-psdpf/.seen
+# CoSMo reference runs for cosmo_gpu tests: the system XMLs and extracted JSONs are tracked
+cosmo_gpu/tests/data/**/*.status
+cosmo_gpu/tests/data/*.out
+core.*
+# uv project environment
+cosmo_gpu/.venv/
+# Slurm job logs (#SBATCH --output=logs/%x-%j.out) and stray .out files
+cosmo_gpu/logs/*
+!cosmo_gpu/logs/.gitkeep
+cosmo_gpu/*.out
+cosmo_gpu/.venv-gpu/
+cosmo_gpu/.nccl-id-*
+# Sphinx build output of the documentation site
+cosmo_gpu/docs/_build/
+# Run output kept out of the repository
+cosmo_gpu/runs/
+cosmo_gpu/tests/data/kshell/runs/
+bench-psdpf/
