@@ -13,6 +13,7 @@ single-GPU path on its vector shards (``DistributedBackend``).
 
 from __future__ import annotations
 
+import contextlib
 import faulthandler
 import hashlib
 import itertools
@@ -148,6 +149,16 @@ class NcclComm:
     def barrier(self) -> None:
         """Synchronize all ranks."""
         self.allreduce(np.zeros(1))
+
+
+def _stack_dumps() -> None:
+    """Dump every thread's stack to stderr on ``scancel --signal=USR1`` (a hung rank).
+
+    Skipped when stderr has no file descriptor (captured, as under pytest's ``capsys``):
+    ``faulthandler`` needs one, and the run itself must not fail for it.
+    """
+    with contextlib.suppress(ValueError, OSError):  # io.UnsupportedOperation: no fileno
+        faulthandler.register(signal.SIGUSR1, all_threads=True)
 
 
 _COMMUNICATORS = itertools.count()  # communicators created by this process (init_nccl)
@@ -358,7 +369,7 @@ def solve_sharded(
     opts = opts or SolverOptions()
     run = run or RunOptions()
     comm = comm or init_nccl()
-    faulthandler.register(signal.SIGUSR1, all_threads=True)  # `scancel --signal=USR1` dumps stacks
+    _stack_dumps()
     nev = min(nev, basis.dim)
     ncv, kept = planned_basis(nev, opts.block, basis.dim, opts.ncv, opts.n_keep)
     t: dict[str, float] = {}
@@ -494,7 +505,7 @@ def density_distributed(
     step (``srun --kill-on-bad-exit=1``).
     """
     comm = comm or init_nccl()
-    faulthandler.register(signal.SIGUSR1, all_threads=True)
+    _stack_dumps()
     t: dict[str, float] = {}
     t0 = time.perf_counter()
     built_offset = basis.block_offset
@@ -624,7 +635,7 @@ def transfer_distributed(
     without convergence or good J, as one GPU does.
     """
     comm = comm or init_nccl()
-    faulthandler.register(signal.SIGUSR1, all_threads=True)
+    _stack_dumps()
     opts = opts or SolverOptions()
     a = _solve_side(src, src_inter, n_initial, opts, comm, keep_h=False)
     try:
