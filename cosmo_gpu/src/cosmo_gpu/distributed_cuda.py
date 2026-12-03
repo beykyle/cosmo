@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import faulthandler
 import hashlib
+import itertools
 import os
 import signal
 import time
@@ -149,6 +150,9 @@ class NcclComm:
         self.allreduce(np.zeros(1))
 
 
+_COMMUNICATORS = itertools.count()  # communicators created by this process (init_nccl)
+
+
 def init_nccl(id_dir: Path | None = None) -> NcclComm:
     """Select this rank's GPU and create the communicator (NCCL id shared through a file)."""
     rank, size = slurm_world()
@@ -166,7 +170,10 @@ def init_nccl(id_dir: Path | None = None) -> NcclComm:
     step = os.environ.get("SLURM_STEP_ID", "0")
     attempt = os.environ.get("SLURM_RESTART_COUNT", "0")  # a requeued job reuses its id
     base = id_dir or Path(os.environ.get("SLURM_SUBMIT_DIR", "."))
-    path = base / f".nccl-id-{job}.{step}.{attempt}"
+    # one file per communicator: every rank creates its communicators in the same order, so
+    # the count agrees; a reused name let a rank read the file of an earlier communicator (a
+    # stale or vanishing entry) and fail alone while the others waited for it
+    path = base / f".nccl-id-{job}.{step}.{attempt}.{next(_COMMUNICATORS)}"
     if rank == 0:
         tmp = path.with_name(path.name + ".tmp")  # per step: concurrent steps do not collide
         tmp.write_text(bytes(nccl.get_unique_id()).hex())

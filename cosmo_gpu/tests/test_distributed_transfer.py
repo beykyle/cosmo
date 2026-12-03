@@ -355,21 +355,17 @@ def test_cli_transfer_on_ranks_reports_from_rank_0(monkeypatch, capsys, argv):
     assert out.err == ""
 
 
-def test_cli_transfer_input_error_reported_by_rank_0_only(monkeypatch, capsys):
-    """An input error meets every rank: rank 0 exits 2 with it, the others exit 0 silently
-    (an early nonzero exit would make srun kill rank 0 before it reports)."""
+def test_cli_transfer_input_error_exits_on_every_rank(monkeypatch, capsys):
+    """An input error exits every rank with 2 and its message, as levels and density do: a
+    rank that returned quietly instead would hang the others if the error were its alone."""
     monkeypatch.setenv("SLURM_STEP_NUM_TASKS", "2")
     argv = ["transfer", "20Ne", "22Ne", "sd", "usdb", "--matvec", "gpu"]
-    monkeypatch.setenv("SLURM_PROCID", "1")
-    assert main(argv) == 0
-    out = capsys.readouterr()
-    assert out.out == ""
-    assert out.err == ""
-    monkeypatch.setenv("SLURM_PROCID", "0")
-    with pytest.raises(SystemExit) as e:
-        main(argv)
-    assert e.value.code == 2
-    assert "must differ from 20Ne by one nucleon" in capsys.readouterr().err
+    for rank in ("1", "0"):
+        monkeypatch.setenv("SLURM_PROCID", rank)
+        with pytest.raises(SystemExit) as e:
+            main(argv)
+        assert e.value.code == 2
+        assert "must differ from 20Ne by one nucleon" in capsys.readouterr().err
 
 
 def test_plan_transfer_prints_the_documented_table(capsys):

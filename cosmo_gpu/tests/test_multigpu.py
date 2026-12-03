@@ -712,9 +712,10 @@ def test_transfer_on_the_same_states_matches_one_gpu_exactly(comm):
     assert worst["n_j"] < 1e-11
     assert worst["total_rel"] < 1e-11
     assert worst["S"] < 1e-11  # the reduced amplitudes, signs included
-    # every Ritz value to rounding: 2.2e-10 MeV seen at |E| ~ 200 MeV (1e-12 relative; the
-    # inner products sum in another order on 4 ranks, and 20 plain Lanczos steps amplify it)
-    assert worst["ritz_rel"] < 1e-11
+    # every Ritz value to rounding: up to 6.7e-10 MeV, 8.5e-12 relative, seen on 4 A100
+    # (1.1e-12 on 4 H200): the inner products sum in another order on 4 ranks, and 20 plain
+    # Lanczos steps amplify it; totals, S and weights stay at 1e-13 and below
+    assert worst["ritz_rel"] < 5e-11
     assert worst["weight"] < 1e-11
 
 
