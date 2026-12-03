@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from cosmo_gpu.cosmo_xml import _rejection
 from cosmo_gpu.interaction import (
     MSchemeInteraction,
     read_any_interaction,
@@ -29,6 +30,7 @@ from cosmo_gpu.modelspace import (
     parse_hamiltonian,
     parse_valence_space,
 )
+from cosmo_gpu.truncation import OccupationRule
 
 #: catalogue spaces with different proton and neutron orbit sets (jj56pn is defined twice)
 DIFFERENT_SETS = (
@@ -268,3 +270,22 @@ def test_parse_hamiltonian_of_a_pn_space():
         "sn100co.int",
     ]
     assert [f.tbme_scale for f in spec.files] == [1.0, 0.9, 1.0, 1.0]
+
+
+def test_rejection_labels_must_match_their_type_in_a_pn_space():
+    """CoSMo reads a label of the other species as that species' first level: refused here."""
+    sdpn = load_model_space("sdpn")
+    p_label, n_label = sdpn.orbits[0].index, sdpn.neutron_labels[0]
+
+    def rule(label: int, kind: str) -> OccupationRule:
+        xml = f'<rejection NMAX="2"><orbital index="{label}" type="{kind}"/></rejection>'
+        return _rejection(ET.fromstring(xml), sdpn)
+
+    proton, neutron = rule(p_label, "p"), rule(n_label, "n")
+    assert proton.proton_orbits[0]
+    assert not proton.neutron_orbits[0]
+    assert neutron.neutron_orbits[0]
+    assert not neutron.proton_orbits[0]
+    for label, kind in ((n_label, "p"), (p_label, "n"), (p_label, "pn")):
+        with pytest.raises(ValueError, match="label of sdpn"):
+            rule(label, kind)
