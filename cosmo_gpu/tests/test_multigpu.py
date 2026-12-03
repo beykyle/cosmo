@@ -599,37 +599,6 @@ def _tokens_agree(single: str, multi: str) -> None:
             assert abs(fu - fv) <= 1.01 * 10.0**-digits + 1e-7, (x, y)
 
 
-def test_transfer_command_on_several_gpus(comm, monkeypatch, capsys):
-    """``srun -n N cosmo-gpu transfer ... --matvec gpu`` prints the one-GPU report on rank 0
-    (to the printed digits) and nothing on the other ranks."""
-    from cosmo_gpu.cli import main
-
-    argv = ["transfer", "24Mg", "25Mg", "spsdpf", "fsu9", "--parity", "1", "--hw", "0:0"]
-    argv += ["--final-hw", "1:1", "--final-parity", "-1", "--initial", "2", "--resolved", "4"]
-    argv += ["--steps", "10", "--tol", str(TIGHT), "--matvec", "gpu"]
-    tasks = os.environ["SLURM_STEP_NUM_TASKS"]
-    monkeypatch.delenv("SLURM_STEP_NUM_TASKS")  # one task: every rank runs on its own GPU
-    assert main(argv) == 0
-    single = capsys.readouterr().out
-    monkeypatch.setenv("SLURM_STEP_NUM_TASKS", tasks)
-    comm.barrier()
-    assert main(argv) == 0
-    multi = capsys.readouterr()
-    # every rank asserts the same collective verdict: a rank that failed alone would leave
-    # the next test's collectives while the others wait in a barrier (a deadlock)
-    error = ""
-    try:
-        if comm.rank == 0:
-            _tokens_agree(single, multi.out)
-        else:  # only the device line of init_nccl, which every rank prints
-            extra = [x for x in multi.out.splitlines() if not x.startswith(f"rank {comm.rank}/")]
-            assert extra == [], extra
-    except AssertionError as e:
-        error = f"rank {comm.rank}: {e}"
-    flags = comm.allreduce(np.eye(comm.size)[comm.rank] * float(bool(error)))
-    assert not flags.any(), error or f"failed on rank(s) {np.flatnonzero(flags).tolist()}"
-
-
 def test_transfer_with_idle_ranks_and_dense_bases(comm):
     """16O -> 17O (sd): one initial state in one block and three final blocks, both solved
     densely and dealt over more ranks than blocks; every orbit's total is 2j + 1 and each
@@ -787,3 +756,35 @@ def _host_h(su, v: np.ndarray) -> np.ndarray:
 
     op = CudaOperator(hamiltonian_tables(su.basis, su.inter))
     return np.asarray(cp.asnumpy(op.matvec(cp.asarray(v))))
+
+
+# last: it starts a second NCCL communicator (main), as the density command test does
+def test_transfer_command_on_several_gpus(comm, monkeypatch, capsys):
+    """``srun -n N cosmo-gpu transfer ... --matvec gpu`` prints the one-GPU report on rank 0
+    (to the printed digits) and nothing on the other ranks."""
+    from cosmo_gpu.cli import main
+
+    argv = ["transfer", "24Mg", "25Mg", "spsdpf", "fsu9", "--parity", "1", "--hw", "0:0"]
+    argv += ["--final-hw", "1:1", "--final-parity", "-1", "--initial", "2", "--resolved", "6"]
+    argv += ["--steps", "10", "--tol", str(TIGHT), "--matvec", "gpu"]
+    tasks = os.environ["SLURM_STEP_NUM_TASKS"]
+    monkeypatch.delenv("SLURM_STEP_NUM_TASKS")  # one task: every rank runs on its own GPU
+    assert main(argv) == 0
+    single = capsys.readouterr().out
+    monkeypatch.setenv("SLURM_STEP_NUM_TASKS", tasks)
+    comm.barrier()
+    assert main(argv) == 0
+    multi = capsys.readouterr()
+    # every rank asserts the same collective verdict: a rank that failed alone would leave
+    # the next test's collectives while the others wait in a barrier (a deadlock)
+    error = ""
+    try:
+        if comm.rank == 0:
+            _tokens_agree(single, multi.out)
+        else:  # only the device line of init_nccl, which every rank prints
+            extra = [x for x in multi.out.splitlines() if not x.startswith(f"rank {comm.rank}/")]
+            assert extra == [], extra
+    except AssertionError as e:
+        error = f"rank {comm.rank}: {e}"
+    flags = comm.allreduce(np.eye(comm.size)[comm.rank] * float(bool(error)))
+    assert not flags.any(), error or f"failed on rank(s) {np.flatnonzero(flags).tolist()}"
