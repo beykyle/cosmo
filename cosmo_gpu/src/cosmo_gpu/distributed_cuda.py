@@ -452,7 +452,12 @@ def solve_sharded(
     lev = Levels(
         built, res.eigenvalues, spins, res.residuals, res.converged, res.n_matvec, t, info=info
     )
-    return Solved(lev, res.eigenvectors, layout, order, basis, h_kept)
+    # a copy: ``res.eigenvectors`` is a slice of the whole Lanczos basis (ncv rows), which would
+    # otherwise stay on the device through every later solve and strength run
+    shard = res.eigenvectors.copy()
+    del res
+    cp.get_default_memory_pool().free_all_blocks()
+    return Solved(lev, shard, layout, order, basis, h_kept)
 
 
 def _check_density_memory(
@@ -752,6 +757,9 @@ def transfer_on_shards(
         need = transfer_vector_bytes(rows, wide, wide, wide_a, wide_a, True)
         check_transfer_memory(comm, need, _room())
 
+    # input errors (an orbit that cannot change 2M as needed) come before any collective, on
+    # every rank alike, so they stay ValueErrors (a usage error), as on one GPU
+    pivot_counts(side_f.basis, side_a.basis, ji2)
     return guarded(
         comm,
         "the transfer run",

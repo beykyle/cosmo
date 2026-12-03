@@ -21,7 +21,6 @@ from cosmo_gpu.basis import (
     full_species,
     species_partitions,
 )
-from cosmo_gpu.checkpoint import run_fingerprint
 from cosmo_gpu.onthefly import OnTheFlyOperator
 from cosmo_gpu.operator_tables import (
     CREATE_N,
@@ -39,7 +38,7 @@ from cosmo_gpu.operator_tables import (
 )
 from cosmo_gpu.truncation import make_truncation
 
-from .systems import build_system, system
+from .systems import build_system, spec_system, system
 
 
 def _complete(b: MBasis) -> MBasis:
@@ -178,7 +177,27 @@ def test_other_2m_from_pruned_species():
         _assert_same_layout(a, ref)
 
 
-def test_checkpoint_fingerprint_ignores_pruning():
-    s = system("33Al_1hw-")
-    fp = run_fingerprint(s.basis, s.inter, 2, 4, 10, 60)
-    assert fp == run_fingerprint(_complete(s.basis), s.inter, 2, 4, 10, 60)
+@pytest.mark.parametrize(
+    "spec",
+    [
+        ("20Ne", "sd", "usdb", None, None),
+        ("25Mg", "sd", "usdb", None, None),
+        ("33Al", "spsdpf", "fsu9", -1, (1, 1)),
+        ("46Ti", "fp", "kb3g", None, None),
+    ],
+)
+def test_checkpoint_species_equal_the_complete_build(spec):
+    """Fingerprints hash ``full_species``: it must equal the complete species basis that runs
+    before the pruning built (``build_species_basis(complete=True)``), field by field, so
+    existing checkpoints keep their fingerprints."""
+    b = spec_system(spec).basis
+    for sb, proton in ((b.protons, True), (b.neutrons, False)):
+        cap = b.truncation.species_quanta_cap(proton=proton) if b.truncation else None
+        old = build_species_basis(b.space, sb.n_particles, cap, complete=True)
+        new = full_species(b.space, sb)
+        for f in fields(old):
+            a, c = getattr(old, f.name), getattr(new, f.name)
+            if isinstance(a, np.ndarray):
+                np.testing.assert_array_equal(a, c, err_msg=f.name)
+            else:
+                assert a == c, f.name

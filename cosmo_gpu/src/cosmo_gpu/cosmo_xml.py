@@ -112,10 +112,19 @@ def _rejection(rej: ET.Element, space: ModelSpace) -> OccupationRule:
     proton = [False] * space.n_orbits
     neutron = [False] * space.n_orbits
     for o in rej.findall("orbital"):
-        pos = space.orbit_position(int(_required(o, "index")))
+        label = int(_required(o, "index"))
+        is_proton, pos = space.label_species(label)
         kind = o.get("type", "n")  # CoSMo (XsysmbsOMP): no type marks the neutron orbit only
         if kind not in ("p", "n", "pn"):
             msg = f"bad rejection orbital type {kind!r}"
+            raise ValueError(msg)
+        if space.proton_neutron and kind != ("p" if is_proton else "n"):
+            # CoSMo reads a label of the other species as that species' first level: refuse
+            species = "proton" if is_proton else "neutron"
+            msg = (
+                f"rejection orbital {label} is a {species} label of {space.name}: give "
+                f'type="{species[0]}" (each species\' orbits by their own labels)'
+            )
             raise ValueError(msg)
         if "p" in kind:
             proton[pos] = True
