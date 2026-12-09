@@ -347,7 +347,7 @@ def solve_distributed(
     decides, so all ranks save the same restart). ``solve_sharded`` also returns the
     eigenvector shards.
     """
-    return solve_sharded(basis, inter, nev, opts, run, comm).levels
+    return solve_sharded(basis, inter, nev, opts, run, comm, compact=False).levels
 
 
 def solve_sharded(
@@ -360,11 +360,16 @@ def solve_sharded(
     *,
     keep_h: bool = False,
     idle_ok: bool = False,
+    compact: bool = True,
 ) -> Solved:
     """``solve_distributed`` that keeps this rank's eigenvector shards (``Solved``).
 
     ``keep_h`` keeps H's device tables (else they are freed before J is measured);
     ``idle_ok`` allows ranks without blocks (a basis with fewer blocks than GPUs).
+    ``compact`` copies the eigenvector rows out of the Lanczos basis and frees the basis, for
+    callers that keep the vectors through later work (``transfer``); the copy needs ``nev``
+    more vectors of device memory at the end of the solve. ``solve_distributed`` (levels)
+    returns the levels only and skips it: the shards are then a view of the basis.
     """
     opts = opts or SolverOptions()
     run = run or RunOptions()
@@ -452,11 +457,9 @@ def solve_sharded(
     lev = Levels(
         built, res.eigenvalues, spins, res.residuals, res.converged, res.n_matvec, t, info=info
     )
-    # a copy: ``res.eigenvectors`` is a slice of the whole Lanczos basis (ncv rows), which would
-    # otherwise stay on the device through every later solve and strength run
-    shard = res.eigenvectors.copy()
-    del res
-    cp.get_default_memory_pool().free_all_blocks()
+    # ``res.eigenvectors`` is a slice of the whole Lanczos basis (ncv rows): a copy lets the basis
+    # go when this function returns (its blocks return to the pool for the next solve)
+    shard = res.eigenvectors.copy() if compact else res.eigenvectors
     return Solved(lev, shard, layout, order, basis, h_kept)
 
 
