@@ -98,14 +98,16 @@ def density_vector_bytes(
     reorthogonalize: bool,
     by_j: bool,
     distributed: bool,
+    n_j: int = 0,
 ) -> float:
     """Device bytes of a density run's vectors on a rank owning ``width`` amplitudes.
 
-    ``level_density.density_blocks`` blocks of ``block`` pivots, with ``reorthogonalize`` the
+    ``level_density.density_blocks`` blocks of ``block`` pivots (with ``by_j`` the J^2 Krylov
+    basis of ``n_j`` blocks, ``level_density.j_values``), with ``reorthogonalize`` the
     kept basis of ``steps`` blocks too, and on several GPUs ``RING_BUFFERS`` receive buffers
     of the widest rank's share (``steps`` capped at the dimension by the caller).
     """
-    rows = density_blocks(by_j) * block + (steps * block if reorthogonalize else 0)
+    rows = density_blocks(by_j, n_j) * block + (steps * block if reorthogonalize else 0)
     v = rows * 8.0 * width
     if distributed:
         v += RING_BUFFERS * block * 8.0 * max_width
@@ -306,7 +308,13 @@ def density_shares(h: TableCounts, j2: TableCounts | None, n_gpus: int) -> RankS
 
 
 def density_peak(
-    lay: RankShares, total: float, block: int, steps: int, reorthogonalize: bool, by_j: bool
+    lay: RankShares,
+    total: float,
+    block: int,
+    steps: int,
+    reorthogonalize: bool,
+    by_j: bool,
+    n_j: int = 0,
 ) -> tuple[float, bool]:
     """Peak device bytes of a density run on the worst rank (with the context), and its fit.
 
@@ -315,7 +323,7 @@ def density_peak(
     vec = np.array(
         [
             density_vector_bytes(
-                int(w), lay.max_width, block, steps, reorthogonalize, by_j, lay.n_gpus > 1
+                int(w), lay.max_width, block, steps, reorthogonalize, by_j, lay.n_gpus > 1, n_j
             )
             for w in lay.width
         ]

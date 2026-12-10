@@ -10,11 +10,14 @@ statistical error, is smallest among such vectors.
 
 Each pivot is drawn from one Philox stream at its position in the basis as built
 (``distributed.global_random``), so the pivots, and therefore the quadrature, do not depend
-on the rank count or the block size. With J resolution each pivot is first split by
-``strength.project_j`` into its parts of every 2J the basis holds: the parts add up to the
-pivot (the projectors are the Lagrange polynomials of J^2 at every J(J+1) present, which
-sum to one), and each part's quadrature, whose weights sum to its share of ``|r|^2``,
-estimates the density of levels of that J.
+on the rank count or the block size. With J resolution each pivot is first split into its
+parts of every 2J the basis holds by a fully reorthogonalized Lanczos run on J^2: the run
+ends after as many steps as there are J values, its Ritz vectors are the normalized parts,
+and ``|r| y_0`` their sizes, so the parts are orthogonal and add up to the pivot to rounding
+however many J values occur (a polynomial filter in J^2, used before, lost accuracy with the
+width of the 2J range and the dimension: 5.5e-5 for 56Fe in fp, 2J = 0..56, D = 5e8). Each
+part's quadrature, whose weights sum to its share of ``|r|^2``, estimates the density of
+levels of that J.
 
 A basis at 2M holds each level of J >= |M| once: at the lowest M (0 or 1/2) every level.
 The command writes the raw quadrature; ``cumulative`` and ``smooth`` fold it (tests, docs).
@@ -33,20 +36,27 @@ from cosmo_gpu.backend import Array, VectorBackend
 from cosmo_gpu.basis import MBasis
 from cosmo_gpu.distributed import global_random
 from cosmo_gpu.one_nucleon import _max_two_m
-from cosmo_gpu.strength import WORK_BLOCKS, lanczos_strengths, project_j
+from cosmo_gpu.strength import (
+    J_SPLIT_BREAKDOWN,
+    J_SPLIT_INTEGRAL,
+    WORK_BLOCKS,
+    _krylov,
+    _ritz,
+    lanczos_strengths,
+)
 
 #: A J part whose squared norm is below this share of ``|r|^2 = D`` is an empty J sector
 #: (rounding left by the projection: a relative norm of 1e-9 or less, a share of 1e-18), not
 #: a set of levels: it gets no quadrature. One level holds a share of about 1/D.
 EMPTY_PART = 1e-14
-#: The J parts of a pivot must add back to it to this relative RMS. Projected in Leja order
-#: they do to 2e-12 (22Na, 2J = 0..22), 2e-11 (28Si, 0..28), 5e-10 (46Ti, 0..32) and 7e-10
-#: (47V, 1..37); lowest J' first, to 3.5e-8 and 2.4e-7 in fp. A J left out of the range
-#: leaves its share, about sqrt(levels / D) >= 1e-5 for D up to 1e10: far above this.
+#: The J parts of a pivot must add back to it to this relative RMS. Split by the J^2 Lanczos
+#: run they do to about 1e-15 (56Fe in fp truncated to D = 1.6e5, 2J = 0..56; 52Fe, D = 5.6e5,
+#: 0..52); the Leja-ordered polynomial filter used before did to 1e-12 and 2e-9 there and 5.5e-5
+#: for 56Fe in full fp (D = 5e8). A part dropped below ``EMPTY_PART`` leaves at most 1e-7.
 J_SUM_TOL = 1e-6
 #: A J part's recurrence stops at ``beta <= J_PART_BREAKDOWN * max(1, |alpha|)``. A part is
-#: J-pure only to rounding (``|J^2 p - J(J+1) p| / |p|`` about 1e-10 to 1e-8 in sd and up to
-#: 6e-7 for the smallest parts in fp, in Leja order), so once its J's levels are exhausted the
+#: J-pure only to rounding (``|J^2 p - J(J+1) p| / |p|`` up to about 3e-10 for the J^2 Lanczos
+#: parts of truncated 56Fe, 2J = 0..56), so once its J's levels are exhausted the
 #: next Lanczos vector is that rounding, and a run that went on would draw Ritz values of
 #: other J from it (where it stops would then depend on rounding: CPU, GPU, rank count).
 J_PART_BREAKDOWN = 1e-6
@@ -133,45 +143,105 @@ def stochastic_quadrature(
             ]
             continue
         j2_matvec, (j2_min, j2_max) = j_projection
+        n_j = j_values(j2_min, j2_max)
+        alpha, beta, norm2, kbasis, _ = _krylov(
+            j2_matvec, pivots, n_j, backend, True, J_SPLIT_BREAKDOWN, np.full(k, n_j)
+        )
+        assert kbasis is not None
         total = backend.zeros(k, dim)
-        for two_j in range(j2_min, j2_max + 1, 2):
-            part = project_j(j2_matvec, pivots, two_j, (j2_min, j2_max), backend, leja=True)
-            backend.subtract_combine(total, -np.eye(k), part)
-            norm2 = np.diag(backend.inner(part, part))
-            keep = np.flatnonzero(norm2 > EMPTY_PART * dim)
-            if not len(keep):
-                continue
-            # every row runs (an empty one's result is dropped): selecting rows would copy
-            # the block while ``part`` is alive, one block more than ``density_blocks``
+        for two_j, (owner, coef) in sorted(
+            _j_parts(alpha, beta, norm2, k, kbasis.shape[0], (j2_min, j2_max), dim, b0).items()
+        ):
+            part = backend.combine(coef, kbasis)  # the 2J parts of the pivots that have one
+            member = (np.arange(k)[:, None] == owner[None, :]).astype(np.float64)
+            backend.subtract_combine(total, -member, part)
             runs = lanczos_strengths(
                 matvec, part, n_steps, backend, reorthogonalize, J_PART_BREAKDOWN
             )
             out += [
-                Quadrature(b0 + int(i), two_j, runs[i].energies, runs[i].weights, runs[i].residuals)
-                for i in keep
+                Quadrature(b0 + int(r), two_j, run.energies, run.weights, run.residuals)
+                for r, run in zip(owner, runs, strict=True)
             ]
             del part
+        del kbasis
         backend.subtract_combine(total, np.eye(k), pivots)  # total - pivots
         err = np.sqrt(np.maximum(np.diag(backend.inner(total, total)), 0.0) / dim)
         if np.any(err > J_SUM_TOL):
             p = b0 + int(np.argmax(err))
             msg = (
                 f"the J parts of pivot {p} miss it by {float(err.max()):.2e} (relative RMS, "
-                f"tolerance {J_SUM_TOL:g}): rounding in the projection over the 2J range "
-                f"{j2_min}..{j2_max}, or a J of the basis outside that range"
+                f"tolerance {J_SUM_TOL:g}): a J of the basis outside the 2J range "
+                f"{j2_min}..{j2_max}, or j2_matvec is not J^2"
             )
             raise ValueError(msg)
     out.sort(key=lambda q: (q.pivot, -1 if q.two_j is None else q.two_j))
     return out
 
 
-def density_blocks(by_j: bool) -> int:
+def j_values(j2_min: int, j2_max: int) -> int:
+    """Return the number of J values from 2J_min to 2J_max (the steps of the J^2 run)."""
+    return (j2_max - j2_min) // 2 + 1
+
+
+def density_blocks(by_j: bool, n_j: int = 0) -> int:
     """Pivot-sized blocks a density run keeps besides a reorthogonalized basis.
 
-    The recurrence's ``strength.WORK_BLOCKS``, the pivots, and with J resolution the sum of the
-    parts and the part being run.
+    The recurrence's ``strength.WORK_BLOCKS``, the pivots, and with J resolution the J^2 Krylov
+    basis (``n_j`` blocks, ``j_values``), the sum of the parts and the parts being run.
     """
-    return WORK_BLOCKS + 1 + (2 if by_j else 0)
+    return WORK_BLOCKS + 1 + (n_j + 2 if by_j else 0)
+
+
+def _j_parts(
+    alpha: list[list[float]],
+    beta: list[list[float]],
+    norm2: NDArray[np.float64],
+    k: int,
+    n_rows: int,
+    j2_range: tuple[int, int],
+    dim: int,
+    first: int,
+) -> dict[int, tuple[NDArray[np.int64], NDArray[np.float64]]]:
+    """Return the 2J parts of ``k`` pivots from their J^2 Lanczos runs (``strength._krylov``).
+
+    Returns, per 2J, the pivots that have a part (``owner``) and the parts' coefficients over
+    the Krylov basis (step-major: row ``r`` of step ``s`` at ``s * k + r``). A part is the Ritz
+    vector of J(J+1) scaled by ``|p| y_0``: the parts of a pivot are orthogonal and add up to it
+    whatever the number of J values. Parts below ``EMPTY_PART`` of ``|p|^2 = D`` are left out
+    (no levels of that J, or rounding).
+
+    Raises
+    ------
+    ValueError
+        If a part that carries weight has no integral 2J in ``j2_range`` of the basis's parity
+        of 2J (``j2_matvec`` not J^2, or a 2J range that misses a J the basis holds).
+    """
+    parts: dict[int, tuple[list[int], list[NDArray[np.float64]]]] = {}
+    for r in range(k):
+        if not alpha[r]:
+            continue
+        theta, y = _ritz(alpha[r], beta[r])
+        n = len(alpha[r])
+        for c in range(n):
+            weight = norm2[r] * y[0, c] ** 2
+            if weight <= EMPTY_PART * dim:
+                continue
+            x = np.sqrt(1.0 + 4.0 * max(float(theta[c]), 0.0)) - 1.0
+            two_j = round(x)
+            ok = abs(x - two_j) <= J_SPLIT_INTEGRAL and j2_range[0] <= two_j <= j2_range[1]
+            if not ok or (two_j - j2_range[0]) % 2:
+                msg = (
+                    f"pivot {first + r} has a part of weight {weight / dim:.2e} (share of |p|^2) "
+                    f"with 2J = {x:.8f}, not a 2J of {j2_range[0]}..{j2_range[1]}: is j2_matvec "
+                    "J^2, and does the range cover the basis?"
+                )
+                raise ValueError(msg)
+            coef = np.zeros(n_rows)
+            coef[np.arange(n) * k + r] = np.sqrt(norm2[r]) * y[0, c] * y[:, c]
+            owners, rows = parts.setdefault(two_j, ([], []))
+            owners.append(r)
+            rows.append(coef)
+    return {tj: (np.array(o, dtype=np.int64), np.array(rows)) for tj, (o, rows) in parts.items()}
 
 
 def _by_pivot(quads: Sequence[Quadrature], n_pivots: int) -> list[list[Quadrature]]:

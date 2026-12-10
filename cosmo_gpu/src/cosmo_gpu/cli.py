@@ -34,6 +34,7 @@ from cosmo_gpu.level_density import (
     META_NAME,
     Quadrature,
     basis_j2_range,
+    j_values,
     quadrature_rows,
     stochastic_quadrature,
 )
@@ -1282,14 +1283,17 @@ def _plan_density(args: argparse.Namespace, su: SystemSetup, total: float) -> in
     )
     steps = min(args.steps, dim)
     kept = f", {steps} steps kept (--reorthogonalize)" if args.reorthogonalize else ""
-    by_j = ", split by J" if args.by_j else ""
+    n_j = j_values(*basis_j2_range(su.basis)) if args.by_j else 0
+    by_j = f", split by J ({n_j} J values)" if args.by_j else ""
     print(f"# requested: density, {args.block} pivots per block{kept}{by_j}")
     print("#  GPUs  tables/GPU  vector/GPU  peak/GPU  fits  advice")
     penalty = bool(su.tt or su.jj)
     need: int | None = None
     for n in args.gpus:
         lay = density_shares(h, j2, n)
-        peak, fits = density_peak(lay, total, args.block, steps, args.reorthogonalize, args.by_j)
+        peak, fits = density_peak(
+            lay, total, args.block, steps, args.reorthogonalize, args.by_j, n_j
+        )
         if penalty:
             advice = "refused: density refuses CoSMo's TT/JJ terms"
         elif lay.idle:

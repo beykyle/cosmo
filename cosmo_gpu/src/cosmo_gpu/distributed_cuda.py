@@ -74,7 +74,7 @@ from cosmo_gpu.lanczos import (
     cliff_warning,
     planned_basis,
 )
-from cosmo_gpu.level_density import Quadrature, basis_j2_range, stochastic_quadrature
+from cosmo_gpu.level_density import Quadrature, basis_j2_range, j_values, stochastic_quadrature
 from cosmo_gpu.one_nucleon import Channel, pivot_counts
 from cosmo_gpu.onthefly import j_expectation, jplus_operator
 from cosmo_gpu.onthefly_cuda import CudaOperator
@@ -464,14 +464,20 @@ def solve_sharded(
 
 
 def _check_density_memory(
-    layout: Layout, comm: NcclComm, block: int, steps: int, reorthogonalize: bool, by_j: bool
+    layout: Layout,
+    comm: NcclComm,
+    block: int,
+    steps: int,
+    reorthogonalize: bool,
+    by_j: bool,
+    n_j: int = 0,
 ) -> None:
     """Raise on every rank if a density run's vectors do not fit (``plan.density_vector_bytes``)."""
     pool = cp.get_default_memory_pool()
     free, total = cp.cuda.runtime.memGetInfo()
     avail = free + pool.total_bytes() - pool.used_bytes()
     need = density_vector_bytes(
-        layout.width(comm.rank), layout.max_width, block, steps, reorthogonalize, by_j, True
+        layout.width(comm.rank), layout.max_width, block, steps, reorthogonalize, by_j, True, n_j
     )
     room = avail - MARGIN_BYTES - MARGIN_SHARE * total
     table = gather_rows(comm, np.array([need, room]))  # the same table: every rank raises
@@ -535,7 +541,8 @@ def density_distributed(
     t["build_tables"] = time.perf_counter() - t0
     backend = DistributedBackend(CupyBackend(), comm, layout, built_offset, order)
     steps = min(n_steps, basis.dim)
-    _check_density_memory(layout, comm, min(block, n_pivots), steps, reorthogonalize, by_j)
+    n_j = j_values(*basis_j2_range(basis)) if by_j else 0
+    _check_density_memory(layout, comm, min(block, n_pivots), steps, reorthogonalize, by_j, n_j)
     t0 = time.perf_counter()
     quads = guarded(
         comm,

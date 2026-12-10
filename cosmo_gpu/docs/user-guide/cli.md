@@ -305,8 +305,10 @@ It takes the system options; `--m2` and `--matvec` as above; and:
   and any number of GPUs.
 
 `--by-j`
-: Split each pivot by $J$ (projection with $J^2$) and give each $J$ its own quadrature. Costs
-  about $n_J$ times the total density ($n_J$ the number of $J$ values).
+: Split each pivot by $J$ (a Lanczos run on $J^2$) and give each $J$ its own quadrature. Costs
+  about $n_J$ times the total density ($n_J$ the number of $J$ values: 29 for 56Fe in the fp
+  shell, so a run of 4 pivots × 100 steps takes about 47 minutes on 8 H200s) and keeps $n_J$
+  extra blocks of vectors on the device (`plan --density --by-j` counts them).
 
 `--reorthogonalize`
 : Keep every Lanczos vector ($N \times B$ vectors in memory): no repeated (ghost) Ritz values.

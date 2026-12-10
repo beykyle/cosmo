@@ -167,23 +167,28 @@ repeats converged Ritz values (ghosts), but the copies share one level's weight,
 pivot's weights still sum to $D$ and folded densities are unaffected; `--reorthogonalize` keeps
 every Lanczos vector instead.
 
-**J by projection** (`--by-j`). Each pivot is split by $P_J = \prod_{J' \ne J} \bigl(J^2 -
-J'(J'+1)\bigr)/\bigl(J(J+1) - J'(J'+1)\bigr)$, the product running over every $J'$ the basis can
-hold ($|M|$ to the largest $M$ of the basis), applied with the operator $J^2$, its factors in
-Leja order (each next $J'$ the farthest, in product, from $J$ and the $J'$ already taken), which
-keeps rounding from growing across a wide $J$ range. These projectors sum to one, so the parts
-add up to the pivot: to $2\times10^{-12}$ (relative RMS) in 22Na, $2\times10^{-11}$ in 28Si,
-$5\times10^{-10}$ in 46Ti and $7\times10^{-10}$ in 47V (lowest $J'$ first: $3.5\times10^{-8}$
-and $2.4\times10^{-7}$ in the last two); the run checks them to $10^{-6}$. $\mathrm{E}\lVert P_J
-r\rVert^2$ is the number of levels of that $J$. Each part gets its own quadrature, whose weights
-sum to $\lVert P_J r\rVert^2$ and estimate $\rho_J(E)$. A part is $J$-pure only to rounding,
-$\lVert J^2p - J(J+1)p\rVert/\lVert p\rVert$ about $10^{-10}$ to $10^{-8}$ in sd and up to
-$6\times10^{-7}$ for the smallest parts in fp. The recurrence amplifies the other-$J$ rounding
-where those levels lie outside its own $J$'s spectrum (below its lowest level): the unconverged
-Ritz values of a part can then include other-$J$ energies with small weights and move with
-rounding (and with the number of GPUs), while the moments, and so any folded density, do not.
-Projection costs about $n_J^2$ $J^2$ products per block of pivots ($n_J$ the number of $J$
-values) and $n_J N$ products with $H$, $n_J$ times the cost of the total density.
+**J by projection** (`--by-j`). Each pivot is split into its parts of good $J$ by a fully
+reorthogonalized Lanczos run on $J^2$ started from it. The Krylov space of $J^2$ from a pivot $r$
+is spanned by its components $P_J r$, so the run ends after as many steps as there are $J$
+values ($n_J$, from $|M|$ to the largest $M$ of the basis); its Ritz values are the $J(J+1)$
+and its Ritz vectors, scaled by $\lVert r\rVert\,y_0$, are the parts. They are orthogonal and
+add up to the pivot to rounding whatever $n_J$ is: to about $10^{-15}$ (relative RMS) for 56Fe
+in the fp shell truncated to $D = 1.6\times10^{5}$ ($2J = 0$ to $56$) and 52Fe at
+$D = 5.6\times10^{5}$; the run checks them to $10^{-6}$ and checks that every part carrying
+weight has an integral $2J$ in the range. (Versions before this one applied the Lagrange
+polynomial $\prod_{J' \ne J} (J^2 - J'(J'+1))/(J(J+1) - J'(J'+1))$ in Leja order instead; its
+rounding grew with the $J$ range and the dimension, to $2\times10^{-9}$ for that 52Fe case and
+$5.5\times10^{-5}$ for 56Fe in the full fp shell, $D = 5\times10^{8}$, where the run refused.)
+$\mathrm{E}\lVert P_J r\rVert^2$ is the number of levels of that $J$. Each part gets its own
+quadrature, whose weights sum to $\lVert P_J r\rVert^2$ and estimate $\rho_J(E)$. A part is
+$J$-pure only to rounding, $\lVert J^2p - J(J+1)p\rVert/\lVert p\rVert$ about $10^{-14}$ to
+$10^{-10}$. A part whose $J$ holds few levels ends its plain recurrence with a small but nonzero
+$\beta$ once they are exhausted; whether it stops there depends on rounding (and on the number of
+GPUs), and the Ritz values after it carry only the other-$J$ rounding with tiny weights: the
+moments, and so any folded density, do not change. The split costs $n_J$ products with $J^2$
+per block of pivots and keeps its $n_J$ Krylov blocks on the device while the parts run
+(`plan --density --by-j` counts them); the quadratures cost $n_J N$ products with $H$, $n_J$
+times the total density.
 
 **Resolution and noise.** The number of steps $N$ sets the energy resolution, the number of
 pivots $R$ the statistical error; see the next section.

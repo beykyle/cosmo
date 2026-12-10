@@ -18,8 +18,10 @@ from scipy import special
 
 from cosmo_gpu.angular import jj
 from cosmo_gpu.backend import NumpyBackend
+from cosmo_gpu.basis import build_basis
 from cosmo_gpu.center_of_mass import j2_interaction
 from cosmo_gpu.distributed import DistributedBackend, Layout, dealt_order, permute_tables
+from cosmo_gpu.interaction import read_interaction, to_mscheme
 from cosmo_gpu.level_density import (
     Quadrature,
     basis_j2_range,
@@ -28,6 +30,7 @@ from cosmo_gpu.level_density import (
     smooth,
     stochastic_quadrature,
 )
+from cosmo_gpu.modelspace import load_hamiltonian_spec, load_model_space
 from cosmo_gpu.onthefly import OnTheFlyOperator
 from cosmo_gpu.operator_tables import hamiltonian_tables
 from cosmo_gpu.strength import project_j
@@ -285,9 +288,13 @@ def test_thread_ranks_equal_one_device(n_ranks: int, by_j: bool):
     for segments, shard, quads in run_ranks(n_ranks, rank):
         want = np.concatenate([np.empty((5, 0))] + [built[:, a : a + n] for a, n in segments], 1)
         np.testing.assert_array_equal(shard, want)
-        assert [(q.pivot, q.two_j, len(q.energies)) for q in quads] == [
-            (q.pivot, q.two_j, len(q.energies)) for q in single
-        ]
+        assert [(q.pivot, q.two_j) for q in quads] == [(q.pivot, q.two_j) for q in single]
+        # a J part whose levels run out ends its plain recurrence with a small beta (4e-4 for
+        # the 2J = 14 part of pivot 3), not zero: whether it falls below J_PART_BREAKDOWN
+        # depends on the summation order, so the number of Ritz values of such a part may
+        # differ with the rank count; the moments below, which set any folded density, do not
+        if not by_j:
+            assert [len(q.energies) for q in quads] == [len(q.energies) for q in single]
         for got, ref in zip(quads, single, strict=True):
             if not by_j:
                 np.testing.assert_allclose(got.energies, ref.energies, rtol=0, atol=1e-11)
@@ -423,3 +430,36 @@ def test_memory_refusal_is_collective():
     for t in threads:
         t.join()
     assert all(isinstance(e, MemoryError) for e in seen), seen
+
+
+def test_by_j_wide_j_range_parts_add_up():
+    """56Fe in fp with at most 3 nucleons outside 0f7/2 (D = 8,738) keeps the full 2J range
+    0..56 of 56Fe: the J^2 Lanczos split gives parts that add back to every pivot (checked
+    inside, to J_SUM_TOL), whose weights sum to |p|^2 = D, each with an integral 2J of the
+    right parity. The Leja-ordered polynomial filter used before lost accuracy with the range
+    and the dimension (5.5e-5 for full 56Fe, D = 5e8)."""
+    from cosmo_gpu.truncation import OccupationRule, make_truncation
+
+    space = load_model_space("fp")
+    upper = tuple(o.name != "0f7" for o in space.orbits)
+    trunc = make_truncation(space, 6, 10, None, (OccupationRule(upper, upper, 0, 3),))
+    basis = build_basis(space, 6, 10, truncation=trunc)
+    lo, hi = basis_j2_range(basis)
+    assert (basis.dim, lo, hi) == (8738, 0, 56)
+    inter = read_interaction(load_hamiltonian_spec("gx1a", "fp"), space, 16)
+    h = OnTheFlyOperator(hamiltonian_tables(basis, to_mscheme(inter))).matvec
+    j2 = OnTheFlyOperator(hamiltonian_tables(basis, j2_interaction(space))).matvec
+    quads = stochastic_quadrature(
+        h,
+        basis.dim,
+        backend=NumpyBackend(),
+        j_projection=(j2, (lo, hi)),
+        n_pivots=4,
+        n_steps=10,
+        block=4,
+        seed=1,
+    )
+    for r in range(4):
+        mine = [q for q in quads if q.pivot == r]
+        assert all(q.two_j is not None and q.two_j % 2 == 0 for q in mine)
+        assert sum(float(q.weights.sum()) for q in mine) == pytest.approx(basis.dim, rel=1e-12)
