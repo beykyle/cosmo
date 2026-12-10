@@ -274,15 +274,22 @@ $J$ and labelled so. The peaks are a Lanczos quadrature (see
 read from them without folding:
 
 (cli-strength-grid)=
-`--grid MIN:MAX:STEP`
+`--grid=MIN:MAX:STEP`
 : Energies (MeV) for a table after the peaks, in the peaks' energy column: Ex, or for
-  `transfer --resolved 0` the absolute E. Without it the output is the peaks alone. With it,
+  `transfer --resolved 0` the absolute E. Write it with `=` (`--grid=-120:-80:0.5`): a value
+  that starts with `-` is otherwise read as an option. A grid energy within $10^{-9}$ MeV of
+  a peak counts that peak as at or below it. Without `--grid` the output is the peaks alone.
+  With it,
   each strength function (`transfer`: each channel) is followed by a header line naming the
   interpolation, one `line` row per converged peak (its energy and exact strength, $B$ or $G$)
   and a table: the energy, the cumulative strength at or below it, its lower and upper
   Chebyshev-Markov-Stieltjes bounds, the spread of the cumulative over the four
   interpolations, $S(E)$ per MeV without the lines, and its spread. Above the highest peak the
-  cumulative is the total (the sum rule).
+  cumulative is the total (the sum rule). For example:
+
+  ```console
+  $ cosmo-gpu strength 20Ne sd usdb --steps 40 --grid=0:30:0.5
+  ```
 
 `--interpolant {linear,pchip}`, `--interpolate-in {L,lnL}`, `--anchor F`
 : The spline through the anchors and whether it interpolates the cumulative $L$ or $\ln L$
@@ -394,9 +401,10 @@ $ cosmo-gpu transfer 24Mg 23Mg sd usdb --resolved 10 --steps 100
 `--steps N`
 : Lanczos steps per strength function (default 0: totals and resolved states only).
 
-`--grid`, `--interpolant`, `--interpolate-in`, `--anchor`
+`--grid=MIN:MAX:STEP`, `--interpolant`, `--interpolate-in`, `--anchor`
 : Per channel, the lines and a table of the cumulative $G$ with its bounds and $S(E)$, without
-  folding: as for {ref}`strength <cli-strength-grid>`.
+  folding: as for {ref}`strength <cli-strength-grid>`. Needs `--steps` above 0 (refused
+  otherwise: there are no strength functions to read).
 
 Per initial state and orbit it prints the summed strength next to its sum rule, then per final
 $J$ the resolved states with their $S$ and the strength function (see

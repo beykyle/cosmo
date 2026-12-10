@@ -33,7 +33,7 @@ from cosmo_gpu.level_density import (
 from cosmo_gpu.modelspace import load_hamiltonian_spec, load_model_space
 from cosmo_gpu.onthefly import OnTheFlyOperator
 from cosmo_gpu.operator_tables import hamiltonian_tables
-from cosmo_gpu.quadrature_estimates import NEGLIGIBLE
+from cosmo_gpu.quadrature_estimates import CONVERGED, NEGLIGIBLE
 from cosmo_gpu.strength import project_j
 
 from .reference_spectroscopy import Spectrum, all_states
@@ -162,6 +162,10 @@ def test_converged_levels_are_exact_steps():
     for q, r in zip(quads, P, strict=True):
         want = _count(ex.energies, grid, (ex.vectors @ r) ** 2)
         np.testing.assert_allclose(_pivot_count(q, grid), want, rtol=1e-9, atol=1e-7)
+        one = Quadrature(0, None, q.energies, q.weights, q.residuals)
+        c = cumulative([one], grid, n_pivots=1)  # every node a line: the bounds are the step
+        np.testing.assert_allclose(c.lower, want, rtol=1e-9, atol=1e-7)
+        np.testing.assert_allclose(c.upper, want, rtol=1e-9, atol=1e-7)
     assert np.all(density(quads, grid, n_pivots=2).mean == 0.0)
 
 
@@ -199,7 +203,10 @@ def test_bounds_hold_for_every_pivot():
         one = Quadrature(0, None, q.energies, q.weights, q.residuals)
         c = cumulative([one], grid, n_pivots=1)
         want = _count(ex.energies, grid, (ex.vectors @ r) ** 2)
-        tol = 1e-9 * s.basis.dim
+        # the bounds take lines as exact steps; a line's weight is off by up to about
+        # CONVERGED^2 of it (2.4e-3 of 2.84 for a line with residual 0.04 MeV here)
+        lin = lines([one], n_pivots=1)
+        tol = 1e-9 * s.basis.dim + CONVERGED**2 * float(lin.weight.sum())
         assert np.all(c.lower <= want + tol)
         assert np.all(want <= c.upper + tol)
         assert np.all(c.lower <= c.mean + tol)

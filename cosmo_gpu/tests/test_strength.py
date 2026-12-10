@@ -6,6 +6,7 @@ import scipy.linalg as sla
 
 from cosmo_gpu.backend import NumpyBackend
 from cosmo_gpu.operators import e2, m1, tensor_operator
+from cosmo_gpu.quadrature_estimates import CONVERGED
 from cosmo_gpu.strength import estimate, lanczos_strength, lanczos_strengths
 
 from .systems import build_system
@@ -103,7 +104,9 @@ def test_estimate_lines_bounds_and_sum_rule_against_the_dense_distribution():
             near = np.abs(w - e) < 1e-6
             assert x == pytest.approx(amp2[near].sum(), rel=1e-7, abs=1e-10 * st.norm2)
     exact = (w[None, :] <= grid[:, None]) @ amp2
-    tol = 1e-9 * st.norm2
+    # the bounds take lines as exact steps; a line's weight is off by up to about CONVERGED^2
+    # of it (1.1e-8 here, for lines with residuals of 1e-3 MeV)
+    tol = 1e-9 * st.norm2 + CONVERGED**2 * float(est.lines.weight.sum())
     assert np.all(est.cumulative.lower <= exact + tol)
     assert np.all(exact <= est.cumulative.upper + tol)
     assert est.cumulative.mean[-1] == pytest.approx(st.norm2, rel=1e-12)

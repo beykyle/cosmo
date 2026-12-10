@@ -774,6 +774,9 @@ def _cmd_transfer(args: argparse.Namespace) -> int:
         msg = f"the final nucleus {args.final} must differ from {args.nucleus} by one nucleon"
         raise ValueError(msg)
     proton, add = dz != 0, dz + dn > 0
+    if args.grid is not None and args.steps == 0:
+        msg = "--grid needs strength functions: give --steps N (N > 0)"
+        raise ValueError(msg)
     su_i = _system_for(args, args.nucleus)
     _no_penalty_terms(su_i, "transfer")
     if slurm_world()[1] > 1:  # main admits several tasks only with --matvec gpu
@@ -1400,7 +1403,7 @@ def _energy_grid(text: str) -> NDArray[np.float64]:
         lo, hi, step = (float(x) for x in text.split(":"))
     except ValueError:
         lo, hi, step = 0.0, -1.0, 0.0
-    if not (math.isfinite(lo) and math.isfinite(hi) and step > 0.0 and hi >= lo):
+    if not (all(map(math.isfinite, (lo, hi, step))) and step > 0.0 and hi >= lo):
         msg = f"expected MIN:MAX:STEP in MeV with MAX >= MIN and STEP > 0, not {text!r}"
         raise argparse.ArgumentTypeError(msg)
     n = math.floor((hi - lo) / step + 1e-9) + 1
@@ -1433,7 +1436,10 @@ def _estimate_args(p: argparse.ArgumentParser) -> None:
         type=_energy_grid,
         default=None,
         metavar="MIN:MAX:STEP",
-        help="energies (MeV, as the peaks' Ex, or E without a final ground state) for the table",
+        help=(
+            "energies (MeV, as the peaks' Ex, or E without a final ground state) for the table; "
+            "write --grid=MIN:MAX:STEP when MIN is negative"
+        ),
     )
     g.add_argument(
         "--interpolant",
@@ -1478,7 +1484,8 @@ def _print_estimate(
     print(f"{indent}# no folding: {how}; converged peaks are lines (exact {what})")
     for e, w in zip(est.lines.energy, est.lines.weight, strict=True):
         if abs(w) > 1e-8:
-            print(f"{indent}line {tag} {e:11.4f}  {what} {w:12.8f}")
+            shown = 0.0 if abs(e) < 5e-5 else e  # no "-0.0000" from rounding
+            print(f"{indent}line {tag} {shown:11.4f}  {what} {w:12.8f}")
     c, d = est.cumulative, est.density
     print(
         f"{indent}# {tag:>9} {'cumulative':>12} {'lower':>12} {'upper':>12} {'spread':>10}"

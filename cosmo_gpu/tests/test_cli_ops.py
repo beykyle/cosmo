@@ -99,22 +99,82 @@ def test_strength_grid_table(capsys: pytest.CaptureFixture[str]):
     assert "# no folding: linear in lnL, anchor 0.5" in capsys.readouterr().out
 
 
+def _channels(out: str) -> list[dict[str, list[list[float]]]]:
+    """Per transfer channel: its total G, peaks (Ex, G), lines (Ex, G) and grid rows."""
+    chans: list[dict[str, list[list[float]]]] = []
+    for line in out.splitlines():
+        t = line.split()
+        if "total G" in line:
+            chans.append({"total": [[float(line.split("total G")[1].split()[0])]]})
+            chans[-1].update(peaks=[], lines=[], rows=[])
+        elif not chans:
+            continue
+        elif t[:1] == ["line"]:
+            chans[-1]["lines"].append([float(t[2]), float(t[4])])
+        elif t[:1] == ["Ex"] and len(t) == 4:
+            chans[-1]["peaks"].append([float(t[1]), float(t[3])])
+        elif "sum G" in line:  # the orbit's summary line before its channels
+            continue
+        elif len(t) == 7 and not line.lstrip().startswith("#"):
+            chans[-1]["rows"].append([float(x) for x in t])
+    return chans
+
+
 def test_transfer_grid_table(capsys: pytest.CaptureFixture[str]):
-    """--grid in transfer: per channel, the cumulative G reaches the channel's total G."""
+    """--grid in transfer, per channel: the lines are peaks (same Ex and G), the bounds bracket
+    the cumulative, S >= 0, the integral of S plus the lines gives the rise of the cumulative,
+    and the cumulative reaches the channel's total G above the highest peak."""
     argv = ["transfer", "20Ne", "21Ne", "sd", "usdb", "--steps", "30", "--resolved", "1"]
+    assert main([*argv, "--grid=-1:20:0.01"]) == 0
+    chans = _channels(capsys.readouterr().out)
+    assert len(chans) >= 3
+    n_lines = checked = 0
+    for ch in chans:
+        peaks, rows = np.array(ch["peaks"]), np.array(ch["rows"])
+        assert rows.shape == (2101, 7)
+        assert rows[0, 0] == pytest.approx(-1.0)
+        for ex, g in ch["lines"]:
+            assert np.any((np.abs(peaks[:, 0] - ex) < 2e-4) & (np.abs(peaks[:, 1] - g) < 2e-8))
+            n_lines += 1
+        x, cum, lo, hi, s = rows[:, 0], rows[:, 1], rows[:, 2], rows[:, 3], rows[:, 5]
+        assert np.all(lo <= cum + 1e-8)
+        assert np.all(cum <= hi + 1e-8)
+        assert np.all(s >= 0.0)
+        lowest = float(np.min(peaks[:, 0]))
+        lowest_is_line = any(abs(ex - lowest) < 2e-4 for ex, _ in ch["lines"])
+        if (x[0] < lowest <= x[-1] and not lowest_is_line) or np.max(peaks[:, 0]) <= x[-1]:
+            continue  # an end node's half jump (in neither S nor the lines) inside the grid
+        inside = sum(g for ex, g in ch["lines"] if x[0] < ex <= x[-1])
+        integral = float(np.sum(0.5 * (s[1:] + s[:-1]) * np.diff(x)))
+        assert integral + inside == pytest.approx(cum[-1] - cum[0], rel=2e-3, abs=1e-6)
+        checked += 1
+    assert n_lines >= 3
+    assert checked >= 3
     assert main([*argv, "--grid", "60:60:1"]) == 0
-    out = capsys.readouterr().out
-    totals = [float(x.split("total G")[1].split()[0]) for x in out.splitlines() if "total G" in x]
-    rows = _grid_rows(out)
-    assert len(rows) == len(totals) > 0
-    for r, t in zip(rows, totals, strict=True):
-        assert r[1] == pytest.approx(t, abs=1e-7)
+    for ch in _channels(capsys.readouterr().out):
+        assert ch["rows"][0][1] == pytest.approx(ch["total"][0][0], abs=1e-7)
 
 
-@pytest.mark.parametrize("bad", ["5:0:1", "0:1:0", "a:b:c", "0:1"])
+def test_transfer_grid_needs_steps(capsys: pytest.CaptureFixture[str]):
+    """--grid without strength functions (--steps 0) is refused, not ignored."""
+    with pytest.raises(SystemExit) as e:
+        main(["transfer", "20Ne", "21Ne", "sd", "usdb", "--grid", "0:5:1"])
+    assert e.value.code == 2
+    assert "--grid needs strength functions" in capsys.readouterr().err
+
+
+def test_strength_grid_with_a_negative_minimum(capsys: pytest.CaptureFixture[str]):
+    """--grid=MIN:MAX:STEP takes a negative MIN; a line at a grid energy counts there."""
+    assert main(["strength", "20Ne", "sd", "usdb", "--steps", "40", "--grid=-2:2:1"]) == 0
+    rows = _grid_rows(capsys.readouterr().out)
+    assert [r[0] for r in rows] == [-2.0, -1.0, 0.0, 1.0, 2.0]
+    assert rows[-1][1] == pytest.approx(30.35986403, abs=1e-6)  # the 2+ line at 1.7467
+
+
+@pytest.mark.parametrize("bad", ["5:0:1", "0:1:0", "a:b:c", "0:1", "0:1:inf", "0:1:nan", "0:inf:1"])
 def test_bad_grid_is_a_usage_error(bad: str):
     with pytest.raises(SystemExit) as e:
-        main(["strength", "20Ne", "sd", "usdb", "--grid", bad])
+        main(["strength", "20Ne", "sd", "usdb", f"--grid={bad}"])
     assert e.value.code == 2
 
 

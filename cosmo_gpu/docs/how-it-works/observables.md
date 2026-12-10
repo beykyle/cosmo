@@ -247,17 +247,32 @@ $[L(E+h) - L(E-h)]/2h$ is a box of width $2h$: too high by $\sinh(ah)/(ah)$.
 
 **The estimator.** Per quadrature:
 
-- *Lines.* A node is converged when $r_k$ is at most 0.05 of the distance to its nearest
-  neighbour, not counting neighbours within the two residuals (ghost copies of one level from
-  the plain recurrence); a lone node is not. By Chebyshev's inequality at most 1% of the node's
-  weight then lies more than halfway to that neighbour. In the 56Fe run the two lowest levels
-  pass with ratios below $2\times10^{-3}$, every node above 2.8 MeV of excitation fails with
-  0.19 or more, and thresholds from 0.01 to 0.1 change the counts by at most 1.4 standard
-  errors. $L$ is an exact step at a line and flat between two lines.
+- *Lines.* A residual $r$ means some eigenvalue lies within $r$ of $\theta$. If the rest of
+  the spectrum is at least $\delta$ away, the Ritz vector is close to that eigenvector (the
+  sine of the angle between them is at most $r/\delta$) and $\theta$ is within $r^2/\delta$ of
+  the eigenvalue; the node is then that level, its weight accurate to first order in
+  $r/\delta$. The code takes for $\delta$ the distance to the nearest node outside the two
+  residuals (ghost copies of one level from the plain recurrence lie inside), which can
+  overestimate the gap where an unconverged neighbour hides levels, so the threshold, $r \le
+  0.05\,\delta$, is checked by measurement: in the 56Fe run the two lowest levels pass with
+  ratios below $2\times10^{-3}$, every node above 2.8 MeV of excitation fails with 0.19 or
+  more, and thresholds from 0.01 to 0.1 change the counts by at most 1.4 standard errors. A
+  node whose residual is zero to rounding is a line even alone (a one-step run), and nodes at
+  one energy to rounding are merged first. $L$ is an exact step at a line and flat between two
+  lines. A grid energy within $10^{-9}$ MeV of a node counts it as at or below.
+- *Bounds.* The reported lower and upper bounds are the Chebyshev-Markov-Stieltjes bounds
+  with each line taken as an exact step: a line's weight counts fully on its side of $E$, so
+  the bounds meet across a line and between two lines, and only unconverged nodes widen them
+  (the lower bound leaves out the weight of the unconverged node at or below $E$, the upper
+  bound includes that of the unconverged node above). This assumes the lines exact, which
+  they are only approximately: in the 20Ne tests a line's weight is off by up to 0.1% of it
+  (at a residual of 0.04 MeV), and the bounds by as much. For a quadrature without lines they
+  are the inequalities above.
 - *Anchors.* Any other node stands for strength spread around it. $L$ passes through
   $C_{k-1} + f\,w_k$ inside its jump: `anchor` $f = 0$ is the lower step value, 1 the upper,
   0.5 (the default) the midpoint. $L$ is zero below the lowest node and the total from the
-  highest on.
+  highest on. (In $\ln L$ with `anchor` 0 the lowest anchor is zero; from it to the next
+  anchor $L$ is linear.)
 - *Interpolant.* A spline joins the anchors between lines: `interpolant` `"linear"` or
   `"pchip"` (SciPy's `make_interp_spline` with $k = 1$, `PchipInterpolator`) in `space`
   `"L"` or `"lnL"`. Linear in $L$ assumes a constant density between anchors, linear in

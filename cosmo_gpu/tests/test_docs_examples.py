@@ -192,8 +192,10 @@ def test_cli_density_examples_and_the_load_snippet(
     assert np.all(np.abs(n.mean - exact) <= 4.0 * n.error), (n.mean, exact, n.error)
     rho = density(quads, grid, n_pivots=n_piv)
     assert rho.mean.shape == grid.shape
-    assert rho.mean[0] == 0.0  # 1 MeV: between converged levels, which are lines, not rho
-    assert np.all(rho.mean[1:] > 0.0)
+    # rho is nonnegative and grows with energy; near the ground state, where the levels are
+    # lines of most pivots, it may be zero (lines are not part of rho)
+    assert np.all(rho.mean >= 0.0)
+    assert np.all(np.diff(rho.mean[1:]) > 0.0)
     # per J: the N_J of 20Ne sum to the total
     quads, n_piv = load(b)
     total = sum(cumulative(load(b, two_j=j)[0], grid, n_pivots=n_piv).mean for j in range(0, 17, 2))

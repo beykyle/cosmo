@@ -10,9 +10,15 @@ Per quadrature, with ``C_k`` the weight at and below node k:
 * **Bounds.** By the Chebyshev-Markov-Stieltjes inequalities ``C_(k-1) <= F(theta_k - 0)`` and
   ``F(theta_k) <= C_k``, so between nodes k and k + 1 the true cumulative ``F`` lies between
   ``C_(k-1)`` and ``C_(k+1)``: the step values just below and just above the nodes around E.
-* **Lines.** A node whose residual (the standard deviation of its Ritz vector's energy) is
-  small compared with the distance to its neighbours is a converged eigenvalue
-  (``converged``): ``F`` jumps there by its weight.
+  A line (below) is taken as an exact step, its weight at its energy, so it counts fully on
+  its side: the lower bound includes node k's weight when it is a line, the upper bound
+  leaves out node k + 1's when it is a line, and between two lines the bounds meet. This
+  assumes the line's weight and energy exact, which they are only approximately: in the 20Ne
+  tests a line's weight is off by up to 0.1% of it (2.4e-3 of 2.84 at a residual of 0.04 MeV),
+  and the bounds by as much. Without lines they are the inequalities as stated.
+* **Lines.** A node whose residual is small compared with the distance to its neighbours, or
+  zero to rounding, is a converged eigenvalue (``converged``, ``CONVERGED``): ``F`` jumps
+  there by its weight. Nodes equal to rounding (``ROUNDING``) are first merged into one.
 * **Interpolated.** Elsewhere a node stands for strength spread around it. The curve passes
   through an anchor inside its jump, ``C_(k-1) + anchor * w_k`` (``anchor`` 0: the lower step
   value, 1: the upper, 0.5: the midpoint), and a spline joins the anchors of each run between
@@ -21,11 +27,13 @@ Per quadrature, with ``C_k`` the weight at and below node k:
   Linear in L assumes a constant density between anchors, linear in ln L a locally
   exponential one, PCHIP a smooth curve of no assumed shape that stays monotone (so the
   density is never negative). The curve is flat between two lines, zero below the lowest node
-  and the full weight from the highest node on.
+  and the full weight from the highest node on. In ln L the lowest node's anchor is zero for
+  ``anchor`` 0; the curve is then linear in L from it to the next anchor. It is right-
+  continuous: a node within ``SNAP`` above an energy counts as at or below it.
 * **Density.** The analytic derivative of the spline (in ln L, ``L d(ln L)/dE``), in units of
   L per MeV. The lines are reported apart (``lines``); the jumps from zero to the lowest
   node's anchor and from the highest node's anchor to the full weight, where those nodes have
-  not converged, are in neither.
+  not converged (and ``anchor`` is not 0 or 1), are in neither.
 * **Interpolant spread.** Half the range over the four interpolations (``interpolant_spread``),
   a systematic error to set beside the statistical one.
 
@@ -45,20 +53,31 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.interpolate import PchipInterpolator, make_interp_spline
 
-#: A node is converged (a line) when its residual is at most this fraction of the distance to
-#: the nearest other node whose interval ``theta +- residual`` does not overlap its own. The
-#: residual is the standard deviation of the Ritz vector's energy distribution, so by
-#: Chebyshev's inequality at most ``(2 CONVERGED)^2 = 1%`` of the node's strength lies farther
-#: than halfway to that neighbour. For 56Fe in fp (gx1a, D = 5e8, 32 pivots x 100 steps) the
-#: ratio is below 2e-3 at the two lowest levels, 1e-3 to 0.7 at the levels of 2.09 and 2.54 MeV
-#: of excitation (lines in 31 and 13 of the 32 pivots) and 0.19 or more at every node above
-#: 2.8 MeV. Thresholds from 0.01 to 0.1 move the 56Fe counts by at most 1.4 standard errors
-#: (at 2.5 MeV) and leave the largest deviation from the exact counts of 20Ne and 22Na as is.
+#: A node is converged (a line) when its residual r is at most this fraction of the distance
+#: delta to the nearest other node whose interval ``theta +- residual`` does not overlap its
+#: own. Some eigenvalue lies within r of theta (r is the norm of ``(H - theta) u``). If the rest
+#: of the spectrum is at least delta away, the Ritz vector u is close to that eigenvector: the
+#: sine of the angle between them is at most r / delta, and theta is within r^2 / delta of the
+#: eigenvalue. At r <= 0.05 delta the node is taken as that level, its weight accurate to first
+#: order in r / delta. The distance to the nearest node only approximates delta (an
+#: unconverged neighbour can hide closer levels), so the threshold is set by measurement: for
+#: 56Fe in fp (gx1a, D = 5e8, 32 pivots x 100 steps) r / delta is below 2e-3 at the two lowest
+#: levels, 1e-3 to 0.7 at the levels of 2.09 and 2.54 MeV of excitation (lines in 31 and 13 of
+#: the 32 pivots) and 0.19 or more at every node above 2.8 MeV. Thresholds from 0.01 to 0.1
+#: move the 56Fe counts by at most 1.4 standard errors (at 2.5 MeV) and leave the largest
+#: deviation from the exact counts of 20Ne and 22Na as is.
 CONVERGED = 0.05
 
-#: Ritz values closer than this share of the largest ``|theta|`` are one level to rounding
-#: (ghost copies of a converged level of 20Ne differ by 4e-16 of it).
+#: Ritz values closer than this share of ``max(1 MeV, largest |theta|)`` are one level to
+#: rounding (ghost copies of a converged level of 20Ne differ by 4e-16 of it) and are merged
+#: into one node; a residual below it is zero to rounding, and such a node is a line even
+#: with no neighbour to compare with (a quadrature of one node: a one-step run).
 ROUNDING = 1e-12
+
+#: Energies are evaluated this much (MeV) above the value asked, so that a line or node within
+#: rounding of a grid energy counts as at or below it whatever the sign of the rounding
+#: (right-continuous to within this tolerance).
+SNAP = 1e-9
 
 #: Nodes whose weight is below this share of their quadrature's are left out: Ritz values a J
 #: part draws from the rounding of other J (shares 1e-34 to 1e-28 in 20Ne), which carry no
@@ -140,27 +159,50 @@ def converged(nodes: Array, residuals: Array) -> NDArray[np.bool_]:
 
     A node is converged when its residual is at most ``CONVERGED`` times the distance to the
     nearest other node whose interval ``theta +- residual`` does not overlap its own (widened by
-    ``ROUNDING`` of the largest ``|theta|``). Overlapping ones are left out of that distance:
-    copies of one level that a plain Lanczos recurrence repeats (ghosts) lie within their
-    residuals, or rounding, of each other, and each is a line. A node with no such neighbour (a
-    lone one, or all overlapping) is not converged.
+    the rounding scale, ``ROUNDING``), or when its residual is zero to rounding. Overlapping
+    ones are left out of that distance: copies of one level that a plain Lanczos recurrence
+    repeats (ghosts) lie within their residuals of each other, and each is a line. A node with
+    no such neighbour and a residual above rounding is not converged.
     """
     e, r = np.asarray(nodes, dtype=np.float64), np.abs(np.asarray(residuals, dtype=np.float64))
     if len(e) == 0:
         return np.zeros(0, dtype=bool)
+    tol = _rounding(e)
     d = np.abs(e[:, None] - e[None, :])
-    apart = d > r[:, None] + r[None, :] + ROUNDING * float(np.abs(e).max())
+    apart = d > r[:, None] + r[None, :] + tol
     dist = np.where(apart, d, np.inf).min(axis=1, initial=np.inf)
-    return np.asarray((r <= CONVERGED * dist) & np.isfinite(dist))
+    return np.asarray(((r <= CONVERGED * dist) & np.isfinite(dist)) | (r <= tol))
+
+
+def _rounding(e: Array) -> float:
+    """Return the rounding scale of energies ``e`` (MeV): ``ROUNDING`` of max(1, max |e|)."""
+    return ROUNDING * max(1.0, float(np.abs(e).max(initial=0.0)))
 
 
 def _nodes(part: Part) -> tuple[Array, Array, Array]:
-    """Return a part's nodes in increasing energy, weights, residuals (``NEGLIGIBLE`` ones out)."""
+    """Return a part's nodes in increasing energy, weights and residuals.
+
+    ``NEGLIGIBLE`` ones are left out, and nodes equal to rounding (``ROUNDING``) merged into one
+    (weights summed, the weight-averaged energy, the largest residual), so that a line and an
+    unconverged copy at one energy are one jump.
+    """
     w = np.asarray(part.weights, dtype=np.float64)
     keep = w > NEGLIGIBLE * w.sum()
-    e, r = np.asarray(part.energies)[keep], np.asarray(part.residuals)[keep]
+    e, r = np.asarray(part.energies, dtype=np.float64)[keep], np.abs(part.residuals)[keep]
     o = np.argsort(e, kind="stable")
-    return e[o], w[keep][o], r[o]
+    e, w, r = e[o], w[keep][o], r[o]
+    if len(e) < 2:
+        return e, w, r
+    new = np.concatenate([[True], np.diff(e) > _rounding(e)])
+    if new.all():
+        return e, w, r
+    group = np.cumsum(new) - 1
+    n = int(group[-1]) + 1
+    wg = np.bincount(group, w, n)
+    eg = np.bincount(group, w * e, n) / wg
+    rg = np.zeros(n)
+    np.maximum.at(rg, group, r)
+    return eg, wg, rg
 
 
 @dataclass(frozen=True)
@@ -177,6 +219,7 @@ class _Curve:
     x: Array
     below: Array
     above: Array
+    line: NDArray[np.bool_]
     runs: list[tuple[Array, Array]]
 
 
@@ -198,13 +241,7 @@ def _curve(part: Part, anchor: float) -> _Curve:
         else:
             ys.append(float(c[k]))
     runs.append((np.array(xs), np.array(ys)))
-    return _Curve(x, below, above, [_distinct(rx, ry) for rx, ry in runs if len(rx) > 1])
-
-
-def _distinct(x: Array, y: Array) -> tuple[Array, Array]:
-    """Drop repeated energies of a run (rounding-equal nodes), keeping the last count."""
-    keep = np.concatenate([x[1:] > x[:-1], [True]])
-    return x[keep], y[keep]
+    return _Curve(x, below, above, line, [(rx, ry) for rx, ry in runs if len(rx) > 1])
 
 
 def _evaluate(cur: _Curve, e: Array, interpolant: Interpolant, space: Space) -> tuple[Array, Array]:
@@ -214,8 +251,12 @@ def _evaluate(cur: _Curve, e: Array, interpolant: Interpolant, space: Space) -> 
         return f, df
     f[e >= cur.x[-1]] = cur.above[-1]
     for run_x, run_y in cur.runs:
-        keep = run_y > 0.0 if space == "lnL" else np.ones(len(run_y), dtype=bool)
-        rx, ry = run_x[keep], run_y[keep]  # in lnL a zero count stays zero up to the next node
+        rx, ry = run_x, run_y
+        if space == "lnL" and ry[0] <= 0.0:  # anchor 0 at the lowest node: linear in L to the next
+            m = (e >= rx[0]) & (e < rx[1])
+            slope = (ry[1] - ry[0]) / (rx[1] - rx[0])
+            f[m], df[m] = ry[0] + slope * (e[m] - rx[0]), slope
+            rx, ry = rx[1:], ry[1:]
         if len(rx) < 2:
             continue
         m = (e >= rx[0]) & (e < rx[-1])
@@ -254,7 +295,7 @@ def _rows(
     if not 0.0 <= anchor <= 1.0:
         msg = f"anchor {anchor} is outside [0, 1]"
         raise ValueError(msg)
-    e = np.asarray(energies, dtype=np.float64)
+    e = np.asarray(energies, dtype=np.float64) + SNAP  # right-continuous within SNAP
     out = np.zeros((4, len(samples), len(e)))
     for s, parts in enumerate(samples):
         for p in parts:
@@ -264,10 +305,27 @@ def _rows(
             f, df = _evaluate(cur, e, interpolant, space)
             out[0, s] += f
             out[1, s] += df
-            i = np.searchsorted(cur.x, e, side="right") - 1
-            out[2, s] += np.where(i >= 0, cur.below[np.maximum(i, 0)], 0.0)
-            out[3, s] += cur.above[np.minimum(i + 1, len(cur.x) - 1)]  # first node above e
+            lower, upper = _bounds(cur, e)
+            out[2, s] += lower
+            out[3, s] += upper
     return out[0], out[1], out[2], out[3]
+
+
+def _bounds(cur: _Curve, e: Array) -> tuple[Array, Array]:
+    """Lower and upper bound of one quadrature's cumulative at ``e`` (module docstring).
+
+    With node i the last at or below e: the lower bound is the weight below node i, plus node
+    i's own if it is a line; the upper bound is the weight through node i + 1, less node
+    i + 1's own if it is a line. Lines are thus exact steps, and between two lines the bounds
+    meet.
+    """
+    n = len(cur.x)
+    i = np.searchsorted(cur.x, e, side="right") - 1  # last node at or below e
+    ic, jc = np.maximum(i, 0), np.minimum(i + 1, n - 1)
+    lower = np.where(i >= 0, np.where(cur.line[ic], cur.above[ic], cur.below[ic]), 0.0)
+    nxt = i + 1 <= n - 1  # a node above e
+    upper = np.where(nxt & cur.line[jc], cur.below[jc], cur.above[jc])
+    return lower, upper
 
 
 def _mean_error(rows: Array) -> tuple[Array, Array]:

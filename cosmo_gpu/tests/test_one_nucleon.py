@@ -321,6 +321,7 @@ def test_estimates_of_the_channels_are_exact_where_converged_and_close_the_sum_r
     are final states of that J within their residual (with their exact strength where it is
     below 1e-6), the cumulative reaches each channel's
     total (the sum rule), and S >= 0."""
+    from cosmo_gpu.quadrature_estimates import CONVERGED
     from cosmo_gpu.strength import estimate
 
     low, high = _spectrum("20Ne"), _spectrum("21Ne")
@@ -344,5 +345,11 @@ def test_estimates_of_the_channels_are_exact_where_converged_and_close_the_sum_r
                 assert w == pytest.approx(exact[f], abs=1e-9)
                 n_lines += 1
         assert est.cumulative.mean[-1] == pytest.approx(c.total, rel=1e-10)
+        # the bounds (lines as exact steps) bracket the exact cumulative strength of this J
+        mine = jf2_all == c.jf2
+        exact_cum = (high.energies[mine][None, :] <= est.grid[:, None] + 1e-9) @ exact[mine]
+        tol = 1e-9 * c.total + CONVERGED**2 * float(est.lines.weight.sum())  # lines: see above
+        assert np.all(est.cumulative.lower <= exact_cum + tol)
+        assert np.all(exact_cum <= est.cumulative.upper + tol)
         assert np.all(est.density.mean >= 0.0)
     assert n_lines >= 10
