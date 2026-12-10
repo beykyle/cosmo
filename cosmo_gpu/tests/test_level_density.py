@@ -524,3 +524,44 @@ def test_parity_cut_j_range():
     assert basis_j2_range(s.basis) == (0, 22)
     assert _holds_m2(s.space, zv, nv, -1, trunc, 22)
     assert not _holds_m2(s.space, zv, nv, -1, trunc, 24)
+
+
+@pytest.mark.parametrize(("n_val", "two_js"), [(2, {0, 4, 8, 12}), (3, {3, 5, 7, 9, 11, 15})])
+def test_by_j_range_wider_than_the_j_values_present(n_val, two_js):
+    """Neutrons confined to 0f7/2: (7/2)^2 holds J = 0, 2, 4, 6 and (7/2)^3 holds J = 3/2, 5/2,
+    7/2, 9/2, 11/2, 15/2, so the basis's 2J range (all values from |2M| to the largest 2M) has
+    gaps (and 2J = 1, 13 missing for three neutrons). Each pivot's J^2 run then ends before n_J
+    steps; the parts must still be exactly the J values present and add back to the pivot."""
+    from cosmo_gpu.strength import J_SPLIT_BREAKDOWN, _krylov
+    from cosmo_gpu.truncation import OccupationRule, make_truncation
+
+    space = load_model_space("fp")
+    upper = tuple(o.name != "0f7" for o in space.orbits)
+    none = tuple(False for _ in space.orbits)
+    trunc = make_truncation(space, 0, n_val, None, (OccupationRule(none, upper, 0, 0),))
+    basis = build_basis(space, 0, n_val, truncation=trunc)
+    lo, hi = basis_j2_range(basis)
+    assert (lo, hi) == (min(two_js) % 2, max(two_js))
+    inter = read_interaction(load_hamiltonian_spec("kb3g", "fp"), space, n_val)
+    h = OnTheFlyOperator(hamiltonian_tables(basis, to_mscheme(inter))).matvec
+    j2 = OnTheFlyOperator(hamiltonian_tables(basis, j2_interaction(space))).matvec
+    pivots = rademacher_pivots(0, 3, basis.dim, 4, NumpyBackend())
+    n_j = (hi - lo) // 2 + 1
+    alpha, _, _, _, _ = _krylov(
+        j2, pivots, n_j, NumpyBackend(), True, J_SPLIT_BREAKDOWN, np.full(3, n_j)
+    )
+    assert all(len(a) <= len(two_js) for a in alpha)  # exhausted before the n_J cap
+    quads = stochastic_quadrature(
+        h,
+        basis.dim,
+        backend=NumpyBackend(),
+        j_projection=(j2, (lo, hi)),
+        n_pivots=3,
+        n_steps=10,
+        block=3,
+        seed=4,
+    )  # raises if the parts do not add back to a pivot (J_SUM_TOL)
+    assert {q.two_j for q in quads} == two_js
+    for r in range(3):
+        w = sum(float(q.weights.sum()) for q in quads if q.pivot == r)
+        assert w == pytest.approx(basis.dim, rel=1e-12)
