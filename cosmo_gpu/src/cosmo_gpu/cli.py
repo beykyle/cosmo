@@ -65,9 +65,13 @@ from cosmo_gpu.operators import (
 )
 from cosmo_gpu.plan import (
     DEVICES_MIB,
+    MARGIN_BYTES,
+    MARGIN_SHARE,
     TransferRows,
     density_peak,
     density_shares,
+    density_shortfall,
+    density_vector_bytes,
     device_total_bytes,
     host_build_bytes,
     min_gpus,
@@ -1015,6 +1019,9 @@ def _cmd_density(args: argparse.Namespace) -> int:
         if j_range is not None:
             jp = (make(hamiltonian_tables(b, j2_interaction(b.space))).matvec, j_range)
         t["build_tables"] = time.perf_counter() - t0
+        if args.matvec == "gpu":
+            n_j = j_values(*j_range) if j_range is not None else 0
+            _check_one_gpu_density(b.dim, args, n_j)
         t0 = time.perf_counter()
         quads = stochastic_quadrature(
             h,
@@ -1051,6 +1058,26 @@ def _cmd_density(args: argparse.Namespace) -> int:
     rows = sum(len(q.energies) for q in quads)
     print(f"# wrote {out / CSV_NAME} ({rows} rows) and {out / META_NAME}")
     return 0
+
+
+def _check_one_gpu_density(dim: int, args: argparse.Namespace, n_j: int) -> None:
+    """Refuse a one-GPU density run whose vectors do not fit, before it starts.
+
+    The same check as the multi-GPU run's (``plan.density_vector_bytes`` against the device's
+    free memory less the margin), made after the tables are uploaded; without it a by-J run
+    (``n_j`` J^2 Krylov blocks) that does not fit ends in an out-of-memory error from CuPy.
+    """
+    import cupy as cp
+
+    cp.get_default_memory_pool().free_all_blocks()
+    free, total = cp.cuda.runtime.memGetInfo()
+    block = min(args.block, args.pivots)
+    steps = min(args.steps, dim)
+    need = density_vector_bytes(dim, dim, block, steps, args.reorthogonalize, args.by_j, False, n_j)
+    room = free - MARGIN_BYTES - MARGIN_SHARE * total
+    msg = density_shortfall(need, room, args.reorthogonalize)
+    if msg is not None:
+        raise RuntimeError(msg)
 
 
 def _check_writable(out: Path, rank: int) -> None:

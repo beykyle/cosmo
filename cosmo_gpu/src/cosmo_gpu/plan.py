@@ -114,6 +114,23 @@ def density_vector_bytes(
     return v
 
 
+def density_shortfall(
+    need: float, room: float, reorthogonalize: bool, where: str = ""
+) -> str | None:
+    """Return the message of a density run whose vectors do not fit (None if they fit).
+
+    ``need`` is ``density_vector_bytes``; ``room`` the device bytes to spare after the tables
+    and the margin; ``where`` names the device (``" on rank 3"``) on several GPUs.
+    """
+    if need <= room:
+        return None
+    return (
+        f"the density run's vectors need {need / 1e9:.1f} GB{where}, which has "
+        f"{max(room, 0.0) / 1e9:.1f} GB to spare: use more GPUs or a smaller --block"
+        + (", or fewer --steps (--reorthogonalize keeps them all)" if reorthogonalize else "")
+    )
+
+
 def memory_shortfall(table: NDArray[np.float64], ncv: int) -> str | None:
     """Return the multi-GPU solver's message when the vectors do not fit (None if they fit).
 

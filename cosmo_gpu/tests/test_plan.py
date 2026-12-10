@@ -243,3 +243,19 @@ def test_host_build_estimate_follows_the_same_species_tables():
     c = hamiltonian_counts(sn.basis, sn.inter)
     assert c.n_jump_entries == 0
     assert host_build_bytes(c) == SS_BUILD_FACTOR * c.nbytes()["same_species"]
+
+
+def test_density_shortfall_message():
+    """The density runs' memory message (one GPU and several): None when the vectors fit."""
+    from cosmo_gpu.plan import density_shortfall
+
+    assert density_shortfall(10e9, 20e9, False) is None
+    msg = density_shortfall(30e9, 20e9, False, " on rank 1")
+    assert msg == (
+        "the density run's vectors need 30.0 GB on rank 1, which has 20.0 GB to spare: "
+        "use more GPUs or a smaller --block"
+    )
+    msg = density_shortfall(30e9, -5e9, True)
+    assert msg is not None
+    assert "need 30.0 GB, which has 0.0 GB to spare" in msg
+    assert msg.endswith("or fewer --steps (--reorthogonalize keeps them all)")

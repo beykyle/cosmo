@@ -432,34 +432,95 @@ def test_memory_refusal_is_collective():
     assert all(isinstance(e, MemoryError) for e in seen), seen
 
 
-def test_by_j_wide_j_range_parts_add_up():
-    """56Fe in fp with at most 3 nucleons outside 0f7/2 (D = 8,738) keeps the full 2J range
-    0..56 of 56Fe: the J^2 Lanczos split gives parts that add back to every pivot (checked
-    inside, to J_SUM_TOL), whose weights sum to |p|^2 = D, each with an integral 2J of the
-    right parity. The Leja-ordered polynomial filter used before lost accuracy with the range
-    and the dimension (5.5e-5 for full 56Fe, D = 5e8)."""
+def _holds_m2(space, zv, nv, parity, trunc, m2) -> bool:
+    """Whether the basis of this truncation and parity has a state at 2M = ``m2``."""
+    try:
+        return build_basis(space, zv, nv, m2=m2, parity=parity, truncation=trunc).dim > 0
+    except ValueError:  # no partition, or no block, at this 2M
+        return False
+
+
+def test_by_j_truncated_j_range_and_parts():
+    """56Fe in fp with at most 3 nucleons outside 0f7/2 (D = 8,738) holds 2J = 0..30 only.
+
+    The species' largest 2M (28 + 28 = 56) ignores the truncation; ``basis_j2_range`` must not.
+    Truth comes from the bases of the same truncation at 2M = 30 (nonempty) and 32 (empty).
+    On that range the J^2 run ends at the J count (16 steps), not on a rounding-level beta, and
+    its parts add back to each pivot to 1e-13 and are J-pure. (This basis is too small to show
+    the 5.5e-5 miss of the old polynomial filter on full 56Fe, D = 5e8; it does not try to.)
+    """
+    from cosmo_gpu.level_density import _j_parts, j_values
+    from cosmo_gpu.strength import J_SPLIT_BREAKDOWN, _krylov
     from cosmo_gpu.truncation import OccupationRule, make_truncation
 
     space = load_model_space("fp")
     upper = tuple(o.name != "0f7" for o in space.orbits)
     trunc = make_truncation(space, 6, 10, None, (OccupationRule(upper, upper, 0, 3),))
     basis = build_basis(space, 6, 10, truncation=trunc)
+    assert basis.dim == 8738
+    assert _holds_m2(space, 6, 10, basis.parity, trunc, 30)
+    assert not _holds_m2(space, 6, 10, basis.parity, trunc, 32)
     lo, hi = basis_j2_range(basis)
-    assert (basis.dim, lo, hi) == (8738, 0, 56)
+    assert (lo, hi) == (0, 30)
+
+    be = NumpyBackend()
+    j2 = OnTheFlyOperator(hamiltonian_tables(basis, j2_interaction(space))).matvec
+    k, n_j = 4, j_values(lo, hi)
+    assert n_j == 16
+    P = rademacher_pivots(0, k, basis.dim, 1, be)
+    alpha, beta, norm2, kb, _ = _krylov(j2, P, n_j, be, True, J_SPLIT_BREAKDOWN, np.full(k, n_j))
+    assert kb is not None
+    assert [len(a) for a in alpha] == [n_j] * k  # every J holds levels: the run ends at the cap
+    total = np.zeros_like(P)
+    for tj, (owner, coef) in _j_parts(
+        alpha, beta, norm2, k, kb.shape[0], (lo, hi), basis.dim, 0
+    ).items():
+        part = coef @ kb
+        total[owner] += part
+        impurity = np.linalg.norm(j2(part) - jj(tj) * part, axis=1) / np.linalg.norm(part, axis=1)
+        assert impurity.max() < 1e-8, (tj, impurity.max())  # 5e-10 measured
+    rel = np.sqrt(((total - P) ** 2).sum(axis=1) / basis.dim)
+    assert rel.max() <= 1e-13, rel
+
     inter = read_interaction(load_hamiltonian_spec("gx1a", "fp"), space, 16)
     h = OnTheFlyOperator(hamiltonian_tables(basis, to_mscheme(inter))).matvec
-    j2 = OnTheFlyOperator(hamiltonian_tables(basis, j2_interaction(space))).matvec
     quads = stochastic_quadrature(
         h,
         basis.dim,
-        backend=NumpyBackend(),
+        backend=be,
         j_projection=(j2, (lo, hi)),
-        n_pivots=4,
+        n_pivots=k,
         n_steps=10,
-        block=4,
+        block=k,
         seed=1,
     )
-    for r in range(4):
-        mine = [q for q in quads if q.pivot == r]
-        assert all(q.two_j is not None and q.two_j % 2 == 0 for q in mine)
-        assert sum(float(q.weights.sum()) for q in mine) == pytest.approx(basis.dim, rel=1e-12)
+    assert {q.two_j for q in quads} == set(range(lo, hi + 1, 2))
+
+
+@pytest.mark.parametrize(
+    ("nucleus", "space_name", "ham", "j2_max"),
+    [
+        ("20Ne", "sd", "usdb", 16),
+        ("22Na", "sd", "usdb", 22),
+        ("46Ti", "fp", "gx1a", 32),
+    ],
+)
+def test_untruncated_j_range_is_the_species_sum(nucleus, space_name, ham, j2_max):
+    """Without a truncation the range is the largest proton plus neutron 2M, as before."""
+    s = build_system(nucleus, space_name, ham)
+    b = s.basis
+    species = int(b.protons.sub_m2.max() + b.neutrons.sub_m2.max())
+    assert basis_j2_range(b) == (abs(b.m2), species) == (abs(b.m2), j2_max)
+
+
+def test_parity_cut_j_range():
+    """20Ne in spsdpf at 1hbar-omega, negative parity: the pairs the truncation and parity keep
+    reach 2M = 22 (the species alone would say 28)."""
+    from cosmo_gpu.truncation import make_truncation
+
+    s = build_system("20Ne", "spsdpf", "fsu9", parity=-1, hw=(1, 1))
+    zv, nv = s.basis.protons.n_particles, s.basis.neutrons.n_particles
+    trunc = make_truncation(s.space, zv, nv, (1, 1))
+    assert basis_j2_range(s.basis) == (0, 22)
+    assert _holds_m2(s.space, zv, nv, -1, trunc, 22)
+    assert not _holds_m2(s.space, zv, nv, -1, trunc, 24)

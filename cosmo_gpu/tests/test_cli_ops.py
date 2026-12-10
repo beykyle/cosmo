@@ -809,3 +809,39 @@ def test_density_out_must_be_a_writable_directory(tmp_path: Path, capsys):
     assert e.value.code == 2
     assert "is not a writable directory" in capsys.readouterr().err
     assert target.read_text() == "x"
+
+
+def test_density_one_gpu_checks_memory_first(monkeypatch, tmp_path: Path):
+    """--matvec gpu on one device: a by-J run whose vectors (with the n_J J^2 Krylov blocks)
+    do not fit is refused before the run, naming the memory, not left to a CuPy OOM. The CPU
+    path has no such check. The device is stood in for by the CPU kernel and a fake CuPy."""
+    import sys
+    import types
+
+    from cosmo_gpu import cli
+    from cosmo_gpu.level_density import density_blocks
+    from cosmo_gpu.plan import MARGIN_BYTES, MARGIN_SHARE
+    from cosmo_gpu.solve import device
+
+    free = {"bytes": 0.0}
+    total = 16e9
+    fake_cp = types.SimpleNamespace(
+        get_default_memory_pool=lambda: types.SimpleNamespace(free_all_blocks=lambda: None),
+        cuda=types.SimpleNamespace(
+            runtime=types.SimpleNamespace(memGetInfo=lambda: (free["bytes"], total))
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "cupy", fake_cp)
+    monkeypatch.setattr(cli, "device", lambda gpu: device(False))
+    margin = MARGIN_BYTES + MARGIN_SHARE * total
+    argv = ["density", "20Ne", "sd", "usdb", "--pivots", "2", "--steps", "8", "--block", "2"]
+    gpu = [*argv, "--matvec", "gpu", "--by-j"]
+    need = density_blocks(True, 9) * 2 * 8.0 * 640  # 20Ne: D = 640, 2J = 0..16 (9 J values)
+    free["bytes"] = margin + need - 1.0
+    with pytest.raises(RuntimeError, match=r"need 0\.0 GB, which has .* use more GPUs"):
+        main([*gpu, "--out", str(tmp_path / "a")])
+    assert not (tmp_path / "a" / "density_quadrature.csv").exists()
+    free["bytes"] = margin + need
+    assert main([*gpu, "--out", str(tmp_path / "b")]) == 0
+    free["bytes"] = 0.0
+    assert main([*argv, "--by-j", "--out", str(tmp_path / "c")]) == 0  # CPU: no check

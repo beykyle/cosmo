@@ -34,7 +34,7 @@ from numpy.typing import NDArray
 
 from cosmo_gpu.angular import wigner_eckart
 from cosmo_gpu.backend import Array, VectorBackend
-from cosmo_gpu.basis import MBasis
+from cosmo_gpu.basis import MBasis, SpeciesBasis
 from cosmo_gpu.operator_tables import (
     ANNIHILATE_N,
     ANNIHILATE_P,
@@ -71,9 +71,30 @@ class Channel:
     remainder: float
 
 
+def _partition_max_m2(sb: SpeciesBasis) -> NDArray[np.int64]:
+    """Per sub-block: the largest 2M of any sub-block of the same partition (catalogue-wide)."""
+    _, pid = np.unique(sb.sub_partition, axis=0, return_inverse=True)
+    pid = pid.reshape(-1)
+    best = np.full(int(pid.max(initial=-1)) + 1, np.iinfo(np.int64).min, dtype=np.int64)
+    np.maximum.at(best, pid, sb.sub_m2.astype(np.int64))
+    return best[pid]
+
+
 def _max_two_m(basis: MBasis) -> int:
-    """Largest 2M of any state of the basis's species (an upper bound on its 2J)."""
-    return int(basis.protons.sub_m2.max(initial=0) + basis.neutrons.sub_m2.max(initial=0))
+    """Largest 2M of any state the basis's J space holds (the largest 2J of its levels).
+
+    Truncations (quanta and occupation) and parity act on (proton, neutron) partition pairs,
+    and J+- keeps each orbit's occupation, so the basis holds, at any M, the states of the
+    partition pairs its blocks use. A pair's largest 2M adds the largest 2M of its proton
+    partition and of its neutron partition (each over the species' whole catalogue of
+    sub-blocks); the basis's is the largest over the pairs it uses. Without a truncation, in
+    a model space of one parity, that is the largest proton plus the largest neutron 2M.
+    """
+    if basis.n_blocks == 0:
+        return 0
+    pmax = _partition_max_m2(basis.protons)[basis.block_psub]
+    nmax = _partition_max_m2(basis.neutrons)[basis.block_nsub]
+    return int((pmax + nmax).max())
 
 
 def _n_final_j(ji2: int, j2: int, mf2: int, jmax2: int) -> int:

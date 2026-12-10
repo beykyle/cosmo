@@ -170,19 +170,25 @@ every Lanczos vector instead.
 **J by projection** (`--by-j`). Each pivot is split into its parts of good $J$ by a fully
 reorthogonalized Lanczos run on $J^2$ started from it. The Krylov space of $J^2$ from a pivot $r$
 is spanned by its components $P_J r$, so the run ends after as many steps as there are $J$
-values ($n_J$, from $|M|$ to the largest $M$ of the basis); its Ritz values are the $J(J+1)$
+values ($n_J$, from $|M|$ to the largest $M$ the basis holds). Truncations and parity keep or
+drop whole pairs of proton and neutron partitions, and $J_\pm$ keeps each orbit's occupation,
+so that largest $M$ is the largest, over the partition pairs the basis uses, of the proton
+partition's largest $M$ plus the neutron partition's: below the two species' maxima added when
+a truncation cuts the stretched configurations (56Fe with at most 3 nucleons outside $0f_{7/2}$
+holds $2J \le 30$, not 56). Its Ritz values are the $J(J+1)$
 and its Ritz vectors, scaled by $\lVert r\rVert\,y_0$, are the parts. They are orthogonal and
 add up to the pivot to rounding whatever $n_J$ is: to about $10^{-15}$ (relative RMS) for 56Fe
-in the fp shell truncated to $D = 1.6\times10^{5}$ ($2J = 0$ to $56$) and 52Fe at
-$D = 5.6\times10^{5}$; the run checks them to $10^{-6}$ and checks that every part carrying
+in the fp shell truncated to $D = 8738$ and $1.6\times10^{5}$ ($2J = 0$ to $30$ and $38$); the
+run checks them to $10^{-6}$ and checks that every part carrying
 weight has an integral $2J$ in the range. (Versions before this one applied the Lagrange
 polynomial $\prod_{J' \ne J} (J^2 - J'(J'+1))/(J(J+1) - J'(J'+1))$ in Leja order instead; its
-rounding grew with the $J$ range and the dimension, to $2\times10^{-9}$ for that 52Fe case and
+rounding grew with the $J$ range and the dimension, to $2\times10^{-9}$ for 52Fe at $D = 5.6\times10^{5}$ and
 $5.5\times10^{-5}$ for 56Fe in the full fp shell, $D = 5\times10^{8}$, where the run refused.)
 $\mathrm{E}\lVert P_J r\rVert^2$ is the number of levels of that $J$. Each part gets its own
 quadrature, whose weights sum to $\lVert P_J r\rVert^2$ and estimate $\rho_J(E)$. A part is
-$J$-pure only to rounding, $\lVert J^2p - J(J+1)p\rVert/\lVert p\rVert$ about $10^{-14}$ to
-$10^{-10}$. A part whose $J$ holds few levels ends its plain recurrence with a small but nonzero
+$J$-pure only to rounding, $\lVert J^2p - J(J+1)p\rVert/\lVert p\rVert$ up to
+$5\times10^{-10}$ and $2.4\times10^{-8}$ for those two 56Fe cases (largest for the large low-$J$
+parts; a mixing of other $J$ of order $10^{-8}$, a share of $10^{-16}$). A part whose $J$ holds few levels ends its plain recurrence with a small but nonzero
 $\beta$ once they are exhausted; whether it stops there depends on rounding (and on the number of
 GPUs), and the Ritz values after it carry only the other-$J$ rounding with tiny weights: the
 moments, and so any folded density, do not change. The split costs $n_J$ products with $J^2$

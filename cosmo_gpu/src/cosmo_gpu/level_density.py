@@ -50,13 +50,14 @@ from cosmo_gpu.strength import (
 #: a set of levels: it gets no quadrature. One level holds a share of about 1/D.
 EMPTY_PART = 1e-14
 #: The J parts of a pivot must add back to it to this relative RMS. Split by the J^2 Lanczos
-#: run they do to about 1e-15 (56Fe in fp truncated to D = 1.6e5, 2J = 0..56; 52Fe, D = 5.6e5,
-#: 0..52); the Leja-ordered polynomial filter used before did to 1e-12 and 2e-9 there and 5.5e-5
-#: for 56Fe in full fp (D = 5e8). A part dropped below ``EMPTY_PART`` leaves at most 1e-7.
+#: run they do to about 1e-15 (56Fe in fp with at most 3 or 4 nucleons outside 0f7/2, D = 8,738
+#: and 1.6e5, 2J = 0..30 and 0..38); the Leja-ordered polynomial filter used before missed by
+#: 2e-9 for 52Fe (D = 5.6e5) and 5.5e-5 for 56Fe in full fp (D = 5e8, 2J = 0..56). A part
+#: dropped below ``EMPTY_PART`` leaves at most 1e-7.
 J_SUM_TOL = 1e-6
 #: A J part's recurrence stops at ``beta <= J_PART_BREAKDOWN * max(1, |alpha|)``. A part is
-#: J-pure only to rounding (``|J^2 p - J(J+1) p| / |p|`` up to about 3e-10 for the J^2 Lanczos
-#: parts of truncated 56Fe, 2J = 0..56), so once its J's levels are exhausted the
+#: J-pure only to rounding (``|J^2 p - J(J+1) p| / |p|`` up to 5e-10 and 2.4e-8 for the J^2
+#: Lanczos parts of the truncated 56Fe bases above), so once its J's levels are exhausted the
 #: next Lanczos vector is that rounding, and a run that went on would draw Ritz values of
 #: other J from it (where it stops would then depend on rounding: CPU, GPU, rank count).
 J_PART_BREAKDOWN = 1e-6
@@ -119,17 +120,20 @@ def stochastic_quadrature(
     recurrence loses orthogonality and repeats converged Ritz values (ghosts), but the
     copies share the state's weight, so the quadrature keeps its moments.
 
-    ``j_projection = (j2_matvec, (2J_min, 2J_max))`` splits each pivot into its parts of every
-    2J from 2J_min to 2J_max (``strength.project_j`` in Leja order; 2J_min = |2M|, 2J_max at
-    least the basis's largest 2M) and returns one quadrature per pivot and nonempty part,
-    sorted by pivot then 2J.
+    ``j_projection = (j2_matvec, (2J_min, 2J_max))`` splits each block of pivots into their
+    parts of each 2J the basis holds by one fully reorthogonalized Lanczos run on J^2 of
+    ``j_values(2J_min, 2J_max)`` steps (``basis_j2_range``: 2J_min = |2M|, 2J_max the largest
+    2M of the basis under its truncation): the Ritz vectors scaled by ``|r| y_0`` are the
+    parts (``_j_parts``). It returns one quadrature per pivot and nonempty part, sorted by
+    pivot then 2J. A range wider than the basis's lets the J^2 run go on past its J values on
+    rounding (and keeps that many more Krylov blocks); a narrower one misses parts.
 
     Raises
     ------
     ValueError
-        If the J parts of a pivot do not add back to it (to ``J_SUM_TOL``): rounding in the
-        projection (Leja-ordered, ``strength.project_j``), the 2J range misses a J the basis
-        holds, or ``j2_matvec`` is not J^2.
+        If a part carrying weight has no integral 2J of the range (``_j_parts``), or the J
+        parts of a pivot do not add back to it (to ``J_SUM_TOL``): the 2J range misses a J the
+        basis holds, or ``j2_matvec`` is not J^2.
     """
     out: list[Quadrature] = []
     for b0 in range(0, n_pivots, block):

@@ -89,6 +89,7 @@ from cosmo_gpu.plan import (
     MARGIN_BYTES,
     MARGIN_SHARE,
     TransferRows,
+    density_shortfall,
     density_vector_bytes,
     memory_shortfall,
     solve_vector_bytes,
@@ -484,11 +485,7 @@ def _check_density_memory(
     short = np.flatnonzero(table[:, 0] > table[:, 1])
     if len(short):
         r = int(short[0])
-        msg = (
-            f"the density run's vectors need {table[r, 0] / 1e9:.1f} GB on rank {r}, which has "
-            f"{table[r, 1] / 1e9:.1f} GB to spare: use more GPUs or a smaller --block"
-            + (", or fewer --steps (--reorthogonalize keeps them all)" if reorthogonalize else "")
-        )
+        msg = density_shortfall(table[r, 0], table[r, 1], reorthogonalize, f" on rank {r}")
         raise RuntimeError(msg)
 
 
