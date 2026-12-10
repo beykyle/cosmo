@@ -38,7 +38,15 @@ from cosmo_gpu.backend import Array, VectorBackend
 from cosmo_gpu.basis import MBasis
 from cosmo_gpu.distributed import global_random
 from cosmo_gpu.one_nucleon import _max_two_m
-from cosmo_gpu.quadrature_estimates import Cumulative, Density, Lines
+from cosmo_gpu.quadrature_estimates import (
+    ANCHOR,
+    INTERPOLANT,
+    Cumulative,
+    Density,
+    Interpolant,
+    Lines,
+    Space,
+)
 from cosmo_gpu.strength import (
     J_SPLIT_BREAKDOWN,
     J_SPLIT_INTEGRAL,
@@ -64,6 +72,15 @@ J_SUM_TOL = 1e-6
 #: next Lanczos vector is that rounding, and a run that went on would draw Ritz values of
 #: other J from it (where it stops would then depend on rounding: CPU, GPU, rank count).
 J_PART_BREAKDOWN = 1e-6
+
+
+#: Level densities interpolate ln N (PCHIP, through the midpoints): N grows about
+#: exponentially. Against exact counts (largest deviation in standard errors; 20Ne and 22Na on
+#: 60 energies to 30 MeV of excitation, 56Fe gx1a on 25 energies to 6.3 MeV) PCHIP in ln N gives
+#: 2.3, 1.9, 3.1; linear in ln N 2.4, 2.0, 2.9; PCHIP in N 2.3, 1.9, 3.1; linear in N 2.5, 2.0,
+#: 4.6. PCHIP in ln N has a continuous rho, and half the standard error of linear in ln N at
+#: 10 to 12 MeV in 56Fe (4 and 11 against 8 and 20 levels/MeV).
+SPACE: Space = "lnL"
 
 
 @dataclass(frozen=True)
@@ -272,28 +289,64 @@ def _by_pivot(quads: Sequence[Quadrature], n_pivots: int) -> list[list[Quadratur
 
 
 def cumulative(
-    quads: Sequence[Quadrature], energies: NDArray[np.float64], *, n_pivots: int
+    quads: Sequence[Quadrature],
+    energies: NDArray[np.float64],
+    *,
+    n_pivots: int,
+    interpolant: Interpolant = INTERPOLANT,
+    space: Space = SPACE,
+    anchor: float = ANCHOR,
 ) -> Cumulative:
     """Return N(E), the number of levels at or below each energy, with error and bounds.
 
     The mean over the run's ``n_pivots`` = R pivots, its standard error and the bounds of
     ``quadrature_estimates.cumulative`` (no smoothing kernel). Each pivot is a sample, its
     parts summed: pass the quadratures of one 2J for ``N_J`` (a pivot with no part in that J
-    counts as zero). Converged Ritz values are exact steps of their weight; across unconverged
-    ones the count is interpolated linearly in log N through the midpoints of their jumps.
+    counts as zero). Converged Ritz values are exact steps of their weight. Across the others
+    the count passes through ``anchor`` of each one's jump (0: the lower bound, 1: the upper,
+    0.5: the midpoint) and is interpolated by ``interpolant`` in ``space``: "linear" in "L"
+    assumes a constant density between anchors, "linear" in "lnL" a locally exponential one,
+    "pchip" a smooth monotone curve of no assumed shape.
     """
-    return quadrature_estimates.cumulative(_by_pivot(quads, n_pivots), energies)
+    samples = _by_pivot(quads, n_pivots)
+    return quadrature_estimates.cumulative(
+        samples, energies, interpolant=interpolant, space=space, anchor=anchor
+    )
 
 
 def density(
-    quads: Sequence[Quadrature], energies: NDArray[np.float64], *, n_pivots: int
+    quads: Sequence[Quadrature],
+    energies: NDArray[np.float64],
+    *,
+    n_pivots: int,
+    interpolant: Interpolant = INTERPOLANT,
+    space: Space = SPACE,
+    anchor: float = ANCHOR,
 ) -> Density:
     """Return the level density rho(E) (levels per MeV) and its standard error.
 
-    The derivative of the interpolated N(E) of ``cumulative``, without the converged levels
-    (``lines``).
+    The analytic derivative of the interpolated N(E) of ``cumulative`` (same options), without
+    the converged levels (``lines``).
     """
-    return quadrature_estimates.density(_by_pivot(quads, n_pivots), energies)
+    samples = _by_pivot(quads, n_pivots)
+    return quadrature_estimates.density(
+        samples, energies, interpolant=interpolant, space=space, anchor=anchor
+    )
+
+
+def interpolant_spread(
+    quads: Sequence[Quadrature],
+    energies: NDArray[np.float64],
+    *,
+    n_pivots: int,
+    anchor: float = ANCHOR,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Return half the range of N(E) and of rho(E) over the four interpolations.
+
+    A systematic error of the interpolation (``quadrature_estimates.interpolant_spread``).
+    """
+    samples = _by_pivot(quads, n_pivots)
+    return quadrature_estimates.interpolant_spread(samples, energies, anchor=anchor)
 
 
 def lines(quads: Sequence[Quadrature], *, n_pivots: int) -> Lines:

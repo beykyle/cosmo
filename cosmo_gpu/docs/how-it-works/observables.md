@@ -227,12 +227,30 @@ estimate below. So $N(E)$ and $\rho(E)$ are taken from the quadrature without a 
   than halfway to that neighbour. In the 56Fe run the two lowest levels pass with ratios below
   $2\times10^{-3}$, every node above 2.8 MeV of excitation fails with 0.19 or more, and
   thresholds from 0.01 to 0.1 change the counts by at most 1.4 standard errors.
-- Every other node stands for strength spread around it: the count passes through the midpoint
-  of its jump (the weight below it plus half its own) and is interpolated linearly in
-  $\log N$ to the next node. It is zero below the lowest node and the full weight above the
-  highest.
-- $\rho(E)$ is the derivative of that interpolant, $N\,\ln(N_b/N_a)/(\theta_b - \theta_a)$ on
-  each interval; the converged levels are steps, listed apart (`lines`), not part of $\rho$.
+- Every other node stands for strength spread around it. The count passes through an anchor
+  inside its jump, the weight below it plus `anchor` times its own (0: the lower step value,
+  1: the upper, 0.5: the midpoint, the default), and a spline joins the anchors between
+  converged levels: `interpolant` `"linear"` or `"pchip"` in `space` `"L"` (the count) or
+  `"lnL"` (its logarithm). Linear in $N$ assumes a constant density between anchors, linear in
+  $\ln N$ a locally exponential one, PCHIP a smooth curve of no assumed shape that stays
+  monotone. The count is zero below the lowest node and the full weight from the highest on.
+- $\rho(E)$ is the analytic derivative of the spline (in $\ln N$: $N\,d\ln N/dE$); the
+  converged levels are steps, listed apart (`lines`), not part of $\rho$.
+- The default for level densities is PCHIP in $\ln N$. Largest deviation from the exact counts,
+  in standard errors (20Ne and 22Na: 32 pivots, 60 energies up to 30 MeV of excitation; 56Fe
+  GXPF1A: 25 energies up to 6.3 MeV, against its 150 lowest levels), and $\rho$ of 56Fe in
+  levels/MeV:
+
+  | interpolation | 20Ne | 22Na | 56Fe | $\rho$ at 6, 8, 10, 12 MeV |
+  | --- | --- | --- | --- | --- |
+  | linear in $N$ | 2.5 | 2.0 | 4.6 | 106, 318, 965, 2534 |
+  | linear in $\ln N$ | 2.4 | 2.0 | 2.9 | 87, 362, 1104, 2941 |
+  | PCHIP in $N$ | 2.3 | 1.9 | 3.1 | 89, 359, 1063, 2834 |
+  | PCHIP in $\ln N$ | 2.3 | 1.9 | 3.1 | 90, 360, 1082, 2883 |
+
+  The statistical errors of the PCHIP $\rho$ there are 2, 5, 4 and 11 levels/MeV. Linear in $N$
+  gives a stepped $\rho$; PCHIP in $\ln N$ gives a continuous one. `interpolant_spread` gives
+  half the range over the four as a systematic error.
 - The parts of one pivot add; $N$, $\rho$ and the bounds are means over the $R$ pivots, with
   the spread over pivots over $\sqrt{R}$ as the standard error.
 
@@ -265,8 +283,9 @@ def load(out, two_j=None):
 
 Then `cumulative(quads, grid, n_pivots=R)` from `cosmo_gpu.level_density` gives $N(E)$ on an
 energy grid (`.mean`, `.error`, `.lower`, `.upper`), `density(quads, grid, n_pivots=R)` gives
-$\rho(E)$ in levels per MeV (`.mean`, `.error`), and `lines(quads, n_pivots=R)` the converged
-levels of every pivot.
+$\rho(E)$ in levels per MeV (`.mean`, `.error`), both with the keywords `interpolant`, `space`
+and `anchor`; `lines(quads, n_pivots=R)` gives the converged levels of every pivot and
+`interpolant_spread(quads, grid, n_pivots=R)` the spread of $N$ and $\rho$.
 
 **Strength functions: folding.** For `strength` and `transfer`, at any energy $E$, with a
 normalized Gaussian $G_\sigma$ or Lorentzian $L_\eta(x) = (\eta/\pi)/(x^2 + \eta^2)$,

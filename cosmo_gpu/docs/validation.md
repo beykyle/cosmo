@@ -76,9 +76,10 @@ $N(E)$ and $\rho(E)$ are the unsmoothed estimates of
 | Reorthogonalized, $N = D$ (20Ne) | the Ritz values are all 640 levels ($10^{-9}$ MeV), the weights $\lvert\langle n\vert r\rangle\rvert^2$ |
 | Converged Ritz values | exact steps: per pivot $N(E) = \sum_{E_n \le E} \lvert\langle n\vert r\rangle\rvert^2$ to $10^{-9}$ (20Ne, $N = D$ reorthogonalized; 20Ne $J$ parts that converge, $2J = 12$ to 16), $\rho = 0$ between them |
 | Chebyshev-Markov-Stieltjes bounds | hold for every pivot of a 30-step 20Ne run, at 400 energies |
-| $N(E)$ of 20Ne, 22Na; 24Mg (slow) | within 4 standard errors on an energy grid (on 60 energies up to 30 MeV of excitation, 32 pivots: largest deviation 2.4 standard errors for 20Ne at 100 steps, 2.0 for 22Na at 150) |
+| $N(E)$ of 20Ne, 22Na; 24Mg (slow) | within 4 standard errors on an energy grid (on 60 energies up to 30 MeV of excitation, 32 pivots: largest deviation 2.3 standard errors for 20Ne at 100 steps, 1.9 for 22Na at 150; the four interpolations are compared in {ref}`peaks-to-densities`) |
+| Anchor fraction | 0 and 1 give the step values just below and above each unconverged node; PCHIP stays monotone |
 | $\rho(E)$ of 20Ne, 22Na | nonnegative; its integral plus the converged levels gives the increase of $N(E)$ to $10^{-4}$ |
-| $N(E)$ of 56Fe, fp, GXPF1A ($D = 5\times10^{8}$, 32 pivots of 100 steps, 4 GPUs) | against the 150 lowest levels: within 2.1 standard errors at 13 energies up to 6.3 MeV of excitation (exact steps at the two lowest levels; a one-off check, not in the test suite) |
+| $N(E)$ of 56Fe, fp, GXPF1A ($D = 5\times10^{8}$, 32 pivots of 100 steps, 4 GPUs) | against the 150 lowest levels: within 3.1 standard errors at 25 energies up to 6.3 MeV of excitation (exact steps at the two lowest levels; a one-off check, not in the test suite) |
 | Error versus pivots (22Na) | the spread of 8-pivot means is 4 times (within 2.8–5.5) the error of 128 pivots: $1/\sqrt{R}$ |
 | $J$ parts | sum to the pivot (checked to $10^{-6}$; measured $2\times10^{-12}$ in 22Na, $5\times10^{-10}$ in 46Ti fp, slow test); their weights to $D$, moments to the total's ($10^{-10}$) |
 | $\rho_J$ of 20Ne, 22Na | every $J$: weight share and $N_J(E)$ within 4 standard errors of the exact counts per $J$ (22Na, 100 steps, 60 energies: largest deviation 2.8) |
