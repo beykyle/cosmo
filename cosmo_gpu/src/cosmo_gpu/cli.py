@@ -94,7 +94,7 @@ from cosmo_gpu.solve import (
     setup_system,
     solve_system,
 )
-from cosmo_gpu.strength import lanczos_strength
+from cosmo_gpu.strength import Strength, StrengthEstimate, estimate, lanczos_strength
 from cosmo_gpu.truncation import parse_hw
 from cosmo_gpu.units import (
     b_power,
@@ -732,6 +732,8 @@ def _cmd_strength(args: argparse.Namespace) -> int:
     e0 = lev.ground_of_h()  # with --lawson the peaks are eigenvalues of H + beta_cm O
     for e, w in zip(st.energies, st.weights, strict=True):
         print(f"  {e:12.4f} {e - e0:10.4f} {w * scale:14.6f}")
+    if args.grid is not None:
+        _print_estimate(args, st, scale, e0, "Ex", "B" if g.j2 == 0 else "weight", "")
     return 0
 
 
@@ -941,12 +943,23 @@ def _print_transfer(
             shown = "incomplete at this M" if np.isnan(got) else f"{got:.10f}"
             print(f"{lab_i:>8} {space.orbits[orb].name:>4}  sum G {shown}  (rule {want:.10f})")
             for c in cs:
-                _print_channel(c, st, sfin, lf, parity_f, add)
+                table = args if args.grid is not None else None
+                _print_channel(c, st, sfin, lf, parity_f, add, table)
 
 
 def _print_channel(
-    c: Channel, st: _HasJ2, sfin: Sequence[_HasJ2], lf: Levels | None, parity_f: int, add: bool
+    c: Channel,
+    st: _HasJ2,
+    sfin: Sequence[_HasJ2],
+    lf: Levels | None,
+    parity_f: int,
+    add: bool,
+    grid: argparse.Namespace | None = None,
 ) -> None:
+    """Print one channel: totals, resolved states and peaks.
+
+    With ``grid`` (the arguments of a run with ``--grid``) also its lines and grid table.
+    """
     e0 = float(lf.energies[0]) if lf is not None else 0.0  # Ex from the final ground state
     e0_h = lf.ground_of_h() if lf is not None else 0.0  # the same, for the peaks (of H + beta O)
     j = _j_label(c.jf2)
@@ -973,6 +986,9 @@ def _print_channel(
                 ex = e - e0_h
                 tag = "Ex" if lf is not None else "E "
                 print(f"             {tag} {ex:11.4f}  G {w * c.scale / (st.j2 + 1):12.8f}")
+        if grid is not None:
+            tag = "Ex" if lf is not None else "E"
+            _print_estimate(grid, c.strength, c.scale / (st.j2 + 1), e0_h, tag, "G", " " * 13)
 
 
 DENSITY_NOTE = (
@@ -1378,6 +1394,112 @@ def _multipole(text: str) -> str:
     raise argparse.ArgumentTypeError(msg)
 
 
+def _energy_grid(text: str) -> NDArray[np.float64]:
+    """Return ``MIN:MAX:STEP`` (MeV) as the energies MIN, MIN + STEP, ... up to MAX (argparse)."""
+    try:
+        lo, hi, step = (float(x) for x in text.split(":"))
+    except ValueError:
+        lo, hi, step = 0.0, -1.0, 0.0
+    if not (math.isfinite(lo) and math.isfinite(hi) and step > 0.0 and hi >= lo):
+        msg = f"expected MIN:MAX:STEP in MeV with MAX >= MIN and STEP > 0, not {text!r}"
+        raise argparse.ArgumentTypeError(msg)
+    n = math.floor((hi - lo) / step + 1e-9) + 1
+    if n > 100_000:
+        msg = f"{text!r} gives {n} energies (at most 100000)"
+        raise argparse.ArgumentTypeError(msg)
+    return np.asarray(lo + step * np.arange(n), dtype=np.float64)
+
+
+def _fraction(text: str) -> float:
+    """Return a number in [0, 1] (an argparse type: --anchor)."""
+    try:
+        x = float(text)
+    except ValueError:
+        x = -1.0
+    if not 0.0 <= x <= 1.0:
+        msg = f"expected a number from 0 to 1, not {text!r}"
+        raise argparse.ArgumentTypeError(msg)
+    return x
+
+
+def _estimate_args(p: argparse.ArgumentParser) -> None:
+    """strength, transfer: the strength function without folding on an energy grid."""
+    g = p.add_argument_group(
+        "strength function on a grid",
+        "converged peaks as lines, the cumulative strength with its bounds and S(E), no folding",
+    )
+    g.add_argument(
+        "--grid",
+        type=_energy_grid,
+        default=None,
+        metavar="MIN:MAX:STEP",
+        help="energies (MeV, as the peaks' Ex, or E without a final ground state) for the table",
+    )
+    g.add_argument(
+        "--interpolant",
+        choices=("linear", "pchip"),
+        default="pchip",
+        help="spline through the anchors (default pchip)",
+    )
+    g.add_argument(
+        "--interpolate-in",
+        choices=("L", "lnL"),
+        default="L",
+        help="interpolate the cumulative L or ln L (default L)",
+    )
+    g.add_argument(
+        "--anchor",
+        type=_fraction,
+        default=0.5,
+        help="where in each unconverged peak's jump the curve passes, 0 to 1 (default 0.5)",
+    )
+
+
+def _print_estimate(
+    args: argparse.Namespace,
+    st: Strength,
+    scale: float,
+    shift: float,
+    tag: str,
+    what: str,
+    indent: str,
+) -> None:
+    """Print the lines and the grid table of one strength run (``strength.estimate``)."""
+    est: StrengthEstimate = estimate(
+        st,
+        args.grid,
+        scale=scale,
+        shift=shift,
+        interpolant=args.interpolant,
+        space=args.interpolate_in,
+        anchor=args.anchor,
+    )
+    how = f"{args.interpolant} in {args.interpolate_in}, anchor {args.anchor:g}"
+    print(f"{indent}# no folding: {how}; converged peaks are lines (exact {what})")
+    for e, w in zip(est.lines.energy, est.lines.weight, strict=True):
+        if abs(w) > 1e-8:
+            print(f"{indent}line {tag} {e:11.4f}  {what} {w:12.8f}")
+    c, d = est.cumulative, est.density
+    print(
+        f"{indent}# {tag:>9} {'cumulative':>12} {'lower':>12} {'upper':>12} {'spread':>10}"
+        f" {'S /MeV':>12} {'spread':>10}"
+    )
+    for row in zip(
+        est.grid,
+        c.mean,
+        c.lower,
+        c.upper,
+        est.spread_cumulative,
+        d.mean,
+        est.spread_density,
+        strict=True,
+    ):
+        e, cm, lo, hi, sc, s, sd = (float(x) for x in row)
+        print(
+            f"{indent}  {e:9.4f} {cm:12.8f} {lo:12.8f} {hi:12.8f} {sc:10.2e} {s:12.8f} {sd:10.2e}"
+        )
+
+
 def _nonnegative_float(text: str) -> float:
     """Return a finite number >= 0 (an argparse type: --ga, --quench)."""
     try:
@@ -1600,6 +1722,7 @@ def _transfer_args(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--steps", type=_nonnegative, default=0, help="Lanczos steps per strength function"
     )
+    _estimate_args(p)
 
 
 def _density_args(p: argparse.ArgumentParser) -> None:
@@ -1768,6 +1891,7 @@ def _build_parser() -> argparse.ArgumentParser:
     st, adv = command("strength", _cmd_strength, about, None)
     _operator_command_args(st, adv)
     st.add_argument("--steps", type=_nonnegative, default=100)
+    _estimate_args(st)
 
     about = "level density by stochastic Lanczos quadrature (raw quadrature to --out)"
     dn, adv = command("density", _cmd_density, about, None)

@@ -314,3 +314,35 @@ def test_nan_channels_below_the_final_m_and_equal_totals_across_m():
     for k in both:
         assert by_m[5][k] == pytest.approx(by_m[3][k], abs=1e-8), k
     assert any(np.isnan(by_m[5][k]) and np.isfinite(by_m[3][k]) for k in by_m[3])  # J_f = 3/2
+
+
+def test_estimates_of_the_channels_are_exact_where_converged_and_close_the_sum_rules():
+    """20Ne -> 21Ne, 60 reorthogonalized steps per channel: the lines of ``strength.estimate``
+    are final states of that J within their residual (with their exact strength where it is
+    below 1e-6), the cumulative reaches each channel's
+    total (the sum rule), and S >= 0."""
+    from cosmo_gpu.strength import estimate
+
+    low, high = _spectrum("20Ne"), _spectrum("21Ne")
+    jf2_all = _two_j(high.spins)
+    chans = _add_neutron(
+        low, high, 1, n_steps=60, reorthogonalize=True, final=high.vectors, final_j2=jf2_all
+    )
+    top = np.array([high.energies[-1] + 10.0])
+    n_lines = 0
+    for c in chans:
+        assert c.strength is not None
+        est = estimate(c.strength, np.linspace(high.energies[0] - 1, top[0], 400), scale=c.scale)
+        exact = c.resolved**2
+        lin = est.lines
+        for e, w, r in zip(lin.energy, lin.weight, lin.residual, strict=True):
+            if w < 1e-9:
+                continue  # a level the pivot does not reach
+            f = int(np.argmin(np.abs(high.energies - e) + 1e9 * (jf2_all != c.jf2)))
+            assert abs(high.energies[f] - e) <= r + 1e-10  # a level within the residual
+            if r < 1e-6:  # converged to rounding: the exact strength
+                assert w == pytest.approx(exact[f], abs=1e-9)
+                n_lines += 1
+        assert est.cumulative.mean[-1] == pytest.approx(c.total, rel=1e-10)
+        assert np.all(est.density.mean >= 0.0)
+    assert n_lines >= 10

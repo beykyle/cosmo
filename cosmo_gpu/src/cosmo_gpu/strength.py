@@ -20,6 +20,7 @@ import numpy as np
 import scipy.linalg as sla
 from numpy.typing import NDArray
 
+from cosmo_gpu import quadrature_estimates as qe
 from cosmo_gpu.angular import jj
 from cosmo_gpu.backend import Array, VectorBackend
 
@@ -44,6 +45,51 @@ class Strength:
     def n_steps(self) -> int:
         """Number of Lanczos steps taken (fewer than asked at an invariant subspace)."""
         return int(self.alpha.shape[0])
+
+
+@dataclass(frozen=True)
+class StrengthEstimate:
+    """A strength function without folding on an energy grid (``estimate``).
+
+    ``cumulative`` is the strength at or below each energy with its Chebyshev-Markov-Stieltjes
+    bounds (``lower``, ``upper``; ``error`` is 0: one run), ``density`` S(E) per MeV without the
+    converged peaks, which are ``lines`` (exact energies and strengths), and ``spread_*`` half
+    the range of the interpolated values over the four interpolations (a systematic).
+    """
+
+    grid: NDArray[np.float64]
+    cumulative: qe.Cumulative
+    density: qe.Density
+    lines: qe.Lines
+    spread_cumulative: NDArray[np.float64]
+    spread_density: NDArray[np.float64]
+
+
+def estimate(
+    st: Strength,
+    grid: NDArray[np.float64],
+    *,
+    scale: float = 1.0,
+    shift: float = 0.0,
+    interpolant: qe.Interpolant = qe.INTERPOLANT,
+    space: qe.Space = qe.SPACE,
+    anchor: float = qe.ANCHOR,
+) -> StrengthEstimate:
+    """Return the lines, cumulative strength and S(E) of one strength run on ``grid``.
+
+    Energies are ``st.energies - shift`` (``shift`` the final ground state for Ex), strengths
+    ``st.weights * scale``. The run is one sample of ``quadrature_estimates`` (default: PCHIP in
+    the cumulative itself, through the midpoints of the unconverged peaks' jumps; strength
+    functions need not grow exponentially). The cumulative at and above the highest peak is the
+    total, ``scale * norm2``: the sum rule.
+    """
+    peaks = qe.Peaks(st.energies - shift, st.weights * scale, st.residuals)
+    sample = [[peaks]]
+    g = np.asarray(grid, dtype=np.float64)
+    cum = qe.cumulative(sample, g, interpolant=interpolant, space=space, anchor=anchor)
+    dens = qe.density(sample, g, interpolant=interpolant, space=space, anchor=anchor)
+    spread_c, spread_d = qe.interpolant_spread(sample, g, anchor=anchor)
+    return StrengthEstimate(g, cum, dens, qe.lines(sample), spread_c, spread_d)
 
 
 def _ritz(alpha: list[float], beta: list[float]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:

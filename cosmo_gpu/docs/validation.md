@@ -62,6 +62,13 @@ In our transfer runs around 24Mg (see {doc}`tutorials/04-mg-transfer`), every su
 to $6\times10^{-15}$, and proton transfer equals neutron transfer to $3.4\times10^{-12}$, as
 isospin symmetry requires without Coulomb.
 
+Strength functions read without folding (`strength.estimate`, `--grid`; 20Ne E2 and
+20Ne → 21Ne, 60 reorthogonalized steps, against the dense spectra): every line lies within its
+residual of an eigenvalue of its $J$ and, where the residual is below $10^{-6}$, carries that
+state's exact strength ($10^{-9}$); the exact cumulative strength lies within the bounds at
+3,001 energies; the cumulative reaches each total (the sum rule, $10^{-10}$); and $S(E) \ge 0$
+with PCHIP in $L$.
+
 ## Level densities
 
 `density` is checked against counting discrete levels (`test_level_density.py`). The exact

@@ -2,7 +2,7 @@
 
 A quadrature of a measure ``mu`` (``nodes`` theta_k, ``weights`` w_k, Ritz ``residuals``) matches
 its moments to degree 2N - 1. A *sample* is one or more such quadratures whose measures add up
-(a density pivot and its parts of every J; later one strength run per channel); the estimates
+(a density pivot and its parts of every J, or one strength run of one channel); the estimates
 are means over samples, with the spread over samples over sqrt(R) as standard error.
 
 Per quadrature, with ``C_k`` the weight at and below node k:
@@ -93,6 +93,15 @@ class Part(Protocol):
 
 
 Sample = Sequence[Part]
+
+
+@dataclass(frozen=True)
+class Peaks:
+    """A quadrature as plain arrays (a ``Part``): Ritz energies, weights, residuals."""
+
+    energies: Array
+    weights: Array
+    residuals: Array
 
 
 @dataclass(frozen=True)

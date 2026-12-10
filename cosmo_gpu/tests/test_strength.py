@@ -6,7 +6,7 @@ import scipy.linalg as sla
 
 from cosmo_gpu.backend import NumpyBackend
 from cosmo_gpu.operators import e2, m1, tensor_operator
-from cosmo_gpu.strength import lanczos_strength, lanczos_strengths
+from cosmo_gpu.strength import estimate, lanczos_strength, lanczos_strengths
 
 from .systems import build_system
 
@@ -80,3 +80,37 @@ def test_kept_basis_memory_is_checked_before_allocating(monkeypatch):
     with pytest.raises(MemoryError, match="at most 6 steps"):
         lanczos_strengths(lambda x: x, p, 50, NumpyBackend(), reorthogonalize=True)
     lanczos_strengths(lambda x: x, p, 50, NumpyBackend())  # plain recurrence: no basis kept
+
+
+def test_estimate_lines_bounds_and_sum_rule_against_the_dense_distribution():
+    """20Ne E2 from the ground state, 60 reorthogonalized steps.
+
+    Every line is an eigenvalue to within its residual (with its exact strength where that is
+    below 1e-6), the exact cumulative lies within the bounds, the cumulative reaches the total
+    (the sum rule), and S >= 0 (PCHIP in L, the default).
+    """
+    s, p = _ground_state_pivot("20Ne", "E2")
+    w, V = sla.eigh(s.H.toarray())
+    amp2 = (V.T @ p[0]) ** 2
+    st = lanczos_strength(_matvec(s.H), p, 60, NumpyBackend(), reorthogonalize=True)
+    grid = np.linspace(w[0] - 1.0, w[-1] + 1.0, 3001)
+    est = estimate(st, grid)
+    assert len(est.lines.energy) >= 10
+    lin = est.lines
+    for e, x, r in zip(lin.energy, lin.weight, lin.residual, strict=True):
+        assert np.min(np.abs(w - e)) <= r + 1e-10  # an eigenvalue within the residual
+        if r < 1e-6:  # converged to rounding: the exact strength
+            near = np.abs(w - e) < 1e-6
+            assert x == pytest.approx(amp2[near].sum(), rel=1e-7, abs=1e-10 * st.norm2)
+    exact = (w[None, :] <= grid[:, None]) @ amp2
+    tol = 1e-9 * st.norm2
+    assert np.all(est.cumulative.lower <= exact + tol)
+    assert np.all(exact <= est.cumulative.upper + tol)
+    assert est.cumulative.mean[-1] == pytest.approx(st.norm2, rel=1e-12)
+    assert np.all(est.density.mean >= 0.0)
+    assert np.all(est.cumulative.error == 0.0)  # one run: no statistical error
+    assert np.all(est.spread_cumulative >= 0.0)
+    # shift and scale: Ex and reduced units
+    moved = estimate(st, grid - w[0], scale=5.0, shift=w[0])
+    np.testing.assert_allclose(moved.cumulative.mean, 5.0 * est.cumulative.mean, rtol=1e-12)
+    np.testing.assert_allclose(moved.density.mean, 5.0 * est.density.mean, rtol=1e-9, atol=1e-12)

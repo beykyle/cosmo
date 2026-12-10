@@ -114,9 +114,10 @@ S(E) = \lVert p\rVert^2 \sum_{k=1}^{N} |y_{1k}|^2\,\delta(E - \theta_k),
 $$
 
 which has the same first $2N$ energy moments as the exact distribution. The lowest peaks are
-converged final states with their exact strength; the rest is a smooth representation.
-Without reorthogonalization, read smoothed $S(E)$, not individual peaks: copies of converged
-states appear with no weight (see [Reconstructing S(E) and ρ(E)](#peaks-to-densities)).
+converged final states with their exact strength; the others stand for strength spread around
+them. Without reorthogonalization copies of converged states (ghosts) also appear, sharing one
+state's strength. [Reconstructing S(E) and ρ(E)](#peaks-to-densities) gives the theory and the
+estimates of the cumulative strength and $S(E)$ without folding.
 
 From an initial state with $J \ne 0$, the pivot mixes final $J$ values. It is split exactly into
 parts of good final $J$ (at most $2j+1$ of them), and each part gets its own strength function.
@@ -200,59 +201,93 @@ per block of pivots and keeps its $n_J$ Krylov blocks on the device while the pa
 times the total density.
 
 **Resolution and noise.** The number of steps $N$ sets the energy resolution, the number of
-pivots $R$ the statistical error; see the next section.
+pivots $R$ the statistical error. How $N(E)$ and $\rho(E)$ are read from the quadratures,
+without folding, is the next section.
 
 (peaks-to-densities)=
 ## Reconstructing S(E) and ρ(E) from the printed peaks
 
-`strength` and `density` print Lanczos quadratures, not vectors: Ritz energies $\theta_k$ and
-weights $w_k$. For `strength` there is one pivot $p = O|i\rangle$ and
-$w_k = \lVert p\rVert^2 |y_{1k}|^2$. For `density` there is one row per pivot $r$, $J$ part and
-$k$; a pivot's weights sum to $D$ (with `--by-j`, a part's weights sum to its share in that $J$).
+`strength`, `transfer` and `density` print Lanczos quadratures, not vectors: Ritz energies
+$\theta_k$, weights $w_k$ and residuals $r_k$. This section is the theory for all three; the
+code is `cosmo_gpu.quadrature_estimates`.
 
-**Level densities: no folding.** Folding the nodes with a Gaussian of width $\sigma$
-estimates $\rho * G_\sigma$, not $\rho$. Where $\rho \propto e^{aE}$ that is too high by
-$e^{a^2\sigma^2/2}$, and $\sigma$ must exceed the Ritz spacing to smooth the nodes at all. For
-56Fe in the fp shell (GXPF1A, 32 pivots of 100 steps, Ritz spacing 1.2 MeV, $a$ = 0.6 to
-0.7/MeV at 5 to 9 MeV of excitation) a fold of width 1.2 MeV gives 1.1 to 1.4 times the
-estimate below. So $N(E)$ and $\rho(E)$ are taken from the quadrature without a kernel
-(`cosmo_gpu.quadrature_estimates`):
+**What the peaks are.** For a vector $v$ ($v = O|i\rangle$ for a strength function, a random
+pivot for a density) the strength function is the spectral measure
 
-- By the Chebyshev-Markov-Stieltjes inequalities a pivot's true cumulative count at $E$ lies
-  between the quadrature's step values just below the node at or below $E$ and just above the
-  next node. These are the reported bounds.
-- A node whose residual is at most 0.05 of the distance to its nearest neighbour (not counting
-  neighbours within the two residuals, ghost copies) is a converged level: an exact step. The
-  residual is the energy spread of its Ritz vector, so at most 1% of the node's weight lies more
-  than halfway to that neighbour. In the 56Fe run the two lowest levels pass with ratios below
-  $2\times10^{-3}$, every node above 2.8 MeV of excitation fails with 0.19 or more, and
-  thresholds from 0.01 to 0.1 change the counts by at most 1.4 standard errors.
-- Every other node stands for strength spread around it. The count passes through an anchor
-  inside its jump, the weight below it plus `anchor` times its own (0: the lower step value,
-  1: the upper, 0.5: the midpoint, the default), and a spline joins the anchors between
-  converged levels: `interpolant` `"linear"` or `"pchip"` in `space` `"L"` (the count) or
-  `"lnL"` (its logarithm). Linear in $N$ assumes a constant density between anchors, linear in
-  $\ln N$ a locally exponential one, PCHIP a smooth curve of no assumed shape that stays
-  monotone. The count is zero below the lowest node and the full weight from the highest on.
-- $\rho(E)$ is the analytic derivative of the spline (in $\ln N$: $N\,d\ln N/dE$); the
-  converged levels are steps, listed apart (`lines`), not part of $\rho$.
-- The default for level densities is PCHIP in $\ln N$. Largest deviation from the exact counts,
-  in standard errors (20Ne and 22Na: 32 pivots, 60 energies up to 30 MeV of excitation; 56Fe
-  GXPF1A: 25 energies up to 6.3 MeV, against its 150 lowest levels), and $\rho$ of 56Fe in
-  levels/MeV:
+$$
+\mu(E) = \langle v|\delta(E - H)|v\rangle = \sum_n |\langle n|v\rangle|^2\,\delta(E - E_n),
+\qquad L(E) = \int_{-\infty}^{E} \mu,
+$$
 
-  | interpolation | 20Ne | 22Na | 56Fe | $\rho$ at 6, 8, 10, 12 MeV |
-  | --- | --- | --- | --- | --- |
-  | linear in $N$ | 2.5 | 2.0 | 4.6 | 106, 318, 965, 2534 |
-  | linear in $\ln N$ | 2.4 | 2.0 | 2.9 | 87, 362, 1104, 2941 |
-  | PCHIP in $N$ | 2.3 | 1.9 | 3.1 | 89, 359, 1063, 2834 |
-  | PCHIP in $\ln N$ | 2.3 | 1.9 | 3.1 | 90, 360, 1082, 2883 |
+with $L$ its cumulative. $N$ Lanczos steps from $v$ give the $N$-point Gauss quadrature of
+$\mu$: nodes $\theta_k$ (the Ritz values) and weights $w_k = \lVert v\rVert^2 |y_{1k}|^2$ that
+reproduce the moments $\int E^m \mu$ for $m = 0, \dots, 2N-1$. For `strength` the weights sum
+to $\lVert O|i\rangle\rVert^2$ (the sum rule); for `density` a pivot's weights sum to $D$
+(with `--by-j`, a part's to its share in that $J$).
 
-  The statistical errors of the PCHIP $\rho$ there are 2, 5, 4 and 11 levels/MeV. Linear in $N$
-  gives a stepped $\rho$; PCHIP in $\ln N$ gives a continuous one. `interpolant_spread` gives
-  half the range over the four as a systematic error.
-- The parts of one pivot add; $N$, $\rho$ and the bounds are means over the $R$ pivots, with
-  the spread over pivots over $\sqrt{R}$ as the standard error.
+**What is exact.** Finitely many moments do not determine $\mu$ (the truncated moment
+problem): many measures share them, so the quadrature fixes $\mu$ only up to what they all
+have in common:
+
+- integrals of polynomials of degree below $2N$, among them the total (the sum rule);
+- the Chebyshev-Markov-Stieltjes bounds: with $C_k = \sum_{j \le k} w_j$,
+  $C_{k-1} \le L(\theta_k - 0)$ and $L(\theta_k) \le C_k$, so between two nodes $L$ lies between
+  the step values just below and just above them;
+- converged nodes. The residual $r_k = \beta_N |y_{Nk}|$ is the energy spread of the Ritz
+  vector, and some eigenvalue lies within $r_k$ of $\theta_k$. A node whose residual is small
+  against the distance to its neighbours is a level with its strength: a line.
+
+**Why not fold.** Folding the nodes with a Gaussian $G_\sigma$, or the kernel polynomial
+method (Chebyshev moments with a damping kernel, {cite:p}`weisse2006`), estimates $\mu$
+convolved with the kernel, with a resolution of about (spectral width)$/N$. Where $\mu$ rises
+like $e^{aE}$ that is too high by $e^{a^2\sigma^2/2}$. For 56Fe in the fp shell (GXPF1A, 32
+pivots of 100 steps, Ritz spacing 1.2 MeV, $a$ = 0.6 to 0.7/MeV at 5 to 9 MeV of excitation) a
+fold of width 1.2 MeV gives 1.1 to 1.4 times the estimate below. A finite difference
+$[L(E+h) - L(E-h)]/2h$ is a box of width $2h$: too high by $\sinh(ah)/(ah)$.
+
+**The estimator.** Per quadrature:
+
+- *Lines.* A node is converged when $r_k$ is at most 0.05 of the distance to its nearest
+  neighbour, not counting neighbours within the two residuals (ghost copies of one level from
+  the plain recurrence); a lone node is not. By Chebyshev's inequality at most 1% of the node's
+  weight then lies more than halfway to that neighbour. In the 56Fe run the two lowest levels
+  pass with ratios below $2\times10^{-3}$, every node above 2.8 MeV of excitation fails with
+  0.19 or more, and thresholds from 0.01 to 0.1 change the counts by at most 1.4 standard
+  errors. $L$ is an exact step at a line and flat between two lines.
+- *Anchors.* Any other node stands for strength spread around it. $L$ passes through
+  $C_{k-1} + f\,w_k$ inside its jump: `anchor` $f = 0$ is the lower step value, 1 the upper,
+  0.5 (the default) the midpoint. $L$ is zero below the lowest node and the total from the
+  highest on.
+- *Interpolant.* A spline joins the anchors between lines: `interpolant` `"linear"` or
+  `"pchip"` (SciPy's `make_interp_spline` with $k = 1$, `PchipInterpolator`) in `space`
+  `"L"` or `"lnL"`. Linear in $L$ assumes a constant density between anchors, linear in
+  $\ln L$ a locally exponential one, PCHIP a smooth curve of no assumed shape that stays
+  monotone, so the density is never negative.
+- *Density.* $S(E)$ or $\rho(E)$ is the analytic derivative of the spline (in $\ln L$:
+  $L\,d\ln L/dE$), in units of $L$ per MeV. The lines are reported apart, not in it.
+- *Interpolant spread.* Half the range of $L$ and of its derivative over the four choices
+  (`interpolant_spread`), a systematic error to set beside the statistical one.
+
+A density averages the pivots (the parts of one pivot summed), and its standard error is the
+spread over pivots over $\sqrt{R}$. A strength run is one sample: it has no statistical error,
+and its uncertainty is the bounds and the interpolant spread.
+
+### Level densities
+
+The default for level densities is PCHIP in $\ln N$ ($N$ grows about exponentially). The
+largest deviation from exact counts, in standard errors (20Ne and 22Na: 32 pivots, 60
+energies up to 30 MeV of excitation; 56Fe, GXPF1A: 25 energies up to 6.3 MeV against its 150
+lowest levels), and $\rho$ of 56Fe in levels/MeV, for the four interpolations:
+
+| interpolation | 20Ne | 22Na | 56Fe | $\rho$ at 6, 8, 10, 12 MeV |
+| --- | --- | --- | --- | --- |
+| linear in $N$ | 2.5 | 2.0 | 4.6 | 106, 318, 965, 2534 |
+| linear in $\ln N$ | 2.4 | 2.0 | 2.9 | 87, 362, 1104, 2941 |
+| PCHIP in $N$ | 2.3 | 1.9 | 3.1 | 89, 359, 1063, 2834 |
+| PCHIP in $\ln N$ | 2.3 | 1.9 | 3.1 | 90, 360, 1082, 2883 |
+
+The statistical errors of the default $\rho$ there are 2, 5, 4 and 11 levels/MeV. Linear in $N$
+gives a stepped $\rho$; PCHIP in $\ln N$ a continuous one.
 
 For the output directory of `density` ($R$ is read from the metadata, not inferred from the
 rows):
@@ -287,25 +322,30 @@ $\rho(E)$ in levels per MeV (`.mean`, `.error`), both with the keywords `interpo
 and `anchor`; `lines(quads, n_pivots=R)` gives the converged levels of every pivot and
 `interpolant_spread(quads, grid, n_pivots=R)` the spread of $N$ and $\rho$.
 
-**Strength functions: folding.** For `strength` and `transfer`, at any energy $E$, with a
-normalized Gaussian $G_\sigma$ or Lorentzian $L_\eta(x) = (\eta/\pi)/(x^2 + \eta^2)$,
+### Strength functions
 
-$$
-S(E) \approx \sum_k w_k\,G_\sigma(E - \theta_k).
-$$
+The default is PCHIP in $L$ through the midpoints: strength functions need not grow
+exponentially. `strength` and `transfer` print the peaks as before; with `--grid MIN:MAX:STEP`
+they add, per strength function, the lines and a table on that energy grid (see
+{ref}`--grid of strength <cli-strength-grid>`). In Python, `cosmo_gpu.strength.estimate(st, grid, scale=..., shift=...)`
+returns the same (`lines`, `cumulative` with its bounds, `density`, and the spreads) for a
+`Strength`.
 
-**Lorentzian folding is the continued fraction.** Folding the peaks with $L_\eta$ is exact
-algebra, not an approximation on top of the quadrature:
-$\sum_k w_k/(z - \theta_k) = \lVert p\rVert^2\,[(z - T_N)^{-1}]_{11}$, the $N$-step continued
-fraction of the resolvent at $z = E + i\eta$ ($T_N$ the Lanczos tridiagonal matrix). So
-$S_\eta(E) = -\tfrac{1}{\pi}\operatorname{Im}\,\lVert p\rVert^2 [(E + i\eta - T_N)^{-1}]_{11}$,
-the standard Lanczos (continued-fraction) strength function.
+### Comparing with measured spectra
+
+To compare with data of resolution $\sigma$, fold the model, not the estimate, as an explicit
+forward-modelling step:
+$S_\sigma(E) = \sum_\text{lines} w\,G_\sigma(E - E_\text{line}) + \int G_\sigma(E - E')\,S(E')\,dE'$,
+or directly $\sum_k w_k G_\sigma(E - \theta_k)$ when $\sigma$ exceeds the Ritz spacing. A
+Lorentzian of half-width $\eta$, a physical width, is the Green's function at $E + i\eta$:
+$\sum_k w_k L_\eta(E - \theta_k) = -\tfrac{1}{\pi}\operatorname{Im}\,\lVert v\rVert^2
+[(E + i\eta - T_N)^{-1}]_{11}$, the $N$-step continued fraction ($T_N$ the Lanczos
+tridiagonal matrix). Neither is an output of the code.
 
 **Resolution versus pivots.**
 - The number of steps $N$ sets the energy resolution. The quadrature reproduces $2N$ moments;
   in the dense part of the spectrum its Ritz values are spaced about (spectral width)$/N$
-  apart, so a fold of $S(E)$ needs $\sigma$ or $\eta$ at least that, and $N(E)$ is
-  interpolated over that spacing.
+  apart, and $L$ is interpolated over that spacing.
 - Below that, converged peaks are individual states, exact in energy and weight.
 - The number of pivots $R$ does not sharpen one quadrature: the average still matches only
   $2N$ moments. It reduces the statistical error, roughly as $1/\sqrt{R}$.

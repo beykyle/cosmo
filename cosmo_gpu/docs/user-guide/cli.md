@@ -269,8 +269,28 @@ $ cosmo-gpu strength 20Ne sd usdb --op M1 --steps 100
 : Lanczos steps (default 100). Takes the `transitions` operator options.
 
 From a $J = 0$ ground state the weights are $B$ values; otherwise they are summed over final
-$J$ and labelled so. The peaks are a Lanczos quadrature: fold them into $S(E)$ as in
-{ref}`Reconstructing S(E) and ρ(E) <peaks-to-densities>`.
+$J$ and labelled so. The peaks are a Lanczos quadrature (see
+{ref}`Reconstructing S(E) and ρ(E) <peaks-to-densities>`); `--grid` adds the strength function
+read from them without folding:
+
+(cli-strength-grid)=
+`--grid MIN:MAX:STEP`
+: Energies (MeV) for a table after the peaks, in the peaks' energy column: Ex, or for
+  `transfer --resolved 0` the absolute E. Without it the output is the peaks alone. With it,
+  each strength function (`transfer`: each channel) is followed by a header line naming the
+  interpolation, one `line` row per converged peak (its energy and exact strength, $B$ or $G$)
+  and a table: the energy, the cumulative strength at or below it, its lower and upper
+  Chebyshev-Markov-Stieltjes bounds, the spread of the cumulative over the four
+  interpolations, $S(E)$ per MeV without the lines, and its spread. Above the highest peak the
+  cumulative is the total (the sum rule).
+
+`--interpolant {linear,pchip}`, `--interpolate-in {L,lnL}`, `--anchor F`
+: The spline through the anchors and whether it interpolates the cumulative $L$ or $\ln L$
+  (default PCHIP in $L$), and where in each unconverged peak's jump it passes (0 to 1, default
+  0.5). `transfer` takes the same options.
+
+Nothing is folded. To compare with measured spectra, fold the model with the resolution as a
+separate step ({ref}`Reconstructing S(E) and ρ(E) <peaks-to-densities>`).
 
 (cli-density)=
 ## `density`
@@ -373,6 +393,10 @@ $ cosmo-gpu transfer 24Mg 23Mg sd usdb --resolved 10 --steps 100
 
 `--steps N`
 : Lanczos steps per strength function (default 0: totals and resolved states only).
+
+`--grid`, `--interpolant`, `--interpolate-in`, `--anchor`
+: Per channel, the lines and a table of the cumulative $G$ with its bounds and $S(E)$, without
+  folding: as for {ref}`strength <cli-strength-grid>`.
 
 Per initial state and orbit it prints the summed strength next to its sum rule, then per final
 $J$ the resolved states with their $S$ and the strength function (see
