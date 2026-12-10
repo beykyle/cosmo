@@ -151,24 +151,22 @@ def test_tutorial4_transfer(capsys: pytest.CaptureFixture[str]) -> None:
 DOCS = Path(__file__).resolve().parents[1] / "docs"
 
 
-def _fold_snippet() -> Callable[..., Any]:
-    """The ``fold`` function printed in observables.md ("Reconstructing S(E) and rho(E)")."""
+def _load_snippet() -> Callable[..., Any]:
+    """The ``load`` function printed in observables.md ("Reconstructing S(E) and rho(E)")."""
     text = (DOCS / "how-it-works" / "observables.md").read_text()
     section = text.split("(peaks-to-densities)=", 1)[1]
     code = section.split("```python\n", 1)[1].split("```", 1)[0]
     scope: dict[str, Any] = {}
     exec(compile(code, "observables.md", "exec"), scope)  # our own page
-    return scope["fold"]  # type: ignore[no-any-return]
+    return scope["load"]  # type: ignore[no-any-return]
 
 
-def test_cli_density_examples_and_the_fold_snippet(
+def test_cli_density_examples_and_the_load_snippet(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The two ``density`` examples of cli.md, folded with the page's snippet: N(E) and rho(E)
-    as the library folds them, and N(E) within 4 standard errors of the exact 22Na count."""
-    from scipy.special import erf
-
-    from cosmo_gpu.level_density import Quadrature, cumulative, smooth
+    """The two ``density`` examples of cli.md, read with the page's snippet: N(E) within 4
+    standard errors of the exact 22Na count, and the N_J of 20Ne sum to the total."""
+    from cosmo_gpu.level_density import cumulative, density
     from cosmo_gpu.solve import setup_system
 
     from .reference_spectroscopy import all_states
@@ -181,22 +179,22 @@ def test_cli_density_examples_and_the_fold_snippet(
     assert "# dimension 6116: every level once; density total" in out
     out = _run(capsys, ["density", "20Ne", "sd", "usdb", "--out", str(b), "--by-j"])
     assert "density per J, 2J = 0..16" in out
-    fold = _fold_snippet()
+    load = _load_snippet()
     su = setup_system("22Na", "sd", "usdb")
     levels = all_states(su.basis, su.inter).energies
     grid = np.linspace(levels[0] + 1.0, levels[0] + 25.0, 7)
-    (rho, rho_err), (n, n_err) = fold(a, grid, 1.0)
-    d = np.loadtxt(a / "density_quadrature.csv", delimiter=",", skiprows=1)
-    quads = [
-        Quadrature(int(p), None, d[d[:, 0] == p, 3], d[d[:, 0] == p, 4], d[d[:, 0] == p, 5])
-        for p in range(32)
-    ]
-    np.testing.assert_allclose(n, cumulative(quads, grid, 1.0, n_pivots=32)[0], rtol=1e-12)
-    np.testing.assert_allclose(rho, smooth(quads, grid, 1.0, n_pivots=32)[0], rtol=1e-12)
-    exact = (0.5 * (1 + erf((grid[:, None] - levels[None, :]) / np.sqrt(2.0)))).sum(axis=1)
-    assert np.all(np.abs(n - exact) <= 4.0 * n_err), (n, exact, n_err)
-    # per J: the folded N_J of 20Ne sum to the total
-    total = sum(fold(b, grid, 1.0, two_j=j)[1][0] for j in range(0, 17, 2))
-    whole = fold(b, grid, 1.0)[1][0]
-    np.testing.assert_allclose(total, whole, rtol=1e-12)
-    assert rho_err.shape == grid.shape
+    quads, n_piv = load(a)
+    assert n_piv == 32
+    assert len(quads) == 32
+    assert all(q.two_j is None for q in quads)
+    n = cumulative(quads, grid, n_pivots=n_piv)
+    exact = (levels[None, :] <= grid[:, None]).sum(axis=1)
+    assert np.all(np.abs(n.mean - exact) <= 4.0 * n.error), (n.mean, exact, n.error)
+    rho = density(quads, grid, n_pivots=n_piv)
+    assert rho.mean.shape == grid.shape
+    assert rho.mean[0] == 0.0  # 1 MeV: between converged levels, which are lines, not rho
+    assert np.all(rho.mean[1:] > 0.0)
+    # per J: the N_J of 20Ne sum to the total
+    quads, n_piv = load(b)
+    total = sum(cumulative(load(b, two_j=j)[0], grid, n_pivots=n_piv).mean for j in range(0, 17, 2))
+    np.testing.assert_allclose(total, cumulative(quads, grid, n_pivots=n_piv).mean, rtol=1e-12)

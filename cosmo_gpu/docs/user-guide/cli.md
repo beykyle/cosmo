@@ -277,7 +277,8 @@ $J$ and labelled so. The peaks are a Lanczos quadrature: fold them into $S(E)$ a
 
 The level density of one basis by stochastic Lanczos quadrature (see
 {ref}`level-densities`): no levels are solved for. The command writes the raw
-quadrature to a directory; smoothing and plotting are left to the reader.
+quadrature to a directory; $N(E)$, $\rho(E)$ and plotting are left to the reader (see
+below).
 
 ```console
 $ cosmo-gpu density 22Na sd usdb --out 22Na-density --pivots 32 --steps 150
@@ -312,8 +313,8 @@ It takes the system options; `--m2` and `--matvec` as above; and:
 
 `--reorthogonalize`
 : Keep every Lanczos vector ($N \times B$ vectors in memory): no repeated (ghost) Ritz values.
-  The default, the plain recurrence, needs a few blocks of vectors and gives the same folded
-  density.
+  The default, the plain recurrence, needs a few blocks of vectors and gives the same level
+  counts (the repeated copies are steps at one energy).
 
 The basis is the lowest $M$ by default, which holds every level once; at a larger `--m2` it
 holds the levels with $J \ge |M|$. Each parity is one basis (`--parity` where the space has
@@ -336,9 +337,11 @@ Normalization: the weights of one pivot (`two_j` $-1$) sum to $\lVert r\rVert^2 
 dimension, and $\rho(E) \approx \frac{1}{R}\sum_r\sum_k w_{rk}\,\delta(E - \theta_{rk})$
 counts levels (each $J$ once at the lowest $M$). With `--by-j` the rows of one `two_j` estimate
 the levels of that $J$, and a part's weights sum to the pivot's share in that $J$; summed over
-`two_j` they give the total. To smooth, fold with a Gaussian (or Lorentzian) wider than the
-Ritz spacing, (spectral width)$/N$, and take the error from the spread over pivots: see
-{ref}`Reconstructing S(E) and ρ(E) <peaks-to-densities>`, which has a short NumPy function for
+`two_j` they give the total. Do not fold the rows with a Gaussian: that biases $\rho$ upward
+where it grows. `cosmo_gpu.level_density.cumulative` and `density` give $N(E)$ and $\rho(E)$
+with standard errors and no kernel (converged Ritz values are exact steps; the count is
+interpolated across the others): see
+{ref}`Reconstructing S(E) and ρ(E) <peaks-to-densities>`, which has a short function that reads
 this file. `density_meta.json` records the system (nucleus, space, Hamiltonian, terms, Lawson
 $\beta_\mathrm{cm}$, $2M$, parity, truncation, $D$), the run ($R$, $N$, block, seed, `by_j`,
 the $2J$ range, reorthogonalization, the number of GPUs), the code version, the columns and the

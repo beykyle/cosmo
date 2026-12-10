@@ -43,7 +43,8 @@ Only `levels`, `density` and `transfer` run on several GPUs. A density run deals
 a solve does; its pivots are drawn at each amplitude's place in the basis as built, so they are
 the vectors of a one-GPU run, and its CSV agrees with the one-GPU file to rounding (Ritz values
 to about $10^{-11}$ MeV for short runs; for long plain runs and `--by-j` parts the unconverged
-Ritz values move with rounding while the moments and folded densities agree). Rank 0 writes
+Ritz values move with rounding while the moments agree and the counts $N(E)$ agree far within
+their statistical error). Rank 0 writes
 the files:
 
 ```console

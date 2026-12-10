@@ -20,7 +20,9 @@ part's quadrature, whose weights sum to its share of ``|r|^2``, estimates the de
 levels of that J.
 
 A basis at 2M holds each level of J >= |M| once: at the lowest M (0 or 1/2) every level.
-The command writes the raw quadrature; ``cumulative`` and ``smooth`` fold it (tests, docs).
+The command writes the raw quadrature. ``cumulative`` turns it into the level count N(E),
+``density`` into rho(E) and ``lines`` lists the converged levels, with no smoothing kernel
+(``quadrature_estimates``, each pivot one sample).
 """
 
 from __future__ import annotations
@@ -30,12 +32,13 @@ from dataclasses import dataclass
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy import special
 
+from cosmo_gpu import quadrature_estimates
 from cosmo_gpu.backend import Array, VectorBackend
 from cosmo_gpu.basis import MBasis
 from cosmo_gpu.distributed import global_random
 from cosmo_gpu.one_nucleon import _max_two_m
+from cosmo_gpu.quadrature_estimates import Cumulative, Density, Lines
 from cosmo_gpu.strength import (
     J_SPLIT_BREAKDOWN,
     J_SPLIT_INTEGRAL,
@@ -268,67 +271,37 @@ def _by_pivot(quads: Sequence[Quadrature], n_pivots: int) -> list[list[Quadratur
     return groups
 
 
-def _mean_error(per_pivot: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Mean over pivots (rows) and its standard error (zero for one pivot)."""
-    n = per_pivot.shape[0]
-    mean = per_pivot.mean(axis=0)
-    err = per_pivot.std(axis=0, ddof=1) / np.sqrt(n) if n > 1 else np.zeros_like(mean)
-    return mean, err
-
-
 def cumulative(
-    quads: Sequence[Quadrature],
-    energies: NDArray[np.float64],
-    width: float = 0.0,
-    *,
-    n_pivots: int,
-) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Estimated number of levels below each energy, and its standard error.
+    quads: Sequence[Quadrature], energies: NDArray[np.float64], *, n_pivots: int
+) -> Cumulative:
+    """Return N(E), the number of levels at or below each energy, with error and bounds.
 
-    ``N(E) = (1/R) sum_r sum_k w_rk Phi((E - theta_rk) / width)`` with the normal CDF
-    ``Phi`` (``width`` 0: a step, counting theta_rk <= E) over the run's ``n_pivots`` = R; the
-    parts of one pivot are summed (pass the quadratures of one 2J for ``N_J``: a pivot with no
-    part in that J counts as zero), and the error is the spread over pivots
-    over sqrt(R). The step is exact only where the Ritz values are converged states: in the
-    dense part of the spectrum one quadrature node stands for about D/N levels, and its
-    position biases the step's count by up to that much for every pivot alike. A ``width``
-    above the Ritz spacing (spectral width / N) removes that bias.
+    The mean over the run's ``n_pivots`` = R pivots, its standard error and the bounds of
+    ``quadrature_estimates.cumulative`` (no smoothing kernel). Each pivot is a sample, its
+    parts summed: pass the quadratures of one 2J for ``N_J`` (a pivot with no part in that J
+    counts as zero). Converged Ritz values are exact steps of their weight; across unconverged
+    ones the count is interpolated linearly in log N through the midpoints of their jumps.
     """
-    e = np.asarray(energies, dtype=np.float64)
-    rows = []
-    for qs in _by_pivot(quads, n_pivots):
-        n = np.zeros(len(e))
-        for q in qs:
-            if width > 0.0:
-                x = (e[:, None] - q.energies[None, :]) / (width * np.sqrt(2.0))
-                n += 0.5 * (1.0 + special.erf(x)) @ q.weights
-            else:
-                order = np.argsort(q.energies)
-                cum = np.concatenate([[0.0], np.cumsum(q.weights[order])])
-                n += cum[np.searchsorted(q.energies[order], e, side="right")]
-        rows.append(n)
-    return _mean_error(np.array(rows))
+    return quadrature_estimates.cumulative(_by_pivot(quads, n_pivots), energies)
 
 
-def smooth(
-    quads: Sequence[Quadrature], energies: NDArray[np.float64], width: float, *, n_pivots: int
-) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Gaussian-folded density (levels per MeV) at each energy, and its standard error.
+def density(
+    quads: Sequence[Quadrature], energies: NDArray[np.float64], *, n_pivots: int
+) -> Density:
+    """Return the level density rho(E) (levels per MeV) and its standard error.
 
-    ``rho(E) = (1/R) sum_r sum_k w_rk G(E - theta_rk)`` with a normalized Gaussian of standard
-    deviation ``width`` (MeV), which should exceed the Ritz spacing (spectral width / N), over
-    the run's ``n_pivots`` = R (as ``cumulative``).
+    The derivative of the interpolated N(E) of ``cumulative``, without the converged levels
+    (``lines``).
     """
-    e = np.asarray(energies, dtype=np.float64)
-    norm = 1.0 / (width * np.sqrt(2.0 * np.pi))
-    rows = []
-    for qs in _by_pivot(quads, n_pivots):
-        rho = np.zeros(len(e))
-        for q in qs:
-            x = (e[:, None] - q.energies[None, :]) / width
-            rho += norm * np.exp(-0.5 * x**2) @ q.weights
-        rows.append(rho)
-    return _mean_error(np.array(rows))
+    return quadrature_estimates.density(_by_pivot(quads, n_pivots), energies)
+
+
+def lines(quads: Sequence[Quadrature], *, n_pivots: int) -> Lines:
+    """Return the converged Ritz values of every pivot (``sample``: the pivot).
+
+    Each is one level of weight ``|<n|r>|^2`` (mean 1 over pivots).
+    """
+    return quadrature_estimates.lines(_by_pivot(quads, n_pivots))
 
 
 #: Files ``cosmo-gpu density`` writes in ``--out``.

@@ -979,8 +979,9 @@ DENSITY_NOTE = (
     "rho(E) ~ (1/R) sum_r sum_k weight_rk delta(E - energy_rk) over the R pivots: the weights of "
     "a pivot (two_j -1) sum to |r|^2 = D, the levels of this basis (each level of J >= |M| "
     "once); with --by-j the rows of one two_j estimate the levels of that J, and their "
-    "weights sum to the pivot's share in that J. Fold with a width above the Ritz spacing "
-    "(spectral width / steps); the error is the spread over pivots / sqrt(R)."
+    "weights sum to the pivot's share in that J. N(E) and rho(E) come without smoothing "
+    "(cosmo_gpu.level_density.cumulative, density): converged Ritz values are steps, the count "
+    "is interpolated across the others; the error is the spread over pivots / sqrt(R)."
 )
 
 

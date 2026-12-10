@@ -163,9 +163,9 @@ exact for every polynomial of degree below $2N$, and the average over $R$ pivots
 $\rho(E)$. The kernel polynomial method {cite:p}`weisse2006` builds the same estimate from
 Chebyshev moments; spin- and parity-dependent densities from moments go back to
 {cite:t}`horoi2003`. As for strength functions, the plain three-term recurrence (the default)
-repeats converged Ritz values (ghosts), but the copies share one level's weight, so every
-pivot's weights still sum to $D$ and folded densities are unaffected; `--reorthogonalize` keeps
-every Lanczos vector instead.
+repeats converged Ritz values (ghosts), but the copies share one level's weight and lie within
+rounding of each other, so every pivot's weights still sum to $D$ and the count $N(E)$ is
+unaffected; `--reorthogonalize` keeps every Lanczos vector instead.
 
 **J by projection** (`--by-j`). Each pivot is split into its parts of good $J$ by a fully
 reorthogonalized Lanczos run on $J^2$ started from it. The Krylov space of $J^2$ from a pivot $r$
@@ -190,8 +190,11 @@ $J$-pure only to rounding, $\lVert J^2p - J(J+1)p\rVert/\lVert p\rVert$ up to
 $5\times10^{-10}$ and $2.4\times10^{-8}$ for those two 56Fe cases (largest for the large low-$J$
 parts; a mixing of other $J$ of order $10^{-8}$, a share of $10^{-16}$). A part whose $J$ holds few levels ends its plain recurrence with a small but nonzero
 $\beta$ once they are exhausted; whether it stops there depends on rounding (and on the number of
-GPUs), and the Ritz values after it carry only the other-$J$ rounding with tiny weights: the
-moments, and so any folded density, do not change. The split costs $n_J$ products with $J^2$
+GPUs), and the Ritz values after it carry only the other-$J$ rounding with tiny weights
+($10^{-34}$ to $10^{-28}$ of the part's in 20Ne; the estimates below leave out nodes under
+$10^{-20}$): the moments do not change. The unconverged Ritz values of a part also move with
+rounding, by up to 0.3 MeV in a short 20Ne run, and $N_J(E)$ with them, by up to 0.4%, far below
+its statistical error. The split costs $n_J$ products with $J^2$
 per block of pivots and keeps its $n_J$ Krylov blocks on the device while the parts run
 (`plan --density --by-j` counts them); the quadratures cost $n_J N$ products with $H$, $n_J$
 times the total density.
@@ -207,41 +210,70 @@ weights $w_k$. For `strength` there is one pivot $p = O|i\rangle$ and
 $w_k = \lVert p\rVert^2 |y_{1k}|^2$. For `density` there is one row per pivot $r$, $J$ part and
 $k$; a pivot's weights sum to $D$ (with `--by-j`, a part's weights sum to its share in that $J$).
 
-**Folding.** At any energy $E$, with a normalized Gaussian $G_\sigma$ or Lorentzian
-$L_\eta(x) = (\eta/\pi)/(x^2 + \eta^2)$,
+**Level densities: no folding.** Folding the nodes with a Gaussian of width $\sigma$
+estimates $\rho * G_\sigma$, not $\rho$. Where $\rho \propto e^{aE}$ that is too high by
+$e^{a^2\sigma^2/2}$, and $\sigma$ must exceed the Ritz spacing to smooth the nodes at all. For
+56Fe in the fp shell (GXPF1A, 32 pivots of 100 steps, Ritz spacing 1.2 MeV, $a$ = 0.6 to
+0.7/MeV at 5 to 9 MeV of excitation) a fold of width 1.2 MeV gives 1.1 to 1.4 times the
+estimate below. So $N(E)$ and $\rho(E)$ are taken from the quadrature without a kernel
+(`cosmo_gpu.quadrature_estimates`):
 
-$$
-S(E) \approx \sum_k w_k\,G_\sigma(E - \theta_k),\qquad
-\rho(E) \approx \frac{1}{R}\sum_r \sum_k w_{rk}\,G_\sigma(E - \theta_{rk}),\qquad
-N(E) \approx \frac{1}{R}\sum_r \sum_{\theta_{rk} \le E} w_{rk},
-$$
+- By the Chebyshev-Markov-Stieltjes inequalities a pivot's true cumulative count at $E$ lies
+  between the quadrature's step values just below the node at or below $E$ and just above the
+  next node. These are the reported bounds.
+- A node whose residual is at most 0.05 of the distance to its nearest neighbour (not counting
+  neighbours within the two residuals, ghost copies) is a converged level: an exact step. The
+  residual is the energy spread of its Ritz vector, so at most 1% of the node's weight lies more
+  than halfway to that neighbour. In the 56Fe run the two lowest levels pass with ratios below
+  $2\times10^{-3}$, every node above 2.8 MeV of excitation fails with 0.19 or more, and
+  thresholds from 0.01 to 0.1 change the counts by at most 1.4 standard errors.
+- Every other node stands for strength spread around it: the count passes through the midpoint
+  of its jump (the weight below it plus half its own) and is interpolated linearly in
+  $\log N$ to the next node. It is zero below the lowest node and the full weight above the
+  highest.
+- $\rho(E)$ is the derivative of that interpolant, $N\,\ln(N_b/N_a)/(\theta_b - \theta_a)$ on
+  each interval; the converged levels are steps, listed apart (`lines`), not part of $\rho$.
+- The parts of one pivot add; $N$, $\rho$ and the bounds are means over the $R$ pivots, with
+  the spread over pivots over $\sqrt{R}$ as the standard error.
 
-and the standard error of $\rho$ or $N$ is the spread of the per-pivot sums over $\sqrt{R}$. The
-step in $N(E)$ is exact only below the dense part of the spectrum (converged levels); above it,
-fold the step too (replace it by the normal CDF of width $\sigma$), since one Ritz value there
-stands for about $D/N$ levels and its position biases every pivot's count alike. For the
-output directory of `density` (R is read from the metadata, not inferred from the rows):
+For the output directory of `density` ($R$ is read from the metadata, not inferred from the
+rows):
 
 ```python
 import json
 from pathlib import Path
 
 import numpy as np
-from scipy.special import erf
+
+from cosmo_gpu.level_density import Quadrature
 
 
-def fold(out, grid, sigma, two_j=None):
-    """rho(E) and N(E) on grid (MeV), Gaussian width sigma, each as (mean, standard error)."""
+def load(out, two_j=None):
+    """Quadratures and R of a density run (rows of one 2J only, if given)."""
     n_piv = json.loads((Path(out) / "density_meta.json").read_text())["pivots"]  # R
-    d = np.loadtxt(Path(out) / "density_quadrature.csv", delimiter=",", skiprows=1)
+    d = np.loadtxt(Path(out) / "density_quadrature.csv", delimiter=",", skiprows=1, ndmin=2)
     if two_j is not None:  # pivot, two_j, k, energy, weight, residual
         d = d[d[:, 1] == two_j]  # a pivot with no row in this J counts as zero
-    x = (grid[:, None] - d[None, :, 3]) / sigma
-    rho = np.exp(-0.5 * x**2) / (sigma * np.sqrt(2 * np.pi)) * d[:, 4]
-    cum = 0.5 * (1 + erf(x / np.sqrt(2))) * d[:, 4]
-    per_pivot = [np.stack([a[:, d[:, 0] == r].sum(1) for r in range(n_piv)]) for a in (rho, cum)]
-    return [(a.mean(0), a.std(0, ddof=1) / np.sqrt(n_piv)) for a in per_pivot]
+    keys = np.unique(d[:, :2], axis=0)
+    rows = [d[(d[:, 0] == p) & (d[:, 1] == j)] for p, j in keys]
+    quads = [
+        Quadrature(int(p), None if j < 0 else int(j), r[:, 3], r[:, 4], r[:, 5])
+        for (p, j), r in zip(keys, rows)
+    ]
+    return quads, n_piv
 ```
+
+Then `cumulative(quads, grid, n_pivots=R)` from `cosmo_gpu.level_density` gives $N(E)$ on an
+energy grid (`.mean`, `.error`, `.lower`, `.upper`), `density(quads, grid, n_pivots=R)` gives
+$\rho(E)$ in levels per MeV (`.mean`, `.error`), and `lines(quads, n_pivots=R)` the converged
+levels of every pivot.
+
+**Strength functions: folding.** For `strength` and `transfer`, at any energy $E$, with a
+normalized Gaussian $G_\sigma$ or Lorentzian $L_\eta(x) = (\eta/\pi)/(x^2 + \eta^2)$,
+
+$$
+S(E) \approx \sum_k w_k\,G_\sigma(E - \theta_k).
+$$
 
 **Lorentzian folding is the continued fraction.** Folding the peaks with $L_\eta$ is exact
 algebra, not an approximation on top of the quadrature:
@@ -253,11 +285,11 @@ the standard Lanczos (continued-fraction) strength function.
 **Resolution versus pivots.**
 - The number of steps $N$ sets the energy resolution. The quadrature reproduces $2N$ moments;
   in the dense part of the spectrum its Ritz values are spaced about (spectral width)$/N$
-  apart, so $\sigma$ or $\eta$ should be at least that.
+  apart, so a fold of $S(E)$ needs $\sigma$ or $\eta$ at least that, and $N(E)$ is
+  interpolated over that spacing.
 - Below that, converged peaks are individual states, exact in energy and weight.
 - The number of pivots $R$ does not sharpen one quadrature: the average still matches only
-  $2N$ moments. It reduces the statistical error, roughly as $1/\sqrt{R}$; the relative
-  error of $\rho$ in a window of width $\sigma$ is about $1/\sqrt{R\,\rho(E)\,\sigma}$.
+  $2N$ moments. It reduces the statistical error, roughly as $1/\sqrt{R}$.
 - So: $N$ for resolution, $R$ for noise.
 
 ## Center-of-mass motion
