@@ -12,7 +12,7 @@ import dataclasses
 import sys
 import time
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -54,7 +54,7 @@ from cosmo_gpu.operator_tables import (
     hamiltonian_tables,
     jplus_tables,
 )
-from cosmo_gpu.operators import State
+from cosmo_gpu.operators import State, Tensor
 from cosmo_gpu.snt import read_snt
 from cosmo_gpu.truncation import OccupationRule, make_truncation, parse_rejection
 
@@ -82,6 +82,9 @@ class Levels:
     isospins: NDArray[np.float64] | None = None  # T per level from <T-T+> (None: not computed)
     term_shift: NDArray[np.float64] | None = None  # TT and JJ terms taken off each energy
     tt_kept: bool = False  # TT T-T+ stays in the energies (T not computed; not in term_shift)
+    # <f||T||i> of each operator asked for on the sharded multi-GPU path, [f, i] (None: none)
+    reduced: list[NDArray[np.float64]] | None = None
+    reduced_note: str | None = None  # why ``reduced`` was not computed (no good J)
 
     def matvec(self, X: NDArray[np.float64]) -> NDArray[np.float64]:
         """``X H^T`` for a block of row vectors, with whichever H was used."""
@@ -499,8 +502,13 @@ def solve_system(
     matvec: str = "auto",
     solver: SolverOptions | None = None,
     run: RunOptions | None = None,
+    observables: Sequence[Tensor] = (),
 ) -> Levels:
     """Diagonalize a ``setup_system`` result; T, Lawson-shifted energies and N_cm as KSHELL.
+
+    ``observables`` (one-body tensors) are taken on the sharded multi-GPU path only, before
+    the shards are freed: ``Levels.reduced`` holds their reduced matrix elements. Elsewhere
+    the eigenvectors are returned and the caller computes them (``operators``).
 
     Where the eigenvectors are at hand (not on the sharded multi-GPU path), every level gets
     its isospin ``Levels.isospins`` from ``<T-T+>`` (``isospin``). CoSMo's TT and JJ terms
@@ -519,7 +527,7 @@ def solve_system(
         )
         raise ValueError(msg)
     lev = _solve_levels(
-        basis, su.inter, nev, matvec, solver or SolverOptions(), run or RunOptions(), t
+        basis, su.inter, nev, matvec, solver or SolverOptions(), run or RunOptions(), t, observables
     )
     beta_cm, zv, nv, space = su.beta_cm, su.z_val, su.n_val, su.space
     on_gpu = matvec == "gpu" and basis.dim > DENSE_LIMIT
@@ -642,8 +650,12 @@ def _solve_levels(
     opts: SolverOptions,
     run: RunOptions,
     t: dict[str, float],
+    observables: Sequence[Tensor] = (),
 ) -> Levels:
-    """Diagonalize on the chosen path: dense (small), multi-GPU, one GPU or on the fly (CPU)."""
+    """Diagonalize on the chosen path: dense (small), multi-GPU, one GPU or on the fly (CPU).
+
+    On the multi-GPU path ``observables`` are computed from the shards (``Levels.reduced``).
+    """
     nev = min(nev, basis.dim)
     gpu = matvec == "gpu"
     multi = _multi_gpu(matvec, basis.dim)
@@ -664,9 +676,12 @@ def _solve_levels(
         t["solve"] = time.perf_counter() - t0
         return Levels(basis, w[:nev], spins, np.zeros(nev), True, 0, t, vecs, Hs)
     if multi:  # eigenvectors stay sharded on the ranks; run.vectors writes the shards
-        from cosmo_gpu.distributed_cuda import solve_distributed
+        from cosmo_gpu.distributed_cuda import solve_distributed, solve_with_observables
 
-        lev = solve_distributed(basis, inter, nev, opts, run)
+        if observables:
+            lev = solve_with_observables(basis, inter, nev, observables, opts, run)
+        else:
+            lev = solve_distributed(basis, inter, nev, opts, run)
         lev.timings = t | lev.timings
         return lev
     warn = cliff_warning(nev, opts.block, basis.dim, opts.ncv, opts.n_keep)

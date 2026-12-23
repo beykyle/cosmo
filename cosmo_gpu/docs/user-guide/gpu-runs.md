@@ -39,7 +39,12 @@ directory) stops every rank with the same error, but a task that crashes outrigh
 the others, which would wait for it until the time limit; with this option Slurm ends the
 whole step instead.
 
-Only `levels`, `density` and `transfer` run on several GPUs. A density run deals the basis to the GPUs as
+Only `levels`, `density` and `transfer` run on several GPUs. For transitions and moments of
+a basis too large for one GPU, `levels --transitions E2 M1 --moments` computes them from the
+sharded eigenvectors before the job ends; they agree with one-GPU `transitions` on the same
+states to $10^{-11}$ (see {doc}`../how-it-works/observables`). Their vectors (a few per GPU
+on the bases at the other $M$ the operator reaches) are checked against each GPU's free memory
+before the first one is built. A density run deals the basis to the GPUs as
 a solve does; its pivots are drawn at each amplitude's place in the basis as built, so they are
 the vectors of a one-GPU run, and its CSV agrees with the one-GPU file to rounding (Ritz values
 to about $10^{-11}$ MeV for short runs; for long plain runs and `--by-j` parts the unconverged

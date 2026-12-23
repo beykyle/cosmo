@@ -5,7 +5,7 @@ to the ranks and renumbered, ``distributed_transfer.Side``). One-GPU ``transitio
 (``operators.reduced_matrix_element``) raises the states with J+ to the M where the
 Wigner-Eckart factor of the chosen component is largest (``operators._choose_components``)
 and takes ``<f'| T_q |i'>`` there. Here the final state stays at the solve's M: since
-``(J+)^dagger = J-``,
+``(J+)^dagger = J-``::
 
     <f, M0 + 2 df| T_q |i, M0 + 2 di> = <f, M0| (J-)^df T_q (J+)^di |i, M0> / (c_f c_i),
 
@@ -32,7 +32,7 @@ from numpy.typing import NDArray
 from cosmo_gpu.angular import jplus_coefficient
 from cosmo_gpu.backend import Array, VectorBackend
 from cosmo_gpu.basis import MBasis, build_mbasis
-from cosmo_gpu.distributed import Comm, Layout, guarded, partition_blocks
+from cosmo_gpu.distributed import RING_BUFFERS, Comm, Layout, gather_rows, guarded, partition_blocks
 from cosmo_gpu.distributed_transfer import MakeOperator, Side, _private
 from cosmo_gpu.modelspace import ModelSpace
 from cosmo_gpu.operator_tables import one_body_tables
@@ -135,6 +135,7 @@ def reduced_elements(
     make: MakeOperator,
     local: VectorBackend,
     block: int = 4,
+    room: Callable[[], float] | None = None,
 ) -> list[NDArray[np.float64]]:
     """``<f||T||i>`` for every pair of sharded states and every operator in ``ops``.
 
@@ -144,31 +145,38 @@ def reduced_elements(
     parity) forbids the pair, NaN where no Wigner-Eckart component can be reached by J+
     ladders (as ``operators._choose_components`` raises on one GPU). Only particle-
     conserving operators: charge exchange (beta decay) changes the nucleus.
+
+    ``room`` (the device bytes this rank can spare; None: no check) checks, on every rank at
+    once and before the first ladder, that ``block`` vectors of the widest basis the ladders
+    reach fit with the ring's receive buffers (``observables_vector_bytes``).
     """
     n = len(j2s)
     backend = side.backend(local, comm)
     ladders = _Ladders(comm, side, make)
     m0 = side.basis.m2
-    out = []
+    plans = []
     for op in ops:
         if op.kind != "conserving":
             msg = f"{op.name}: only particle-conserving operators on sharded states"
             raise ValueError(msg)
-        rme = np.zeros((n, n))
-        groups: dict[tuple[int, int, int], list[tuple[int, int, float]]] = defaultdict(list)
-        for i in range(n):
-            for f in range(n):
-                ji, jf = int(j2s[i]), int(j2s[f])
-                if abs(jf - ji) > op.k2 or jf + ji < op.k2 or op.parity != 1:
-                    continue  # forbidden: B = 0 (transition_strength)
-                try:
-                    di, df, q2, we = _choose_components(
-                        op.k2, State(_NO_VECTOR, side.basis, ji), State(_NO_VECTOR, side.basis, jf)
-                    )
-                except ValueError:
-                    rme[f, i] = np.nan
-                    continue
-                groups[(di, q2, df)].append((i, f, we))
+        plans.append(_plan(op, j2s, side))
+    if room is not None:
+        top = max((m0 + 2 * max(di, df) for _, g in plans for di, _q, df in g), default=m0)
+        widths = [ladders.basis(m)[1] for m in range(m0, top + 1, 2)]
+        width = max(int(np.diff(lay.block_offset[lay.bounds]).max()) for lay in widths)
+        need = observables_vector_bytes(width, min(block, n))
+        table = gather_rows(comm, np.array([need, room()]))
+        short = np.flatnonzero(table[:, 0] > table[:, 1])
+        if len(short):
+            r = int(short[0])
+            msg = (
+                f"the transition run's vectors need {table[r, 0] / 1e9:.1f} GB on rank {r}, "
+                f"which has {max(table[r, 1], 0.0) / 1e9:.1f} GB to spare: use more GPUs or "
+                "a smaller --block"
+            )
+            raise RuntimeError(msg)
+    out = []
+    for op, (rme, groups) in zip(ops, plans, strict=True):
         for (di, q2, df), pairs in sorted(groups.items()):
             ini = sorted({p[0] for p in pairs})
             fin = sorted({p[1] for p in pairs})
@@ -176,7 +184,7 @@ def reduced_elements(
             for a in range(0, len(ini), block):
                 chunk = ini[a : a + block]
                 w = ladders.chain(op, di, q2, df, vectors[chunk])
-                g[:, a : a + len(chunk)] = backend.inner(vectors[fin], w)
+                g[:, a : a + len(chunk)] = backend.inner(vectors, w)[fin]  # no copy of the states
             col = {i: k for k, i in enumerate(ini)}
             row = {f: k for k, f in enumerate(fin)}
             for i, f, we in pairs:
@@ -184,3 +192,39 @@ def reduced_elements(
                 rme[f, i] = g[row[f], col[i]] / (norm * we)
         out.append(rme)
     return out
+
+
+def _plan(
+    op: Tensor, j2s: Sequence[int] | NDArray[np.int64], side: Side
+) -> tuple[NDArray[np.float64], dict[tuple[int, int, int], list[tuple[int, int, float]]]]:
+    """Return the reduced elements to fill and the pairs grouped by their ladder steps.
+
+    The array is 0 where a selection rule forbids the pair and NaN where no component can be
+    reached; the groups are keyed by the ladder steps and component ``(di, q2, df)``.
+    """
+    n = len(j2s)
+    rme = np.zeros((n, n))
+    groups: dict[tuple[int, int, int], list[tuple[int, int, float]]] = defaultdict(list)
+    for i in range(n):
+        for f in range(n):
+            ji, jf = int(j2s[i]), int(j2s[f])
+            if abs(jf - ji) > op.k2 or jf + ji < op.k2 or op.parity != 1:
+                continue  # forbidden: B = 0 (transition_strength)
+            try:
+                di, df, q2, we = _choose_components(
+                    op.k2, State(_NO_VECTOR, side.basis, ji), State(_NO_VECTOR, side.basis, jf)
+                )
+            except ValueError:
+                rme[f, i] = np.nan
+                continue
+            groups[(di, q2, df)].append((i, f, we))
+    return rme, groups
+
+
+def observables_vector_bytes(width: int, block: int) -> float:
+    """Device bytes of one ladder chain on a rank whose widest basis share is ``width``.
+
+    The block being moved, the operator's output and ``RING_BUFFERS`` receive buffers, each
+    ``block`` vectors of ``width`` amplitudes (the kept eigenvectors are already resident).
+    """
+    return float((2 + RING_BUFFERS) * block * 8 * width)

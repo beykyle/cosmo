@@ -122,6 +122,7 @@ $ cosmo-gpu levels 33Al spsdpf fsu9 --parity -1 --hw 1:1 -n 10
 $ cosmo-gpu levels 48Cr fp kb3g --matvec gpu -n 10
 $ cosmo-gpu levels 24Mg --snt tests/data/kshell/snt/usdb_from_int.snt
 $ cosmo-gpu levels tests/data/cosmo_fsu9/33Al_1hw-.xml
+$ cosmo-gpu levels 20Ne sd usdb -n 6 --transitions E2 M1 --moments --b A
 ```
 
 `--system NAME`
@@ -137,6 +138,15 @@ $ cosmo-gpu levels tests/data/cosmo_fsu9/33Al_1hw-.xml
 : Several GPUs only (see {doc}`gpu-runs`). Save the solver state in `DIR` (default: the current
   directory; created if needed); without `--resume`, a `DIR` that already holds this run's
   checkpoints is refused.
+
+`--transitions E<λ>|M<λ> ...`
+: After the levels, print the blocks [`transitions`](#transitions) prints for each operator
+  among the same levels, with `--moments`, `--wu`, `--charges`, `--g` and `--b` as there.
+  This is the way to transitions on several GPUs, where the eigenvectors stay sharded: they
+  are computed from the shards in the same job (see {doc}`gpu-runs`). Only operators that
+  keep the parity of the levels (E2, M1, E4, M3, ...); parity-changing operators and beta
+  decay need other states solved, which `transitions` does. Needs the nucleus by name (a
+  CoSMo XML has no mass number for the charges and units).
 
 Each output line gives the energy, the excitation energy, $J^\pi$, the isospin $T$ of the
 valence nucleons and the residual. A $J$ or $T$ that is not a half-integer is printed with `?`

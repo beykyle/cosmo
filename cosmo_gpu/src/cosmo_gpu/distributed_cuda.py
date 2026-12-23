@@ -20,7 +20,7 @@ import itertools
 import os
 import signal
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -57,6 +57,7 @@ from cosmo_gpu.distributed import (
     select_device,
     slurm_world,
 )
+from cosmo_gpu.distributed_observables import reduced_elements
 from cosmo_gpu.distributed_transfer import (
     FinalRun,
     MakeOperator,
@@ -87,6 +88,7 @@ from cosmo_gpu.operator_tables import (
     hamiltonian_tables,
     jplus_tables,
 )
+from cosmo_gpu.operators import Tensor
 from cosmo_gpu.plan import (
     MARGIN_BYTES,
     MARGIN_SHARE,
@@ -472,6 +474,41 @@ def solve_sharded(
     # go when this function returns (its blocks return to the pool for the next solve)
     shard = res.eigenvectors.copy() if compact else res.eigenvectors
     return Solved(lev, shard, layout, order, basis, h_kept)
+
+
+def solve_with_observables(
+    basis: MBasis,
+    inter: MSchemeInteraction,
+    nev: int,
+    ops: Sequence[Tensor],
+    opts: SolverOptions | None = None,
+    run: RunOptions | None = None,
+    comm: NcclComm | None = None,
+) -> Levels:
+    """``solve_distributed`` with ``<f||T||i>`` of each tensor in ``ops`` (``Levels.reduced``).
+
+    The eigenvectors stay on the GPUs as shards (``solve_sharded``); the reduced matrix
+    elements come from them in the same job (``distributed_observables.reduced_elements``),
+    identical on every rank. When the levels have no good J (not converged, or <J> not a
+    half-integer) the levels are returned without them and ``Levels.reduced_note`` says why.
+    """
+    opts = opts or SolverOptions()
+    comm = comm or init_nccl()
+    sol = solve_sharded(basis, inter, nev, opts, run, comm, compact=True)
+    lev = sol.levels
+    try:
+        j2 = lev.good_j2()  # the levels are identical on every rank: every rank agrees
+    except ValueError as err:
+        lev.reduced_note = str(err)
+        return lev
+    side = Side(basis, sol.order, sol.basis, sol.layout)
+    t0 = time.perf_counter()
+    lev.reduced = reduced_elements(
+        comm, side, sol.vectors, j2, ops, _maker(comm), CupyBackend(), opts.block, room=_room
+    )
+    cp.cuda.Device().synchronize()
+    lev.timings["observables"] = time.perf_counter() - t0
+    return lev
 
 
 def _check_density_memory(

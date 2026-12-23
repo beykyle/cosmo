@@ -806,3 +806,128 @@ def test_transfer_command_on_several_gpus(comm, monkeypatch, capsys):
         error = f"rank {comm.rank}: {e}"
     flags = comm.allreduce(np.eye(comm.size)[comm.rank] * float(bool(error)))
     assert not flags.any(), error or f"failed on rank(s) {np.flatnonzero(flags).tolist()}"
+
+
+def _host_rme(op, su, v: np.ndarray, j2: np.ndarray) -> np.ndarray:
+    """``<f||op||i>`` of one device (CPU, the operators module), ``[f, i]``; NaN unreachable."""
+    from cosmo_gpu.operators import MatrixCache, State, tensor_rme
+
+    n, cache = len(j2), MatrixCache()
+    out = np.zeros((n, n))
+    for i in range(n):
+        for f in range(n):
+            si, sf = State(v[i], su.basis, int(j2[i])), State(v[f], su.basis, int(j2[f]))
+            if abs(sf.j2 - si.j2) > op.k2 or sf.j2 + si.j2 < op.k2:
+                continue
+            try:
+                out[f, i] = tensor_rme(op, si, sf, cache)
+            except ValueError:
+                out[f, i] = np.nan
+    return out
+
+
+@pytest.mark.parametrize(("name", "m2"), [("24Mg", 0), ("25Mg", 1)])
+def test_observables_on_the_same_states_match_one_gpu_exactly(comm, name: str, m2: int):
+    """``levels --transitions`` on several GPUs, its core on bitwise the one-GPU states:
+    the lowest 10 sd-shell states (USDB) of rank 0's GPU scattered into the shards of the
+    dealt and renumbered basis; E2, M1, E4 and M3 reduced matrix elements equal the
+    one-device ``tensor_rme`` on the same vectors to 1e-11 of the largest, NaN (no
+    reachable component) in the same places. Isolates the ladders, the bases at other M
+    and the ring from solver noise."""
+    from cosmo_gpu.backend_cuda import CupyBackend
+    from cosmo_gpu.distributed_cuda import _dealt_tables, _maker, _room
+    from cosmo_gpu.distributed_observables import reduced_elements
+    from cosmo_gpu.distributed_transfer import Side, built_shard
+    from cosmo_gpu.operators import e2, electric, m1, magnetic
+    from cosmo_gpu.solve import setup_system
+
+    su = setup_system(name, "sd", "usdb", m2=m2)
+    v, j2 = _states_from_rank_0(comm, su, 10)
+    th, lay, order = _dealt_tables(su.basis, su.inter, comm, idle_ok=True)
+    assert not np.array_equal(order, np.arange(len(order)))
+    side = Side(su.basis, order, th.dst, lay)
+    del th
+    sp = su.space
+    ops = [
+        e2(sp, 1.5, 0.5),
+        m1(sp, 1.0, 5.586, 0.0, -3.826),
+        electric(sp, 4, 1.5, 0.5),
+        magnetic(sp, 3, 1.0, 5.586, 0.0, -3.826),
+    ]
+    shard = cp.asarray(built_shard(v, su.basis.block_offset, order, lay, comm.rank))
+    got = reduced_elements(comm, side, shard, j2, ops, _maker(comm), CupyBackend(), room=_room)
+    worst = 0.0
+    for g, op in zip(got, ops, strict=True):
+        w = _host_rme(op, su, v, j2)
+        same_nan = np.array_equal(np.isnan(g), np.isnan(w))
+        d = np.nanmax(np.abs(g - w)) / np.nanmax(np.abs(w)) if same_nan else np.inf
+        worst = max(worst, float(d))
+    worst = float(comm.allreduce(np.eye(comm.size)[comm.rank] * worst).max())
+    if comm.rank == 0:
+        job = os.environ.get("SLURM_JOB_ID", "local")
+        Path("logs").mkdir(exist_ok=True)
+        with Path(f"logs/observables-same-states-{job}.txt").open("a") as fh:
+            fh.write(f"{name} sd usdb, 10 states on {comm.size} GPUs and one: {worst:.3e}\n")
+    assert worst < 1e-11
+
+
+def test_observables_that_do_not_fit_fail_on_every_rank(comm):
+    """One rank short of device memory: the transitions refuse on every rank, before any
+    ladder (no rank left waiting in a collective)."""
+    from cosmo_gpu.backend_cuda import CupyBackend
+    from cosmo_gpu.distributed_cuda import _dealt_tables, _maker
+    from cosmo_gpu.distributed_observables import reduced_elements
+    from cosmo_gpu.distributed_transfer import Side
+    from cosmo_gpu.operators import e2
+    from cosmo_gpu.solve import setup_system
+
+    su = setup_system("24Mg", "sd", "usdb")
+    th, lay, order = _dealt_tables(su.basis, su.inter, comm, idle_ok=True)
+    side = Side(su.basis, order, th.dst, lay)
+    b0, b1 = lay.blocks(comm.rank)
+    width = int(lay.block_offset[b1] - lay.block_offset[b0])
+    shard = cp.zeros((2, width))
+    with pytest.raises(RuntimeError, match="transition run's vectors need .* on rank 1"):
+        reduced_elements(
+            comm, side, shard, [4, 4], [e2(su.space, 1.5, 0.5)], _maker(comm), CupyBackend(),
+            room=lambda: 1e3 if comm.rank == 1 else 1e15,
+        )  # fmt: skip
+
+
+def test_levels_transitions_on_several_gpus(comm, monkeypatch, capsys):
+    """``srun -n N cosmo-gpu levels ... --transitions E2 M1 --moments`` prints the one-GPU
+    transition blocks on rank 0 (to the printed digits) and nothing on the other ranks."""
+    from cosmo_gpu.cli import main
+
+    argv = ["levels", "24Mg", "sd", "usdb", "-n", "8", "--transitions", "E2", "M1"]
+    argv += ["--moments", "--b", "A", "--wu", "--tol", str(TIGHT), "--matvec", "gpu"]
+    tasks = os.environ["SLURM_STEP_NUM_TASKS"]
+    monkeypatch.delenv("SLURM_STEP_NUM_TASKS")
+    assert main(argv) == 0
+    single = capsys.readouterr().out
+    monkeypatch.setenv("SLURM_STEP_NUM_TASKS", tasks)
+    comm.barrier()
+    try:
+        code: int | str | None = main(argv)
+    except SystemExit as e:
+        code = e.code
+    multi = capsys.readouterr()
+    if code != 0:
+        print(f"rank {comm.rank}: exit {code}: {multi.err[-2000:]}", file=sys.stderr, flush=True)
+    error = ""
+    try:
+        assert code == 0, multi.err[-2000:]
+        if comm.rank == 0:
+            # the transition blocks (the level table's T column needs the vectors on one GPU)
+            def blocks(text: str) -> str:
+                return "# 24Mg B(E2)" + text.partition("# 24Mg B(E2)")[2]
+
+            assert "mu" in blocks(multi.out)
+            _tokens_agree(blocks(single), blocks(multi.out))
+        else:
+            extra = [x for x in multi.out.splitlines() if not x.startswith(f"rank {comm.rank}/")]
+            assert extra == [], extra
+    except AssertionError as e:
+        error = f"rank {comm.rank}: {e}"
+    flags = comm.allreduce(np.eye(comm.size)[comm.rank] * float(bool(error)))
+    assert not flags.any(), error or f"failed on rank(s) {np.flatnonzero(flags).tolist()}"

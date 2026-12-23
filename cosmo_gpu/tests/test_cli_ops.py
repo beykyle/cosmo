@@ -960,3 +960,50 @@ def test_density_one_gpu_checks_memory_first(monkeypatch, tmp_path: Path):
     assert main([*gpu, "--out", str(tmp_path / "b")]) == 0
     free["bytes"] = 0.0
     assert main([*argv, "--by-j", "--out", str(tmp_path / "c")]) == 0  # CPU: no check
+
+
+def test_levels_transitions_print_the_transitions_blocks(capsys: pytest.CaptureFixture[str]):
+    """``levels --transitions E2 M1`` prints the level table, then for each operator the block
+    ``transitions --op`` prints for the same levels, line for line (one process: the
+    eigenvectors are at hand; several GPUs: ``tests/test_multigpu.py``)."""
+    common = ["20Ne", "sd", "usdb", "-n", "6", "--moments", "--b", "A", "--wu"]
+    assert main(["levels", *common, "--transitions", "E2", "M1"]) == 0
+    out = capsys.readouterr().out
+    blocks = []
+    for op in ("E2", "M1"):
+        assert main(["transitions", *common, "--op", op]) == 0
+        blocks.append(capsys.readouterr().out)
+    head, _, rest = out.partition("# 20Ne B(E2)")
+    assert "0+" in head  # the level table first
+    assert "# 20Ne B(E2)" + rest == "".join(blocks)
+    assert "mu" in blocks[1]  # M1 moments at even A
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["--transitions", "E1"], "E1 changes parity: levels --transitions keeps the parity"),
+        (["--transitions", "M2"], "M2 changes parity"),
+        (["--transitions", "GT"], "GT changes the nucleus: use `cosmo-gpu transitions"),
+        (["--transitions", "E0"], "E<lambda> or M<lambda>"),
+        (["--transitions", "M3", "--moments"], "--moments: Q (E2) or mu (M1)"),
+        (["--transitions", "E2", "--wu"], "--wu needs fm units"),
+        (["--moments"], "--moments goes with --transitions"),
+        (["--charges", "1,0"], "--charges goes with --transitions"),
+    ],
+)
+def test_levels_transitions_usage_errors(argv: list[str], message: str, capsys):
+    """Refused before the solve, with the command that does it where there is one."""
+    with pytest.raises(SystemExit) as e:
+        main(["levels", "20Ne", "sd", "usdb", "-n", "2", *argv])
+    assert e.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+def test_levels_transitions_need_the_nucleus_by_name(capsys: pytest.CaptureFixture[str]):
+    """A CoSMo system file has no mass number (charges, --b A, Weisskopf units): refused."""
+    xml = str(STAGE7 / "18Ne_C.xml")
+    with pytest.raises(SystemExit) as e:
+        main(["levels", xml, "-n", "1", "--transitions", "E2"])
+    assert e.value.code == 2
+    assert "nucleus by name" in capsys.readouterr().err

@@ -14,6 +14,25 @@ for adding a nucleon in orbit $j$ (for removal, $S$ is that of adding it to the 
 Conventions: $j = l + s$, oscillator radial functions positive at the origin, Edmonds'
 Wigner-Eckart theorem (as KSHELL).
 
+The states are solved at one $M$ (0 or 1/2), where the Wigner-Eckart factor can vanish: at
+$M = 0$ the 3j symbol $\begin{pmatrix} J & 1 & J\\ 0 & 0 & 0\end{pmatrix}$ is zero, so no
+$J\to J$ M1 element and no magnetic moment can be read there, nor an E2 between $J_i + J_f$
+odd. `transitions` raises the states with $J_+$ to the $M$ and component $q$ where the factor
+is largest. On several GPUs (`levels --transitions`) the eigenvectors are shards, and only the
+initial state is moved: since $J_+^\dagger = J_-$,
+
+$$
+\langle f, M_0 + \delta_f|\,T_q\,|i, M_0 + \delta_i\rangle =
+\frac{\langle f, M_0|\,J_-^{\delta_f}\,T_q\,J_+^{\delta_i}\,|i, M_0\rangle}{c_f\,c_i},
+$$
+
+with $c$ the products of the ladder coefficients $\sqrt{J(J+1) - M(M+1)}$ that normalize the
+raised states. The chain on the right maps each initial state through the bases at the
+other $M$ (built for the run and dealt to the GPUs by size) back to the solve's basis, and one
+inner product with the final shards gives every pair that shares the steps. It is exact and
+takes the component `transitions` takes, so the two agree to rounding and leave the same pairs
+out (a pair no component reaches is reported, not dropped).
+
 ## Electromagnetic multipoles and units
 
 The operators are the single-particle multipoles of Bohr and Mottelson

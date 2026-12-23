@@ -18,7 +18,7 @@ import scipy.sparse as sp
 from numpy.typing import NDArray
 
 from cosmo_gpu import __version__
-from cosmo_gpu.angular import doubled_j
+from cosmo_gpu.angular import doubled_j, wigner_eckart
 from cosmo_gpu.backend import Array, NumpyBackend, VectorBackend
 from cosmo_gpu.basis import MBasis
 from cosmo_gpu.beta import GA_GV, LOGFT_K, cosmo_log_ft, log_ft
@@ -48,6 +48,7 @@ from cosmo_gpu.operator_tables import (
     jplus_counts,
 )
 from cosmo_gpu.operators import (
+    THREEJ_MIN,
     MatrixCache,
     State,
     Tensor,
@@ -268,7 +269,15 @@ def _cmd_levels(args: argparse.Namespace) -> int:
         vectors=args.vectors,
     )
     su = _system_for(args, args.nucleus, system=system)
-    lev = solve_system(su, args.nev, args.matvec, _solver_options(args), run=run)
+    ops = _level_operators(args, su)
+    lev = solve_system(
+        su,
+        args.nev,
+        args.matvec,
+        _solver_options(args),
+        run=run,
+        observables=[o.tensor for _, o in ops],
+    )
     rank0 = slurm_world()[0] == 0
     if args.vectors is not None and lev.vectors is not None and rank0:  # not sharded: rank 0
         args.vectors.mkdir(parents=True, exist_ok=True)
@@ -282,7 +291,117 @@ def _cmd_levels(args: argparse.Namespace) -> int:
     if not lev.converged:
         print("# WARNING: not all requested states converged", file=sys.stderr)
         return 1
+    return _print_level_operators(args, lev, ops) if ops else 0
+
+
+def _level_operators(args: argparse.Namespace, su: SystemSetup) -> list[tuple[str, _Op]]:
+    """Return the operators of ``levels --transitions`` with their charges, g factors, units.
+
+    Only operators that keep the nucleus and the parity: the transitions among the levels
+    just solved. Parity-changing ones need the other parity solved, beta decay the daughter:
+    ``transitions`` does those.
+    """
+    names = list(dict.fromkeys(args.transitions or []))
+    if not names:
+        for flag, given in (
+            ("--moments", args.moments),
+            ("--wu", args.wu),
+            ("--charges", args.charges is not None),
+            ("--g", args.g is not None),
+            ("--b", args.b is not None),
+        ):
+            if given:
+                msg = f"{flag} goes with --transitions"
+                raise ValueError(msg)
+        return []
+    if args.nucleus.endswith(".xml"):  # the mass number (charges, --b A, Weisskopf units)
+        msg = "--transitions needs the nucleus by name (e.g. 56Fe), not a CoSMo system file"
+        raise ValueError(msg)
+    out = []
+    for name in names:
+        if name in BETA_OPS:
+            msg = f"{name} changes the nucleus: use `cosmo-gpu transitions --op {name} --final ...`"
+            raise ValueError(msg)
+        ns = argparse.Namespace(**vars(args))
+        ns.op = name
+        op = _operator(ns, su.space)
+        if op.tensor.parity < 0:
+            msg = (
+                f"{name} changes parity: levels --transitions keeps the parity of the levels "
+                f"just solved; use `cosmo-gpu transitions --op {name}`"
+            )
+            raise ValueError(msg)
+        out.append((name, op))
+    if args.moments and not set(names) & {"E2", "M1"}:
+        msg = "--moments: Q (E2) or mu (M1); give E2 or M1 in --transitions"
+        raise ValueError(msg)
+    if args.wu and args.b is None and any(b_power(n[0], int(n[1:])) > 0 for n in names):
+        msg = "--wu needs fm units: give --b (in fm, or A for CoSMo's hbar omega)"
+        raise ValueError(msg)
+    return out
+
+
+def _print_level_operators(
+    args: argparse.Namespace, lev: Levels, ops: list[tuple[str, _Op]]
+) -> int:
+    """Print each operator's block as ``transitions`` prints it: B, then the moments.
+
+    On several GPUs the reduced matrix elements come from the shards (``Levels.reduced``);
+    otherwise the eigenvectors are at hand and the one-GPU routines compute them.
+    """
+    if lev.reduced is not None:
+        j2 = lev.good_j2()
+        spins: Sequence[_HasJ2] = [_Spin(int(j)) for j in j2]
+        for (name, op), rme in zip(ops, lev.reduced, strict=True):
+
+            def strength(a: int, b: int, rme: NDArray[np.float64] = rme) -> float:
+                return float(rme[b, a] ** 2 / (j2[a] + 1))
+
+            def moment(a: int, op: _Op = op, rme: NDArray[np.float64] = rme) -> float:
+                k2, s = op.tensor.k2, int(j2[a])
+                if op.tensor.parity != 1 or k2 > 2 * s:
+                    return 0.0
+                w = wigner_eckart(s, k2, s, s, 0, s)
+                return 0.0 if abs(w) < THREEJ_MIN else float(w * rme[a, a])
+
+            _print_operator_block(args, name, op, lev, spins, strength, moment)
+        return 0
+    if lev.reduced_note is not None:
+        print(f"error: transitions not computed: {lev.reduced_note}", file=sys.stderr)
+        return 1
+    states = _states_or_report(lev)
+    if states is None:
+        return 1
+    for name, op in ops:
+        cache = MatrixCache()
+
+        def strength_1(a: int, b: int, op: _Op = op, cache: MatrixCache = cache) -> float:
+            return transition_strength(op.tensor, states[a], states[b], cache)
+
+        def moment_1(a: int, op: _Op = op, cache: MatrixCache = cache) -> float:
+            return static_moment(op.tensor, states[a], cache)
+
+        _print_operator_block(args, name, op, lev, states, strength_1, moment_1)
     return 0
+
+
+def _print_operator_block(
+    args: argparse.Namespace,
+    name: str,
+    op: _Op,
+    lev: Levels,
+    states: Sequence[_HasJ2],
+    strength: Callable[[int, int], float],
+    moment: Callable[[int], float],
+) -> None:
+    """One operator's block of ``levels --transitions``, line for line as ``transitions``."""
+    print(f"# {args.nucleus} B({name}) in {op.unit}, i -> f among the lowest {len(states)} levels")
+    if args.wu:
+        unit_w = weisskopf(op.kind, op.lam, op.a)
+        print(f"# last column: B in Weisskopf units, B_W = {unit_w:.6g} {op.unit} (A = {op.a})")
+    _print_pair_rows(op, (lev, states), (lev, states), strength, args.wu)
+    if args.moments and name in ("E2", "M1"):
+        _print_moment_rows(op, lev, states, moment)
 
 
 def _print_levels(
@@ -488,10 +607,28 @@ def _print_pairs(
     below ``min_b`` are left out.
     """
     (li, si), (lf, sf) = initial, final
+
+    def strength(a: int, b: int) -> float:
+        return transition_strength(op.tensor, si[a], sf[b], cache)
+
+    _print_pair_rows(op, (li, si), (lf, sf), strength, wu, logft, min_b)
+
+
+def _print_pair_rows(
+    op: _Op,
+    initial: tuple[Levels, Sequence[_HasJ2]],
+    final: tuple[Levels, Sequence[_HasJ2]],
+    strength: Callable[[int, int], float],
+    wu: bool = False,
+    logft: Callable[[float], float] | None = None,
+    min_b: float = 0.0,
+) -> None:
+    """Print ``strength(a, b)`` (B in oscillator units, i = a, f = b) as ``_print_pairs`` does."""
+    (li, si), (lf, sf) = initial, final
     unit_w = weisskopf(op.kind, op.lam, op.a) if wu else 1.0
     for a, st_i in enumerate(si):
         for b, st_f in enumerate(sf):
-            bval = transition_strength(op.tensor, st_i, st_f, cache) * op.scale
+            bval = strength(a, b) * op.scale
             if bval > min_b:
                 lab_i = _label(st_i, a, si, li.basis.parity)
                 lab_f = _label(st_f, b, sf, lf.basis.parity)
@@ -509,17 +646,24 @@ def _print_moments(op: _Op, lev: Levels, states: list[State]) -> None:
     ``Q = sqrt(16 pi / 5) <J J|E2_0|J J>``, ``mu = sqrt(4 pi / 3) <J J|M1_0|J J>``
     (Bohr-Mottelson 3-30, 3-40); states with 2J < k, whose moment vanishes, are skipped.
     """
+    cache = MatrixCache()
+    _print_moment_rows(op, lev, states, lambda a: static_moment(op.tensor, states[a], cache))
+
+
+def _print_moment_rows(
+    op: _Op, lev: Levels, states: Sequence[_HasJ2], moment: Callable[[int], float]
+) -> None:
+    """Print ``moment(a)`` (``<J J|T_0|J J>``) of each state as ``_print_moments`` does."""
     if op.kind == "E":
         name, factor = "Q", math.sqrt(16 * math.pi / 5)
         unit = f"e {'b' if op.b is None else 'fm'}^2"
         factor *= 1.0 if op.b is None else op.b**2
     else:
         name, factor, unit = "mu", math.sqrt(4 * math.pi / 3), "mu_N"
-    cache = MatrixCache()
     print(f"# static moments {name} = <J M=J|{op.kind}{op.lam}_0|J M=J> x {factor:.6f}, {unit}")
     for a, st in enumerate(states):
         if st.j2 >= op.tensor.k2 // 2:  # zero below J = k/2
-            val = static_moment(op.tensor, st, cache) * factor
+            val = moment(a) * factor
             print(f"{_label(st, a, states, lev.basis.parity):>8} {name:>3} {val:14.6f}")
 
 
@@ -1668,6 +1812,27 @@ def _operator_command_args(p: argparse.ArgumentParser, adv: Group) -> None:
         help="electric or magnetic multipole, e.g. E2 (default), M1, E1, M3; transitions also "
         "take GT, F and beta (with --final)",
     )
+    _em_operator_args(p)
+
+
+def _level_operator_args(p: argparse.ArgumentParser) -> None:
+    """levels: transitions among the levels solved (``--transitions``) and their options."""
+    p.add_argument(
+        "--transitions",
+        type=_multipole,
+        nargs="+",
+        default=None,
+        metavar="{E,M}LAMBDA",
+        help="also print B among the levels for these multipoles, as `transitions` prints them "
+        "(e.g. --transitions E2 M1; same parity only); on several GPUs from the sharded states",
+    )
+    p.add_argument("--moments", action="store_true", help="with --transitions: Q (E2), mu (M1)")
+    p.add_argument("--wu", action="store_true", help="with --transitions: Weisskopf units")
+    _em_operator_args(p)
+
+
+def _em_operator_args(p: argparse.ArgumentParser) -> None:
+    """Effective charges, g factors and the oscillator length (transitions, strength, levels)."""
     p.add_argument(
         "--charges",
         default=None,
@@ -1839,6 +2004,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _cosmo_system_arg(lv)
     _solver_args(lv, adv)
     _output_args(lv)
+    _level_operator_args(lv)
 
     about = "B(E lambda) or B(M lambda) among the lowest levels"
     tn, adv = command("transitions", _cmd_transitions, about, None)
