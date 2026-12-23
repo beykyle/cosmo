@@ -894,6 +894,26 @@ def test_observables_that_do_not_fit_fail_on_every_rank(comm):
         )  # fmt: skip
 
 
+def test_observables_failure_keeps_the_solve(comm, monkeypatch):
+    """A rank short of memory for the transitions: the levels come back on every rank, with
+    the refusal in ``reduced_note`` (``levels`` prints both and exits 1)."""
+    import cosmo_gpu.distributed_cuda as dc
+    from cosmo_gpu.operators import e2
+    from cosmo_gpu.solve import setup_system
+
+    su = setup_system("24Mg", "sd", "usdb")
+    real = dc._room
+    monkeypatch.setattr(dc, "_room", lambda: 1e3 if comm.rank == 1 else real())
+    lev = dc.solve_with_observables(
+        su.basis, su.inter, 4, [e2(su.space, 1.5, 0.5)], SolverOptions(tol=TIGHT), comm=comm
+    )
+    assert lev.converged
+    assert lev.reduced is None
+    assert lev.reduced_note is not None
+    assert "need" in lev.reduced_note
+    assert "on rank 1" in lev.reduced_note
+
+
 def test_levels_transitions_on_several_gpus(comm, monkeypatch, capsys):
     """``srun -n N cosmo-gpu levels ... --transitions E2 M1 --moments`` prints the one-GPU
     transition blocks on rank 0 (to the printed digits) and nothing on the other ranks."""

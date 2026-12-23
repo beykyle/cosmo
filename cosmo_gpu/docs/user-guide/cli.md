@@ -146,7 +146,9 @@ $ cosmo-gpu levels 20Ne sd usdb -n 6 --transitions E2 M1 --moments --b A
   are computed from the shards in the same job (see {doc}`gpu-runs`). Only operators that
   keep the parity of the levels (E2, M1, E4, M3, ...); parity-changing operators and beta
   decay need other states solved, which `transitions` does. Needs the nucleus by name (a
-  CoSMo XML has no mass number for the charges and units).
+  CoSMo XML has no mass number for the charges and units). If the transitions cannot be
+  computed (no good $J$, or a GPU short of memory) the levels are still printed, with the
+  reason, and the exit status is 1.
 
 Each output line gives the energy, the excitation energy, $J^\pi$, the isospin $T$ of the
 valence nucleons and the residual. A $J$ or $T$ that is not a half-integer is printed with `?`

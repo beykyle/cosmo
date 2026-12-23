@@ -490,7 +490,8 @@ def solve_with_observables(
     The eigenvectors stay on the GPUs as shards (``solve_sharded``); the reduced matrix
     elements come from them in the same job (``distributed_observables.reduced_elements``),
     identical on every rank. When the levels have no good J (not converged, or <J> not a
-    half-integer) the levels are returned without them and ``Levels.reduced_note`` says why.
+    half-integer), or the observables fail on the GPUs (memory), the levels are returned
+    without them and ``Levels.reduced_note`` says why: a long solve is never lost to them.
     """
     opts = opts or SolverOptions()
     comm = comm or init_nccl()
@@ -503,9 +504,13 @@ def solve_with_observables(
         return lev
     side = Side(basis, sol.order, sol.basis, sol.layout)
     t0 = time.perf_counter()
-    lev.reduced = reduced_elements(
-        comm, side, sol.vectors, j2, ops, _maker(comm), CupyBackend(), opts.block, room=_room
-    )
+    try:  # every failure here is raised on every rank alike (guarded, the room check)
+        lev.reduced = reduced_elements(
+            comm, side, sol.vectors, j2, ops, _maker(comm), CupyBackend(), opts.block, room=_room
+        )
+    except RuntimeError as err:
+        lev.reduced_note = str(err)
+        return lev
     cp.cuda.Device().synchronize()
     lev.timings["observables"] = time.perf_counter() - t0
     return lev

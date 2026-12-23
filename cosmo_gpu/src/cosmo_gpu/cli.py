@@ -629,7 +629,7 @@ def _print_pair_rows(
     for a, st_i in enumerate(si):
         for b, st_f in enumerate(sf):
             bval = strength(a, b) * op.scale
-            if bval > min_b:
+            if bval > min_b or math.isnan(bval):  # nan: no component reachable, not dropped
                 lab_i = _label(st_i, a, si, li.basis.parity)
                 lab_f = _label(st_f, b, sf, lf.basis.parity)
                 line = f"{lab_i:>8} -> {lab_f:<8} {bval:14.6f}"

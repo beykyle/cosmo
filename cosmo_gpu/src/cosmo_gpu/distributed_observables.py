@@ -35,7 +35,7 @@ from cosmo_gpu.basis import MBasis, build_mbasis
 from cosmo_gpu.distributed import RING_BUFFERS, Comm, Layout, gather_rows, guarded, partition_blocks
 from cosmo_gpu.distributed_transfer import MakeOperator, Side, _private
 from cosmo_gpu.modelspace import ModelSpace
-from cosmo_gpu.operator_tables import one_body_tables
+from cosmo_gpu.operator_tables import OperatorTables, one_body_tables
 from cosmo_gpu.operators import ZERO, State, Tensor, _choose_components
 
 Terms = list[tuple[int, int, float]]
@@ -66,11 +66,16 @@ def ladder_norm(j2: int, m2: int, steps: int) -> float:
     return float(np.prod([jplus_coefficient(j2, m2 + 2 * s) for s in range(steps)]))
 
 
+Step = tuple[tuple[object, ...], int, int, Terms, Terms, str]  # key, dst 2M, src 2M, p, n, name
+
+
 class _Ladders:
-    """The bases at other M and the operators between them, built once per run.
+    """The bases at other M (built once per run) and the operators of the current chain.
 
     The solve's basis (2M = ``side.basis.m2``) keeps its renumbered blocks and layout; every
-    other M gets the basis as built, split over the ranks into ranges of equal size.
+    other M gets the basis as built, split over the ranks into ranges of equal size. Only the
+    operators of one chain are kept: each holds its device tables and its own ring receive
+    buffers, so those of the previous chain that this one does not reuse are dropped first.
     """
 
     def __init__(self, comm: Comm, side: Side, make: MakeOperator) -> None:
@@ -97,33 +102,49 @@ class _Ladders:
             self.bases[m2] = (b, Layout(partition_blocks(sizes, self.comm.size), b.block_offset))
         return self.bases[m2]
 
-    def operator(
-        self, key: tuple[object, ...], dst_m2: int, src_m2: int, p: Terms, n: Terms, what: str
-    ) -> Callable[[Array], Array]:
-        """Return the one-body operator ``key`` from the basis at ``src_m2`` to ``dst_m2``."""
-        if key not in self.ops:
-            (d, dl), (s, sl) = self.basis(dst_m2), self.basis(src_m2)
-            t = guarded(
-                self.comm,
-                f"building the {what} tables",
-                lambda: one_body_tables(_private(d), _private(s), p, n),
-            )
-            self.ops[key] = self.make(t, dl, sl)
-        return self.ops[key]
-
-    def chain(self, op: Tensor, di: int, q2: int, df: int, v: Array) -> Array:
-        """``(J-)^df T_q (J+)^di v`` from the solve's basis back to it (shards)."""
+    def steps(self, op: Tensor, di: int, q2: int, df: int) -> list[Step]:
+        """Return the hops of ``(J-)^df T_q (J+)^di``, from the solve's basis back to it."""
         space, m = self.side.built.space, self.side.basis.m2
         up, down = ladder_terms(space, lower=False), ladder_terms(space, lower=True)
-        for s in range(di):
-            v = self.operator(("J+", m + 2 * s), m + 2 * s + 2, m + 2 * s, up, up, "J+")(v)
+        out: list[Step] = [
+            (("J+", m + 2 * s), m + 2 * s + 2, m + 2 * s, up, up, "J+") for s in range(di)
+        ]
         m_i, m_f = m + 2 * di, m + 2 * df
         mp, mn = op.matrices(q2)
-        t = self.operator(("T", op.name, q2, m_i), m_f, m_i, _terms(mp), _terms(mn), op.name)
-        v = t(v)
-        for s in range(df, 0, -1):
-            v = self.operator(("J-", m + 2 * s), m + 2 * s - 2, m + 2 * s, down, down, "J-")(v)
-        return v
+        out.append((("T", op.name, q2, m_i), m_f, m_i, _terms(mp), _terms(mn), op.name))
+        out += [
+            (("J-", m + 2 * s), m + 2 * s - 2, m + 2 * s, down, down, "J-")
+            for s in range(df, 0, -1)
+        ]
+        return out
+
+    def chain(self, steps: list[Step]) -> list[Callable[[Array], Array]]:
+        """Return the operators of ``steps``, kept from the last chain where shared, else built."""
+        keys = {st[0] for st in steps}
+        self.ops = {k: v for k, v in self.ops.items() if k in keys}  # frees the rest
+        out = []
+        for key, dst_m2, src_m2, p, n, what in steps:
+            if key not in self.ops:
+                (d, dl), (s, sl) = self.basis(dst_m2), self.basis(src_m2)
+
+                def build(
+                    d: MBasis = d, s: MBasis = s, p: Terms = p, n: Terms = n
+                ) -> OperatorTables:
+                    return one_body_tables(_private(d), _private(s), p, n)
+
+                t = guarded(self.comm, f"building the {what} tables", build)
+                self.ops[key] = self.make(t, dl, sl)
+                del t
+            out.append(self.ops[key])
+        return out
+
+    def width(self, steps: list[Step]) -> int:
+        """Return the widest share of the chain's bases on any rank."""
+        ms = {st[1] for st in steps} | {st[2] for st in steps}
+        return max(
+            int(np.diff(lay.block_offset[lay.bounds]).max())
+            for lay in (self.basis(m)[1] for m in ms)
+        )
 
 
 def reduced_elements(
@@ -146,9 +167,9 @@ def reduced_elements(
     ladders (as ``operators._choose_components`` raises on one GPU). Only particle-
     conserving operators: charge exchange (beta decay) changes the nucleus.
 
-    ``room`` (the device bytes this rank can spare; None: no check) checks, on every rank at
-    once and before the first ladder, that ``block`` vectors of the widest basis the ladders
-    reach fit with the ring's receive buffers (``observables_vector_bytes``).
+    ``room`` (the device bytes this rank can spare; None: no check): once each chain's
+    tables are on the GPUs, and before it is applied, every rank checks at once that its
+    vectors and the receive buffers of its operators fit (``observables_vector_bytes``).
     """
     n = len(j2s)
     backend = side.backend(local, comm)
@@ -160,30 +181,23 @@ def reduced_elements(
             msg = f"{op.name}: only particle-conserving operators on sharded states"
             raise ValueError(msg)
         plans.append(_plan(op, j2s, side))
-    if room is not None:
-        top = max((m0 + 2 * max(di, df) for _, g in plans for di, _q, df in g), default=m0)
-        widths = [ladders.basis(m)[1] for m in range(m0, top + 1, 2)]
-        width = max(int(np.diff(lay.block_offset[lay.bounds]).max()) for lay in widths)
-        need = observables_vector_bytes(width, min(block, n))
-        table = gather_rows(comm, np.array([need, room()]))
-        short = np.flatnonzero(table[:, 0] > table[:, 1])
-        if len(short):
-            r = int(short[0])
-            msg = (
-                f"the transition run's vectors need {table[r, 0] / 1e9:.1f} GB on rank {r}, "
-                f"which has {max(table[r, 1], 0.0) / 1e9:.1f} GB to spare: use more GPUs or "
-                "a smaller --block"
-            )
-            raise RuntimeError(msg)
+    nb = min(block, n)
     out = []
     for op, (rme, groups) in zip(ops, plans, strict=True):
         for (di, q2, df), pairs in sorted(groups.items()):
+            steps = ladders.steps(op, di, q2, df)
+            chain = ladders.chain(steps)
+            if room is not None:
+                need = observables_vector_bytes(ladders.width(steps), nb, len(chain))
+                _check_room(comm, need, room())
             ini = sorted({p[0] for p in pairs})
             fin = sorted({p[1] for p in pairs})
             g = np.zeros((len(fin), len(ini)))
             for a in range(0, len(ini), block):
                 chunk = ini[a : a + block]
-                w = ladders.chain(op, di, q2, df, vectors[chunk])
+                w = vectors[chunk]
+                for apply in chain:
+                    w = apply(w)
                 g[:, a : a + len(chunk)] = backend.inner(vectors, w)[fin]  # no copy of the states
             col = {i: k for k, i in enumerate(ini)}
             row = {f: k for k, f in enumerate(fin)}
@@ -192,6 +206,20 @@ def reduced_elements(
                 rme[f, i] = g[row[f], col[i]] / (norm * we)
         out.append(rme)
     return out
+
+
+def _check_room(comm: Comm, need: float, room: float) -> None:
+    """Raise on every rank if any rank's ``need`` bytes exceed its ``room`` (one collective)."""
+    table = gather_rows(comm, np.array([need, room]))
+    short = np.flatnonzero(table[:, 0] > table[:, 1])
+    if len(short):
+        r = int(short[0])
+        msg = (
+            f"the transition run's vectors need {table[r, 0] / 1e9:.1f} GB on rank {r}, "
+            f"which has {max(table[r, 1], 0.0) / 1e9:.1f} GB to spare: use more GPUs or "
+            "a smaller --block"
+        )
+        raise RuntimeError(msg)
 
 
 def _plan(
@@ -221,10 +249,12 @@ def _plan(
     return rme, groups
 
 
-def observables_vector_bytes(width: int, block: int) -> float:
+def observables_vector_bytes(width: int, block: int, n_operators: int = 1) -> float:
     """Device bytes of one ladder chain on a rank whose widest basis share is ``width``.
 
-    The block being moved, the operator's output and ``RING_BUFFERS`` receive buffers, each
-    ``block`` vectors of ``width`` amplitudes (the kept eigenvectors are already resident).
+    The block being moved, an operator's output and the ``RING_BUFFERS`` receive buffers of
+    each of the chain's ``n_operators`` (each operator keeps its own), all ``block`` vectors
+    of ``width`` amplitudes. The kept eigenvectors and the chain's tables are already
+    resident when the check runs.
     """
-    return float((2 + RING_BUFFERS) * block * 8 * width)
+    return float((2 + RING_BUFFERS * n_operators) * block * 8 * width)
