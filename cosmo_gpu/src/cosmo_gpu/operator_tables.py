@@ -49,6 +49,7 @@ from cosmo_gpu.operator_tables_kernels import (
     jump_entries,
     order_ties,
     species_entries,
+    species_pair_counts,
 )
 
 IndexedTerms = tuple[NDArray[np.int64], NDArray[np.int32], NDArray[np.float64]]
@@ -283,19 +284,45 @@ class _SpeciesTables:
     val: NDArray[np.float64]
 
 
-def _species_tables(
+@dataclass(frozen=True)
+class _SpeciesCounts:
+    """Sizes of ``_species_tables`` without its entries: per table, entries and rows."""
+
+    table_dst_sub: NDArray[np.int32]
+    table_src_sub: NDArray[np.int32]
+    nnz: NDArray[np.int64]
+    rows: NDArray[np.int64]
+
+
+#: dets, m-orbits, column buffer, diagonal, two-body CSR (ptr, creations, values), lookup
+_SpeciesArgs = tuple[
+    NDArray[np.uint64],
+    int,
+    int,
+    NDArray[np.float64],
+    NDArray[np.int64],
+    NDArray[np.int32],
+    NDArray[np.float64],
+    NDArray[np.uint64],
+    NDArray[np.int32],
+    NDArray[np.int32],
+    NDArray[np.int64],
+]
+
+
+def _species_args(
     sb: SpeciesBasis,
     space: ModelSpace,
     diag: NDArray[np.float64],
     tb: NDArray[np.int32],
     tb_v: NDArray[np.float64],
-) -> _SpeciesTables:
-    """Single-particle energies ``diag`` plus like-particle two-body terms on one species."""
+) -> _SpeciesArgs:
+    """Return the arguments of ``species_entries`` and ``species_pair_counts`` to the lookup."""
     nm = space.n_morbits
     ptr, cc, vv = _two_body(tb, tb_v, nm)
     z = sb.n_particles
     buf = 1 + z * (z - 1) // 2 * int(np.diff(ptr).max(initial=0))
-    col_ptr, rows, vals = species_entries(
+    return (
         sb.dets,
         nm,
         buf,
@@ -308,6 +335,64 @@ def _species_tables(
         sb.det_local,
         sb.sub_start,
     )
+
+
+#: Columns per chunk of ``species_pair_counts`` (a chunk's counts are one row of n_sub).
+COUNT_CHUNK = 4096
+
+
+def _species_counts(
+    sb: SpeciesBasis,
+    space: ModelSpace,
+    diag: NDArray[np.float64],
+    tb: NDArray[np.int32],
+    tb_v: NDArray[np.float64],
+) -> _SpeciesCounts:
+    """Count the tables of ``_species_tables`` without building them: no entry is stored."""
+    dims = sb.sub_dim
+    lo: list[int] = []
+    hi: list[int] = []
+    src: list[int] = []
+    for k in np.flatnonzero(dims > 0):
+        a, b = int(sb.sub_start[k]), int(sb.sub_start[k + 1])
+        starts = list(range(a, b, COUNT_CHUNK))
+        lo += starts
+        hi += [*starts[1:], b]
+        src += [int(k)] * len(starts)
+    kept = np.flatnonzero(dims > 0)
+    sub_index = np.full(sb.n_sub, -1, dtype=np.int64)
+    sub_index[kept] = np.arange(len(kept))
+    counts = species_pair_counts(
+        *_species_args(sb, space, diag, tb, tb_v),
+        np.array(lo, np.int64),
+        np.array(hi, np.int64),
+        sub_index,
+        len(kept),
+    )
+    by_pair = np.zeros((len(kept), len(kept)), dtype=np.int64)  # [dst, src], kept numbering
+    np.add.at(by_pair.T, sub_index[np.array(src, np.int64)], counts)
+    d, c = np.nonzero(by_pair)  # row-major: (dst, src) ascending, as _group_by_pair
+    t_dst, t_src = kept[d], kept[c]
+    return _SpeciesCounts(
+        t_dst.astype(np.int32), t_src.astype(np.int32), by_pair[d, c], dims[t_dst]
+    )
+
+
+def _species_tables(
+    sb: SpeciesBasis,
+    space: ModelSpace,
+    diag: NDArray[np.float64],
+    tb: NDArray[np.int32],
+    tb_v: NDArray[np.float64],
+    keep: NDArray[np.bool_] | None = None,
+) -> _SpeciesTables:
+    """Single-particle energies ``diag`` plus like-particle two-body terms on one species.
+
+    ``keep`` (per sub-block; None: all) keeps only the tables of those destination
+    sub-blocks: a rank builds the rows its own blocks need, the others' never exist.
+    """
+    keep = np.ones(sb.n_sub, dtype=np.bool_) if keep is None else keep
+    col_ptr, rows, vals = species_entries(*_species_args(sb, space, diag, tb, tb_v), keep)
     cols = np.repeat(np.arange(len(sb.dets), dtype=np.int64), np.diff(col_ptr))
     d_sub = (np.searchsorted(sb.sub_start, rows, side="right") - 1).astype(np.int32)
     s_sub = (np.searchsorted(sb.sub_start, cols, side="right") - 1).astype(np.int32)
@@ -372,7 +457,7 @@ class OperatorTables:
 
 
 #: Arguments of ``assemble`` and ``count_assembled``: dst, src, proton and neutron jump tables,
-#: class counts, couplings, proton and neutron same-species tables.
+#: class counts, couplings, proton and neutron same-species tables (or their counts).
 _Parts = tuple[
     MBasis,
     MBasis,
@@ -381,8 +466,8 @@ _Parts = tuple[
     int,
     int,
     dict[tuple[int, int], NDArray[np.float64]],
-    _SpeciesTables | None,
-    _SpeciesTables | None,
+    Any,
+    Any,
 ]
 
 
@@ -422,13 +507,14 @@ def _flatten(
     n_pclass: int,
     n_nclass: int,
     couplings: dict[tuple[int, int], NDArray[np.float64]],
-    ssp: _SpeciesTables | None = None,
-    ssn: _SpeciesTables | None = None,
+    ssp: _SpeciesTables | _SpeciesCounts | None = None,
+    ssn: _SpeciesTables | _SpeciesCounts | None = None,
 ) -> tuple[dict[str, NDArray[Any]], tuple[Any, ...]]:
     """Concatenate both species' tables and prepare the task kernels' arguments.
 
     Returns the ``OperatorTables`` species-table fields by name and the arguments of
-    ``build_tasks`` (and the first ones of ``count_tasks``).
+    ``build_tasks`` (and the first ones of ``count_tasks``). Same-species counts
+    (``_SpeciesCounts``) give the task arguments but no same-species fields.
     """
     if (-1, -1) in couplings:  # build_tasks makes no task for it: it would vanish silently
         msg = "a coupling cannot be the identity on both species; use same-species tables"
@@ -437,6 +523,7 @@ def _flatten(
     jn = jn or _EMPTY_J
     ssp = ssp or _EMPTY_SS
     ssn = ssn or _EMPTY_SS
+    counted = isinstance(ssp, _SpeciesCounts) or isinstance(ssn, _SpeciesCounts)
     n_jp = len(jp.table_dst_sub)
     n_ssp = len(ssp.table_dst_sub)
     # couplings
@@ -459,11 +546,16 @@ def _flatten(
         "coup_start": np.array(coup_start, np.int64),
         "coup_ncol": np.array(coup_ncol, np.int32),
         "coup_data": np.concatenate(data) if data else np.zeros(0),
-        "ss_start": np.concatenate([ssp.row_start, ssn.row_start + len(ssp.row_ptr) - 1]),
-        "ss_row_ptr": np.concatenate([ssp.row_ptr[:-1], ssn.row_ptr + ssp.row_ptr[-1]]),
-        "ss_col": np.concatenate([ssp.col, ssn.col]),
-        "ss_val": np.concatenate([ssp.val, ssn.val]),
     }
+    if not counted:
+        assert isinstance(ssp, _SpeciesTables)
+        assert isinstance(ssn, _SpeciesTables)
+        arrays |= {
+            "ss_start": np.concatenate([ssp.row_start, ssn.row_start + len(ssp.row_ptr) - 1]),
+            "ss_row_ptr": np.concatenate([ssp.row_ptr[:-1], ssn.row_ptr + ssp.row_ptr[-1]]),
+            "ss_col": np.concatenate([ssp.col, ssn.col]),
+            "ss_val": np.concatenate([ssp.val, ssn.val]),
+        }
     P, N = dst.protons, dst.neutrons
     pj_ptr, pj_ids = _by_dst(jp.table_dst_sub, P.n_sub)
     nj_ptr, nj_ids = _by_dst(jn.table_dst_sub, N.n_sub, offset=n_jp)
@@ -593,6 +685,12 @@ class TableCounts:
     n_ss_tables: int
     n_ss_rows: int
     n_ss_entries: int
+    # per same-species table (proton tables first): species (0 p, 1 n), destination
+    # sub-block, rows and entries, for the share of the rows one rank builds (``own``)
+    ss_species: NDArray[np.int8]
+    ss_dst_sub: NDArray[np.int32]
+    ss_rows: NDArray[np.int64]
+    ss_nnz: NDArray[np.int64]
 
     @property
     def n_tasks(self) -> int:
@@ -609,6 +707,27 @@ class TableCounts:
         """Bytes of the same-species tables (host and device alike)."""
         return 8 * (self.n_ss_tables + self.n_ss_rows) + 12 * self.n_ss_entries
 
+    def own_tables(self, blocks: NDArray[np.int64]) -> NDArray[np.bool_]:
+        """Mark the same-species tables destination ``blocks`` read (``hamiltonian_tables``)."""
+        dst = self.dst
+        keep_p = np.zeros(dst.protons.n_sub, dtype=bool)
+        keep_n = np.zeros(dst.neutrons.n_sub, dtype=bool)
+        keep_p[dst.block_psub[blocks]] = True
+        keep_n[dst.block_nsub[blocks]] = True
+        p = self.ss_species == 0  # index each species' tables by its own sub-blocks only
+        out = np.empty(len(self.ss_species), dtype=bool)
+        out[p] = keep_p[self.ss_dst_sub[p]]
+        out[~p] = keep_n[self.ss_dst_sub[~p]]
+        return out
+
+    def ss_bytes(self, blocks: NDArray[np.int64] | None = None) -> int:
+        """Bytes of the same-species tables built for destination ``blocks`` (None: all)."""
+        if blocks is None:
+            return self._ss_bytes
+        k = self.own_tables(np.asarray(blocks, dtype=np.int64))
+        rows, nnz = int(self.ss_rows[k].sum()), int(self.ss_nnz[k].sum())
+        return 8 * (int(k.sum()) + rows + 1) + 12 * nnz
+
     def nbytes(self) -> dict[str, int]:
         """Host bytes per table family, as ``OperatorTables.nbytes``."""
         nb = self.dst.n_blocks
@@ -620,14 +739,18 @@ class TableCounts:
         }
 
     def device_bytes(
-        self, blocks: NDArray[np.int64] | None = None, n_source_chunks: int = 0
+        self,
+        blocks: NDArray[np.int64] | None = None,
+        n_source_chunks: int = 0,
+        own: bool = False,
     ) -> int:
         """Bytes ``CudaOperator`` uploads for destination ``blocks`` (default: all).
 
         ``n_source_chunks`` > 0 is a distributed operator whose task list is split by source
         owner (one task pointer per chunk). Mirrors ``CudaOperator.__init__``: per-block arrays
         of both bases, the owned tasks, jump entries packed into one u64, couplings,
-        same-species tables and one work item (two int32) per 32 owned amplitudes.
+        same-species tables and one work item (two int32) per 32 owned amplitudes. ``own``:
+        the same-species tables are only those ``blocks`` read (a multi-GPU rank's build).
         """
         dst, src = self.dst, self.src
         nb, nbs = dst.n_blocks, src.n_blocks
@@ -640,7 +763,13 @@ class TableCounts:
         sub = 8 * (dst.protons.n_sub + dst.neutrons.n_sub + src.neutrons.n_sub)
         jumps = 8 * (self.n_jump_tables + self.n_jump_rows + self.n_jump_entries)
         return (
-            per_block + sub + task_bytes + jumps + self._coupling_bytes + self._ss_bytes + 8 * items
+            per_block
+            + sub
+            + task_bytes
+            + jumps
+            + self._coupling_bytes
+            + self.ss_bytes(sel if own else None)
+            + 8 * items
         )
 
 
@@ -652,14 +781,19 @@ def count_assembled(
     n_pclass: int,
     n_nclass: int,
     couplings: dict[tuple[int, int], NDArray[np.float64]],
-    ssp: _SpeciesTables | None = None,
-    ssn: _SpeciesTables | None = None,
+    ssp: _SpeciesTables | _SpeciesCounts | None = None,
+    ssn: _SpeciesTables | _SpeciesCounts | None = None,
 ) -> TableCounts:
-    """``assemble`` without the task list: task counts and costs per block, table sizes."""
+    """``assemble`` without the task list: task counts and costs per block, table sizes.
+
+    The same-species parts may be counts (``_SpeciesCounts``): the sizes are the same.
+    """
     a, args = _flatten(dst, src, jp, jn, n_pclass, n_nclass, couplings, ssp, ssn)
+    sp, sn = _ss_sizes(ssp), _ss_sizes(ssn)
+    ss_nnz = np.concatenate([sp[1], sn[1]])
     cost_args = (  # table sizes and sub-block dimensions, for the task costs
         _table_nnz(a["jump_table_start"], a["jump_row_ptr"]),
-        _table_nnz(a["ss_start"], a["ss_row_ptr"]),
+        ss_nnz.astype(np.float64),
         dst.protons.sub_dim,
         dst.neutrons.sub_dim,
     )
@@ -675,10 +809,26 @@ def count_assembled(
         n_jump_entries=len(a["jump_src"]),
         n_couplings=len(a["coup_ncol"]),
         n_coupling_values=len(a["coup_data"]),
-        n_ss_tables=len(a["ss_start"]),
-        n_ss_rows=len(a["ss_row_ptr"]),
-        n_ss_entries=len(a["ss_col"]),
+        n_ss_tables=len(ss_nnz),
+        n_ss_rows=int(sp[2].sum() + sn[2].sum()) + 1,
+        n_ss_entries=int(ss_nnz.sum()),
+        ss_species=np.repeat(np.array([0, 1], np.int8), [len(sp[0]), len(sn[0])]),
+        ss_dst_sub=np.concatenate([sp[0], sn[0]]).astype(np.int32),
+        ss_rows=np.concatenate([sp[2], sn[2]]).astype(np.int64),
+        ss_nnz=ss_nnz.astype(np.int64),
     )
+
+
+def _ss_sizes(
+    ss: _SpeciesTables | _SpeciesCounts | None,
+) -> tuple[NDArray[np.int32], NDArray[np.int64], NDArray[np.int64]]:
+    """Destination sub-block, entries and rows of each table of one species' part."""
+    if ss is None:
+        return np.zeros(0, np.int32), np.zeros(0, np.int64), np.zeros(0, np.int64)
+    if isinstance(ss, _SpeciesCounts):
+        return ss.table_dst_sub, ss.nnz, ss.rows
+    rows = np.diff(np.append(ss.row_start, len(ss.row_ptr) - 1))
+    return ss.table_dst_sub, _table_nnz(ss.row_start, ss.row_ptr).astype(np.int64), rows
 
 
 def _move_index(m: _MoveSet | None) -> dict[tuple[int, int], tuple[int, int]]:
@@ -720,26 +870,57 @@ def _pn_couplings(
     return couplings
 
 
-def hamiltonian_tables(basis: MBasis, inter: MSchemeInteraction) -> OperatorTables:
-    """Tables of H on ``basis``: pn coupling tables, pp and nn same-species tables."""
-    return assemble(*_hamiltonian_parts(basis, inter))
+def hamiltonian_tables(
+    basis: MBasis, inter: MSchemeInteraction, own: NDArray[np.int64] | None = None
+) -> OperatorTables:
+    """Tables of H on ``basis``: pn coupling tables, pp and nn same-species tables.
+
+    ``own`` (destination blocks; None: all) builds the same-species tables only for the
+    sub-blocks those blocks use: a multi-GPU rank's share, whose tasks read no other (the
+    task list of the other blocks then misses their same-species tasks, so only ``own``'s
+    tasks may be used, as ``distributed.restrict_tables`` keeps them).
+    """
+    return assemble(*_hamiltonian_parts(basis, inter, own=own))
 
 
 def hamiltonian_counts(basis: MBasis, inter: MSchemeInteraction) -> TableCounts:
-    """Sizes of ``hamiltonian_tables`` without building its task list."""
-    return count_assembled(*_hamiltonian_parts(basis, inter))
+    """Sizes of ``hamiltonian_tables`` without building its task list or same-species tables.
+
+    The same-species entries are counted, not stored (``_species_counts``): memory stays far
+    below the tables' (the pn jump tables, a small part, are built).
+    """
+    return count_assembled(*_hamiltonian_parts(basis, inter, count=True))
 
 
-def _hamiltonian_parts(basis: MBasis, inter: MSchemeInteraction) -> _Parts:
+def _hamiltonian_parts(
+    basis: MBasis,
+    inter: MSchemeInteraction,
+    *,
+    count: bool = False,
+    own: NDArray[np.int64] | None = None,
+) -> _Parts:
     """Species tables and couplings of H, the arguments of ``assemble``.
 
     With no valence particles of one species the pn part vanishes (each term annihilates a
-    particle of both): no jump tables or couplings are built for it.
+    particle of both): no jump tables or couplings are built for it. ``count``: same-species
+    counts in place of tables (``count_assembled`` only); ``own``: see ``hamiltonian_tables``.
     """
     space = basis.space
     P, N = basis.used_species
-    ssp = _species_tables(P, space, inter.spe_p, inter.pp, inter.pp_v)
-    ssn = _species_tables(N, space, inter.spe_n, inter.nn, inter.nn_v)
+    ssp: _SpeciesTables | _SpeciesCounts
+    ssn: _SpeciesTables | _SpeciesCounts
+    if count:
+        ssp = _species_counts(P, space, inter.spe_p, inter.pp, inter.pp_v)
+        ssn = _species_counts(N, space, inter.spe_n, inter.nn, inter.nn_v)
+    else:
+        keep_p = keep_n = None
+        if own is not None:
+            keep_p = np.zeros(P.n_sub, dtype=np.bool_)
+            keep_n = np.zeros(N.n_sub, dtype=np.bool_)
+            keep_p[basis.block_psub[own]] = True
+            keep_n[basis.block_nsub[own]] = True
+        ssp = _species_tables(P, space, inter.spe_p, inter.pp, inter.pp_v, keep_p)
+        ssn = _species_tables(N, space, inter.spe_n, inter.nn, inter.nn_v, keep_n)
     if P.n_particles == 0 or N.n_particles == 0:
         return (basis, basis, None, None, 0, 0, {}, ssp, ssn)
     pn = inter.pn.reshape(-1, 4)  # (cp, ap, cn, an)

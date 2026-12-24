@@ -73,7 +73,6 @@ from cosmo_gpu.plan import (
     density_shortfall,
     density_vector_bytes,
     device_total_bytes,
-    host_build_bytes,
     min_gpus,
     option,
     rank_shares,
@@ -1180,8 +1179,8 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     host = sum(h.nbytes().values())
     print(
         f"# H tables {host / 1e9:.2f} GB ({h.n_tasks:,} tasks), counted in "
-        f"{time.perf_counter() - t0:.1f} s; every rank builds them on the host: about "
-        f"{host_build_bytes(h) / 1e9:.1f} GB of host memory per rank at the build"
+        f"{time.perf_counter() - t0:.1f} s; each rank builds them on the host, the "
+        "same-species part for its own blocks only (host/rank: the largest rank's peak)"
     )
     # one GPU then takes <T-T+> (and <O> with a Lawson term) with H's tables still resident
     after = [hamiltonian_counts(su.basis, t_lowering_raising(su.space))]
@@ -1194,7 +1193,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     )
     ncv0, kept0 = planned_basis(nev, args.block, dim, args.ncv, args.n_keep)
     print(f"# requested: {nev} states, block {args.block}, ncv {ncv0}, {kept0} kept at restart")
-    print("#  GPUs  tables/GPU  vector/GPU  peak/GPU  fits  recommendation")
+    print("#  GPUs  tables/GPU  vector/GPU  peak/GPU  host/rank  fits  recommendation")
     terms = f"CoSMo's TT/JJ terms (TT = {su.tt:g}, JJ = {su.jj:g})" if su.tt or su.jj else ""
     for n in gpus:
         lay = rank_shares(h, j, n, tuple(after))
@@ -1215,7 +1214,8 @@ def _cmd_plan(args: argparse.Namespace) -> int:
             )
         print(
             f"   {n:4d}  {lay.table_bytes.max() / 1e9:7.2f} GB  {8 * lay.max_width / 1e9:7.2f} GB"
-            f"  {req.peak_bytes / 1e9:6.1f} GB  {'yes' if req.fits else 'no ':>4}  {advice}"
+            f"  {req.peak_bytes / 1e9:6.1f} GB  {lay.host_bytes / 1e9:6.1f} GB"
+            f"  {'yes' if req.fits else 'no ':>4}  {advice}"
         )
         if req.fits and req.stall:
             print(f"#        requested setting fits but stalls: {req.stall}")
@@ -1319,9 +1319,9 @@ def _plan_density(args: argparse.Namespace, su: SystemSetup, total: float) -> in
     host = sum(h.nbytes().values()) + (sum(j2.nbytes().values()) if j2 is not None else 0)
     what = "H and J^2 tables" if j2 is not None else "H tables"
     print(
-        f"# {what} {host / 1e9:.2f} GB, counted in {time.perf_counter() - t0:.1f} s; every "
-        f"rank builds them on the host: about {host_build_bytes(h, j2) / 1e9:.1f} GB of host "
-        "memory per rank at the build"
+        f"# {what} {host / 1e9:.2f} GB, counted in {time.perf_counter() - t0:.1f} s; each "
+        "rank builds them on the host, the same-species part for its own blocks only "
+        "(host/rank: the largest rank's peak)"
     )
     label = f"{args.gpu_mem:g} GB" if args.gpu_mem is not None else f"{args.device}"
     print(
@@ -1333,7 +1333,7 @@ def _plan_density(args: argparse.Namespace, su: SystemSetup, total: float) -> in
     n_j = j_values(*basis_j2_range(su.basis)) if args.by_j else 0
     by_j = f", split by J ({n_j} J values)" if args.by_j else ""
     print(f"# requested: density, {args.block} pivots per block{kept}{by_j}")
-    print("#  GPUs  tables/GPU  vector/GPU  peak/GPU  fits  advice")
+    print("#  GPUs  tables/GPU  vector/GPU  peak/GPU  host/rank  fits  advice")
     penalty = bool(su.tt or su.jj)
     need: int | None = None
     for n in args.gpus:
@@ -1353,7 +1353,8 @@ def _plan_density(args: argparse.Namespace, su: SystemSetup, total: float) -> in
             need = n
         print(
             f"   {n:4d}  {lay.table_bytes.max() / 1e9:7.2f} GB  {8 * lay.max_width / 1e9:7.2f} GB"
-            f"  {peak / 1e9:6.1f} GB  {'yes' if fits else 'no ':>4}  {advice}"
+            f"  {peak / 1e9:6.1f} GB  {lay.host_bytes / 1e9:6.1f} GB  {'yes' if fits else 'no ':>4}"
+            f"  {advice}"
         )
     if need is not None:
         print(f"# fits on {need} GPU(s) of those planned")

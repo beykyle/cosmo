@@ -337,10 +337,22 @@ def dealt_order(t: OperatorTables, n_ranks: int) -> tuple[NDArray[np.int64], NDA
     rank (``MBasis.permuted``, ``permute_tables``) keeps every rank's share contiguous; within
     a rank the original order is kept.
     """
-    owner = deal_blocks(block_costs(t), n_ranks)
+    return deal_order(block_costs(t), n_ranks)
+
+
+def deal_order(
+    cost: NDArray[np.float64], n_ranks: int
+) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
+    """``dealt_order`` from the block costs (``TableCounts.block_cost``): no tables needed."""
+    owner = deal_blocks(cost, n_ranks)
     order = np.argsort(owner, kind="stable")
     bounds = np.concatenate([[0], np.cumsum(np.bincount(owner, minlength=n_ranks))])
     return order.astype(np.int64), bounds.astype(np.int64)
+
+
+def own_blocks(order: NDArray[np.int64], bounds: NDArray[np.int64], rank: int) -> NDArray[np.int64]:
+    """Return the blocks (numbered as built) ``rank`` owns after ``order`` (``own=``)."""
+    return np.sort(order[bounds[rank] : bounds[rank + 1]])
 
 
 def permute_tables(t: OperatorTables, order: NDArray[np.int64]) -> OperatorTables:

@@ -270,6 +270,24 @@ def _species_column(
     return _merge_column(k, out_idx, out_val)
 
 
+@njit(cache=True, inline="always")
+def _keep_rows(
+    m: int,
+    out_idx: NDArray[np.int64],
+    out_val: NDArray[np.float64],
+    sub_start: NDArray[np.int64],
+    keep: NDArray[np.bool_],
+) -> int:
+    """Compact a column's ``m`` entries to the rows whose sub-block ``keep`` marks."""
+    k = 0
+    for e in range(m):
+        if keep[np.searchsorted(sub_start, out_idx[e], side="right") - 1]:
+            out_idx[k] = out_idx[e]
+            out_val[k] = out_val[e]
+            k += 1
+    return k
+
+
 @njit(cache=True, parallel=True)
 def species_entries(
     dets: NDArray[np.uint64],
@@ -283,10 +301,13 @@ def species_entries(
     det_sub: NDArray[np.int32],
     det_local: NDArray[np.int32],
     sub_start: NDArray[np.int64],
+    keep: NDArray[np.bool_],
 ) -> tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.float64]]:
     """Single-species operator on one species basis, as CSC ``(col_ptr, row, value)``.
 
-    Rows and columns are global determinant indices of the species (sub-block order).
+    Rows and columns are global determinant indices of the species (sub-block order). Only
+    rows in the sub-blocks ``keep`` marks are kept (every column is), so a rank that needs
+    the rows of a few destination sub-blocks stores and sorts only those.
     """
     n = dets.shape[0]
     counts = np.zeros(n + 1, dtype=np.int64)
@@ -294,7 +315,7 @@ def species_entries(
         occ = np.empty(nm, dtype=np.int64)
         bi = np.empty(buf, dtype=np.int64)
         bv = np.empty(buf, dtype=np.float64)
-        counts[c + 1] = _species_column(
+        m = _species_column(
             c,
             dets[c],
             nm,
@@ -310,6 +331,7 @@ def species_entries(
             bi,
             bv,
         )
+        counts[c + 1] = _keep_rows(m, bi, bv, sub_start, keep)
     ptr = np.cumsum(counts)
     rows = np.empty(ptr[-1], dtype=np.int64)
     vals = np.empty(ptr[-1], dtype=np.float64)
@@ -333,9 +355,64 @@ def species_entries(
             bi,
             bv,
         )
+        m = _keep_rows(m, bi, bv, sub_start, keep)
         rows[ptr[c] : ptr[c] + m] = bi[:m]
         vals[ptr[c] : ptr[c] + m] = bv[:m]
     return ptr, rows, vals
+
+
+@njit(cache=True, parallel=True)
+def species_pair_counts(
+    dets: NDArray[np.uint64],
+    nm: int,
+    buf: int,
+    diag: NDArray[np.float64],
+    tb_ptr: NDArray[np.int64],
+    tb_c: NDArray[np.int32],
+    tb_v: NDArray[np.float64],
+    sorted_dets: NDArray[np.uint64],
+    det_sub: NDArray[np.int32],
+    det_local: NDArray[np.int32],
+    sub_start: NDArray[np.int64],
+    chunk_lo: NDArray[np.int64],
+    chunk_hi: NDArray[np.int64],
+    sub_index: NDArray[np.int64],
+    n_kept: int,
+) -> NDArray[np.int64]:
+    """Entries of ``species_entries`` by destination sub-block, per chunk of columns.
+
+    ``counts[k, sub_index[d]]``: entries in rows of sub-block ``d`` of the columns
+    ``chunk_lo[k]:chunk_hi[k]`` (each chunk inside one source sub-block); ``sub_index``
+    numbers the ``n_kept`` sub-blocks that hold determinants. Nothing is stored but the
+    counts, so the sizes of the same-species tables cost no memory to find.
+    """
+    n_chunks = chunk_lo.shape[0]
+    counts = np.zeros((n_chunks, n_kept), dtype=np.int64)
+    for k in prange(n_chunks):
+        occ = np.empty(nm, dtype=np.int64)
+        bi = np.empty(buf, dtype=np.int64)
+        bv = np.empty(buf, dtype=np.float64)
+        for c in range(chunk_lo[k], chunk_hi[k]):
+            m = _species_column(
+                c,
+                dets[c],
+                nm,
+                diag,
+                tb_ptr,
+                tb_c,
+                tb_v,
+                sorted_dets,
+                det_sub,
+                det_local,
+                sub_start,
+                occ,
+                bi,
+                bv,
+            )
+            for e in range(m):
+                d = np.searchsorted(sub_start, bi[e], side="right") - 1
+                counts[k, sub_index[d]] += 1
+    return counts
 
 
 @njit(cache=True)

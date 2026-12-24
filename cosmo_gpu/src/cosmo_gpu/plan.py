@@ -62,16 +62,22 @@ def device_total_bytes(name: str) -> float:
         raise ValueError(msg) from None
 
 
-def host_build_bytes(*counts: TableCounts | None) -> float:
+def host_build_bytes(*counts: TableCounts | None, blocks: NDArray[np.int64] | None = None) -> float:
     """Peak host memory of building these tables, as one rank does before its upload.
 
     ``HOST_BUILD_FACTOR`` times their bytes, or ``SS_BUILD_FACTOR`` times the same-species
     tables' bytes where those dominate (no valence particles of one species: H is all pp or
-    nn, and that build's temporaries set the peak).
+    nn, and that build's temporaries set the peak). ``blocks``: a multi-GPU rank's own
+    blocks, of whose sub-blocks alone it builds the same-species tables.
     """
-    fams = [c.nbytes() for c in counts if c is not None]
-    total = sum(sum(f.values()) for f in fams)
-    ss = sum(f["same_species"] for f in fams)
+    total = ss = 0.0
+    for c in counts:
+        if c is None:
+            continue
+        f = c.nbytes()
+        own_ss = c.ss_bytes(blocks)
+        total += sum(f.values()) - f["same_species"] + own_ss
+        ss += own_ss
     return max(HOST_BUILD_FACTOR * total, SS_BUILD_FACTOR * ss)
 
 
@@ -171,6 +177,7 @@ class RankShares:
     width: NDArray[np.int64]
     idle: int = 0  # GPUs beyond the blocks with work: the solver refuses such a run
     after_bytes: float = 0.0  # one GPU: H's tables and the largest expectation tables after it
+    host_bytes: float = 0.0  # peak host memory of the table build on the largest rank
 
     @property
     def max_width(self) -> int:
@@ -196,15 +203,23 @@ def rank_shares(
     if n_gpus == 1:
         tables = np.array([float(h.device_bytes() + j.device_bytes())])
         late = float(h.device_bytes() + max(t.device_bytes() for t in after)) if after else 0.0
-        return RankShares(1, tables, np.array([int(sizes.sum())]), after_bytes=late)
+        return RankShares(
+            1,
+            tables,
+            np.array([int(sizes.sum())]),
+            after_bytes=late,
+            host_bytes=host_build_bytes(h),
+        )
     owner = deal_blocks(h.block_cost, n_gpus)
     tables = np.zeros(n_gpus)
     width = np.zeros(n_gpus, np.int64)
+    host = 0.0
     for r in range(n_gpus):
         mine = np.flatnonzero(owner == r)
-        tables[r] = h.device_bytes(mine, n_source_chunks=n_gpus)
+        tables[r] = h.device_bytes(mine, n_source_chunks=n_gpus, own=True)
         width[r] = int(sizes[mine].sum())
-    return RankShares(n_gpus, tables, width, idle_ranks(h.block_cost, n_gpus))
+        host = max(host, host_build_bytes(h, blocks=mine))
+    return RankShares(n_gpus, tables, width, idle_ranks(h.block_cost, n_gpus), host_bytes=host)
 
 
 @dataclass(frozen=True)
@@ -311,17 +326,21 @@ def density_shares(h: TableCounts, j2: TableCounts | None, n_gpus: int) -> RankS
     sizes = np.diff(h.dst.block_offset)
     if n_gpus == 1:
         tables = float(h.device_bytes() + (j2.device_bytes() if j2 is not None else 0))
-        return RankShares(1, np.array([tables]), np.array([int(sizes.sum())]))
+        return RankShares(
+            1, np.array([tables]), np.array([int(sizes.sum())]), host_bytes=host_build_bytes(h, j2)
+        )
     owner = deal_blocks(h.block_cost, n_gpus)
     tables_r = np.zeros(n_gpus)
     width = np.zeros(n_gpus, np.int64)
+    host = 0.0
     for r in range(n_gpus):
         mine = np.flatnonzero(owner == r)
-        tables_r[r] = h.device_bytes(mine, n_source_chunks=n_gpus)
+        tables_r[r] = h.device_bytes(mine, n_source_chunks=n_gpus, own=True)
         if j2 is not None:
-            tables_r[r] += j2.device_bytes(mine, n_source_chunks=n_gpus)
+            tables_r[r] += j2.device_bytes(mine, n_source_chunks=n_gpus, own=True)
         width[r] = int(sizes[mine].sum())
-    return RankShares(n_gpus, tables_r, width, idle_ranks(h.block_cost, n_gpus))
+        host = max(host, host_build_bytes(h, j2, blocks=mine))
+    return RankShares(n_gpus, tables_r, width, idle_ranks(h.block_cost, n_gpus), host_bytes=host)
 
 
 def density_peak(
@@ -442,7 +461,7 @@ def _owner_tables(
     width = np.zeros(n_gpus, np.int64)
     for r in range(n_gpus):
         mine = np.flatnonzero(owner == r)
-        tables[r] = counts.device_bytes(mine, n_source_chunks=n_gpus)
+        tables[r] = counts.device_bytes(mine, n_source_chunks=n_gpus, own=True)
         width[r] = int(sizes[mine].sum())
     return tables, width
 

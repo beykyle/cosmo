@@ -33,6 +33,7 @@ from cosmo_gpu.distributed import (
     Layout,
     gather_rows,
     guarded,
+    own_blocks,
     permute_tables,
 )
 from cosmo_gpu.interaction import MSchemeInteraction
@@ -105,12 +106,16 @@ def square_operator(
 ) -> Callable[[Array], Array]:
     """``inter`` on ``side``'s shards: built on the basis as built, renumbered to its order.
 
-    A build that fails on one rank (host memory) raises on every rank.
+    Each rank builds the same-species tables of its own blocks only (``hamiltonian_tables``'s
+    ``own``). A build that fails on one rank (host memory) raises on every rank.
     """
+    own = own_blocks(side.order, side.layout.bounds, comm.rank)
     t = guarded(
         comm,
         f"building the {what} tables",
-        lambda: permute_tables(hamiltonian_tables(_private(side.built), inter), side.order),
+        lambda: permute_tables(
+            hamiltonian_tables(_private(side.built), inter, own=own), side.order
+        ),
     )
     return make(t, side.layout, side.layout)
 

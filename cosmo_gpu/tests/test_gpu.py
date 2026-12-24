@@ -342,6 +342,24 @@ def test_planned_device_bytes_equal_the_upload():
             src_bounds=bounds,
         )
         assert op.device_bytes == c.device_bytes(np.flatnonzero(owner == r), n_source_chunks=n)
+    # each rank's own tables (same-species rows of its blocks only), as the multi-GPU solve
+    # builds them: the upload equals the per-rank count, Sn (nn only) and a pn space alike
+    from cosmo_gpu.distributed import own_blocks
+    from cosmo_gpu.solve import setup_system
+
+    for su in (setup_system("108Sn", "jj55pn", "sn100pn", parity=1), s):
+        b_, i_ = su.basis, su.inter
+        c = hamiltonian_counts(b_, i_)
+        order, bounds = dealt_order(hamiltonian_tables(b_, i_), n)
+        for r in range(n):
+            mine = own_blocks(order, bounds, r)
+            tp = permute_tables(hamiltonian_tables(b_, i_, own=mine), order)
+            op = CudaOperator(
+                restrict_tables(tp, int(bounds[r]), int(bounds[r + 1])),
+                dst_blocks=(int(bounds[r]), int(bounds[r + 1])),
+                src_bounds=bounds,
+            )
+            assert op.device_bytes == c.device_bytes(mine, n_source_chunks=n, own=True)
 
 
 def test_apply_refuses_bad_output_and_skips_empty_blocks():

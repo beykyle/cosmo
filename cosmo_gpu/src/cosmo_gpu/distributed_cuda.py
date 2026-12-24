@@ -48,9 +48,10 @@ from cosmo_gpu.distributed import (
     RunOptions,
     check_rank_count,
     cost_layout,
-    dealt_order,
+    deal_order,
     gather_rows,
     guarded,
+    own_blocks,
     permute_tables,
     restrict_tables,
     select_device,
@@ -80,8 +81,8 @@ from cosmo_gpu.onthefly import j_expectation, jplus_operator
 from cosmo_gpu.onthefly_cuda import CudaOperator
 from cosmo_gpu.operator_tables import (
     OperatorTables,
-    block_costs,
     expand_to_csr,
+    hamiltonian_counts,
     hamiltonian_tables,
     jplus_tables,
 )
@@ -271,20 +272,23 @@ def _dealt_tables(
 ) -> tuple[OperatorTables, Layout, NDArray[np.int64]]:
     """H's tables with the blocks dealt to the ranks and renumbered; the layout and block order.
 
-    A build that fails on one rank (host memory) and, unless ``idle_ok``, more ranks than
+    The blocks are dealt by their counted costs (``hamiltonian_counts``: no table built), and
+    each rank then builds the same-species tables of its own blocks' sub-blocks only
+    (``hamiltonian_tables(own=)``): those of the other ranks' blocks never exist on it. A
+    build that fails on one rank (host memory) and, unless ``idle_ok``, more ranks than
     blocks with work raise on every rank.
     """
 
-    def build() -> tuple[OperatorTables, NDArray[np.int64], NDArray[np.int64]]:
-        th = hamiltonian_tables(basis, inter)
-        order, bounds = dealt_order(th, comm.size)  # every ring step balanced (see dealt_order)
-        return permute_tables(th, order), order, bounds
+    def build() -> tuple[OperatorTables, NDArray[np.int64], NDArray[np.int64], NDArray[np.float64]]:
+        cost = hamiltonian_counts(basis, inter).block_cost
+        order, bounds = deal_order(cost, comm.size)  # every ring step balanced (see dealt_order)
+        own = own_blocks(order, bounds, comm.rank)
+        th = hamiltonian_tables(basis, inter, own=own)
+        return permute_tables(th, order), order, bounds, cost
 
-    th, order, bounds = guarded(comm, "building the H tables", build)
+    th, order, bounds, cost = guarded(comm, "building the H tables", build)
     if not idle_ok:
-        guarded(
-            comm, "checking the GPU count", lambda: check_rank_count(block_costs(th), comm.size)
-        )
+        guarded(comm, "checking the GPU count", lambda: check_rank_count(cost, comm.size))
     return th, Layout(bounds, th.dst.block_offset), order
 
 
@@ -528,7 +532,14 @@ def density_distributed(
         tj = guarded(
             comm,
             "building the J^2 tables",
-            lambda: permute_tables(hamiltonian_tables(basis, j2_interaction(basis.space)), order),
+            lambda: permute_tables(
+                hamiltonian_tables(
+                    basis,
+                    j2_interaction(basis.space),
+                    own=own_blocks(order, layout.bounds, comm.rank),
+                ),
+                order,
+            ),
         )
         J2, _ = distributed_cuda_operator(tj, comm, layout, layout)
         del tj
