@@ -80,11 +80,16 @@ GPU on 4 H200 with `--block 2 --ncv 36`).
 
 ## Host memory
 
-Each GPU's process builds the full operator tables on the CPU before keeping its share, at
-about 2.7× the table size. Tables grow much more slowly than $D$: for 28Si `spsdpf` 1–3ħω⁻
+Each GPU's process builds the operator tables on the CPU before uploading its share, at
+about 2.7× the table size. The proton–neutron tables are built in full on every rank; the
+same-species (pp, nn) tables only for the sub-blocks of the rank's own blocks, so their part
+falls about as 1/GPUs where a nucleus has many sub-blocks. The blocks are dealt from the
+tables' counted sizes before anything is built (`hamiltonian_counts` counts the same-species
+entries without storing them). Tables grow much more slowly than $D$: for 28Si `spsdpf` 1–3ħω⁻
 ($1.03\times10^9$ states) the build gives 33.5 GB of tables at about 90 GB peak host memory
 (maximum resident set). Single-shell spaces such as pf need far less (56Ni: 2.36 GB of tables).
 Tables cover only the sub-blocks the basis uses. With no valence nucleons of one species, $H$
 is all same-species tables, whose build peaks at about 6× their size: 110Sn in `sn100.snt`
-($1.85\times10^6$ states) has 10.3 GB of tables at 62 GB peak host memory, and 112Sn does
-not fit a 180 GB node. `cosmo-gpu plan` prints this estimate.
+($1.85\times10^6$ states) has 10.3 GB of tables at 62 GB peak host memory on one GPU. On
+several GPUs each rank builds and holds its own share (on 8 ranks about 1/8 for mid-shell
+Sn). `cosmo-gpu plan` prints the largest rank's build peak in its `host/rank` column.

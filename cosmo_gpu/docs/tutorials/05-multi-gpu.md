@@ -19,9 +19,9 @@ $ uv run cosmo-gpu plan 56Ni --snt <path>/gxpf1a.snt -n 10 --gpus 4,8 --device h
 ```
 
 ```text
-#  GPUs  tables/GPU  vector/GPU  peak/GPU  fits  recommendation
-      4     1.51 GB     2.18 GB   210.9 GB   no   --block 2 --ncv 45 (27 kept): 139.1 GB
-      8     1.31 GB     1.09 GB   106.3 GB   yes  as requested
+#  GPUs  tables/GPU  vector/GPU  peak/GPU  host/rank  fits  recommendation
+      4     1.51 GB     2.18 GB   210.9 GB     6.4 GB   no   --block 2 --ncv 45 (27 kept): 139.1 GB
+      8     1.31 GB     1.09 GB   106.3 GB     6.4 GB   yes  as requested
 ```
 
 At the default settings the run fits on 8 H200. On 4 H200 the plan suggests a smaller Lanczos

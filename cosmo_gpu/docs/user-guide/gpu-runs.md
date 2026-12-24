@@ -146,15 +146,17 @@ $ uv run cosmo-gpu plan 56Ni --snt <path>/gxpf1a.snt -n 10 --gpus 1,4,8 --device
 # 56Ni: D = 1,087,455,228 in 114,848 blocks (0.1 s)
 # per GPU: h200, 150.8 GB, of which 140.1 GB usable (CUDA context and the solver's margin of 4 GB + 4% kept free)
 # requested: 10 states, block 4, ncv 60, 35 kept at restart
-#  GPUs  tables/GPU  vector/GPU  peak/GPU  fits  recommendation
-      1     2.98 GB     8.70 GB   734.3 GB   no   does not fit: more GPUs
-      4     1.51 GB     2.18 GB   210.9 GB   no   --block 2 --ncv 45 (27 kept): 139.1 GB
-      8     1.31 GB     1.09 GB   106.3 GB   yes  as requested
+#  GPUs  tables/GPU  vector/GPU  peak/GPU  host/rank  fits  recommendation
+      1     2.98 GB     8.70 GB   734.3 GB     6.4 GB   no   does not fit: more GPUs
+      4     1.51 GB     2.18 GB   210.9 GB     6.4 GB   no   --block 2 --ncv 45 (27 kept): 139.1 GB
+      8     1.31 GB     1.09 GB   106.3 GB     6.4 GB   yes  as requested
 # the requested setting needs at least 7 GPU(s)
 ```
 
 For each GPU count, the table gives the peak memory per GPU of the requested setting and
-whether it fits. When it does not, the plan recommends the largest Lanczos basis that fits
+whether it fits, and `host/rank` the peak host memory of the table build on the busiest rank
+(each rank builds the proton–neutron tables in full and the same-species tables of its own
+blocks only, see {doc}`../how-it-works/gpus`). When it does not, the plan recommends the largest Lanczos basis that fits
 without stalling the restarts, first at the requested block size, then at 2, then at 1. Here 8
 H200 hold the default settings, and 4 H200 need a smaller basis at block size 2 (see
 {doc}`../tutorials/05-multi-gpu`). The printed peak is an upper bound, typically 1–17% above
