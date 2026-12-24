@@ -894,6 +894,26 @@ def test_observables_that_do_not_fit_fail_on_every_rank(comm):
         )  # fmt: skip
 
 
+def test_shards_compacted_through_the_host_when_the_copy_does_not_fit(comm, monkeypatch):
+    """The eigenvector rows leave the Lanczos basis through the host when a device copy does
+    not fit beside it (a 56Fe production run ran out of memory there): the same transitions
+    as the device copy, bit for bit."""
+    import cosmo_gpu.distributed_cuda as dc
+    from cosmo_gpu.operators import e2, m1
+    from cosmo_gpu.solve import setup_system
+
+    su = setup_system("24Mg", "sd", "usdb")
+    ops = [e2(su.space, 1.5, 0.5), m1(su.space, 1.0, 5.586, 0.0, -3.826)]
+    opts = SolverOptions(tol=TIGHT)
+    dev = dc.solve_with_observables(su.basis, su.inter, 6, ops, opts, comm=comm)
+    monkeypatch.setattr(dc, "_copy_fits", lambda nbytes: False)
+    host = dc.solve_with_observables(su.basis, su.inter, 6, ops, opts, comm=comm)
+    assert dev.reduced is not None
+    assert host.reduced is not None
+    for a, b in zip(dev.reduced, host.reduced, strict=True):
+        np.testing.assert_array_equal(a, b)
+
+
 def test_observables_failure_keeps_the_solve(comm, monkeypatch):
     """A rank short of memory for the transitions: the levels come back on every rank, with
     the refusal in ``reduced_note`` (``levels`` prints both and exits 1)."""

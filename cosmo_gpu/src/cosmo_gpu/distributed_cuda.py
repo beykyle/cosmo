@@ -470,10 +470,28 @@ def solve_sharded(
     lev = Levels(
         built, res.eigenvalues, spins, res.residuals, res.converged, res.n_matvec, t, info=info
     )
-    # ``res.eigenvectors`` is a slice of the whole Lanczos basis (ncv rows): a copy lets the basis
-    # go when this function returns (its blocks return to the pool for the next solve)
-    shard = res.eigenvectors.copy() if compact else res.eigenvectors
-    return Solved(lev, shard, layout, order, basis, h_kept)
+    if not compact:
+        return Solved(lev, res.eigenvectors, layout, order, basis, h_kept)
+    rows = _detached(res.eigenvectors)  # then the basis goes: the last reference is ``res``
+    del res
+    cp.get_default_memory_pool().free_all_blocks()
+    return Solved(lev, cp.asarray(rows), layout, order, basis, h_kept)
+
+
+def _detached(rows: DeviceArray) -> DeviceArray | NDArray[np.float64]:
+    """Copy ``rows`` (a slice of the Lanczos basis) so that the basis can go.
+
+    On the device when it fits beside the basis; else on the host, to come back once the basis
+    is freed (56Fe, 100 of 220 rows: 50 GB beside 110 GB on an H200).
+    """
+    if _copy_fits(rows.nbytes):
+        return rows.copy()
+    return np.asarray(cp.asnumpy(rows))
+
+
+def _copy_fits(nbytes: int) -> bool:
+    """Whether ``nbytes`` more fit on this rank's device now, the solver's margin kept."""
+    return nbytes <= _room()
 
 
 def solve_with_observables(
