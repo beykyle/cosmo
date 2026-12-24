@@ -339,6 +339,8 @@ def _species_args(
 
 #: Columns per chunk of ``species_pair_counts`` (a chunk's counts are one row of n_sub).
 COUNT_CHUNK = 4096
+#: Bound on one batch's dense chunk counts (``_species_counts``).
+COUNT_BATCH_BYTES = 256 * 2**20
 
 
 def _species_counts(
@@ -348,34 +350,48 @@ def _species_counts(
     tb: NDArray[np.int32],
     tb_v: NDArray[np.float64],
 ) -> _SpeciesCounts:
-    """Count the tables of ``_species_tables`` without building them: no entry is stored."""
+    """Count the tables of ``_species_tables`` without building them: no entry is stored.
+
+    The columns go in batches whose dense counts (chunks x kept sub-blocks) stay under
+    ``COUNT_BATCH_BYTES``; only the nonzero (source, destination) pairs are kept between
+    batches, so memory follows the tables' number, not the square of the sub-blocks'.
+    """
     dims = sb.sub_dim
+    kept = np.flatnonzero(dims > 0)
+    n_kept = len(kept)
+    sub_index = np.full(sb.n_sub, -1, dtype=np.int64)
+    sub_index[kept] = np.arange(n_kept)
     lo: list[int] = []
     hi: list[int] = []
     src: list[int] = []
-    for k in np.flatnonzero(dims > 0):
+    for k in kept:
         a, b = int(sb.sub_start[k]), int(sb.sub_start[k + 1])
         starts = list(range(a, b, COUNT_CHUNK))
         lo += starts
         hi += [*starts[1:], b]
-        src += [int(k)] * len(starts)
-    kept = np.flatnonzero(dims > 0)
-    sub_index = np.full(sb.n_sub, -1, dtype=np.int64)
-    sub_index[kept] = np.arange(len(kept))
-    counts = species_pair_counts(
-        *_species_args(sb, space, diag, tb, tb_v),
-        np.array(lo, np.int64),
-        np.array(hi, np.int64),
-        sub_index,
-        len(kept),
-    )
-    by_pair = np.zeros((len(kept), len(kept)), dtype=np.int64)  # [dst, src], kept numbering
-    np.add.at(by_pair.T, sub_index[np.array(src, np.int64)], counts)
-    d, c = np.nonzero(by_pair)  # row-major: (dst, src) ascending, as _group_by_pair
-    t_dst, t_src = kept[d], kept[c]
-    return _SpeciesCounts(
-        t_dst.astype(np.int32), t_src.astype(np.int32), by_pair[d, c], dims[t_dst]
-    )
+        src += [int(sub_index[k])] * len(starts)
+    args = _species_args(sb, space, diag, tb, tb_v)
+    per_batch = max(1, COUNT_BATCH_BYTES // (8 * max(n_kept, 1)))
+    keys: list[NDArray[np.int64]] = []
+    vals: list[NDArray[np.int64]] = []
+    for c0 in range(0, len(lo), per_batch):
+        c1 = min(c0 + per_batch, len(lo))
+        counts = species_pair_counts(
+            *args,
+            np.array(lo[c0:c1], np.int64),
+            np.array(hi[c0:c1], np.int64),
+            sub_index,
+            n_kept,
+        )
+        ch, d = np.nonzero(counts)
+        keys.append(d.astype(np.int64) * n_kept + np.array(src[c0:c1], np.int64)[ch])
+        vals.append(counts[ch, d])
+    key = np.concatenate(keys) if keys else np.zeros(0, np.int64)
+    val = np.concatenate(vals) if vals else np.zeros(0, np.int64)
+    pair, inv = np.unique(key, return_inverse=True)  # (dst, src) ascending, as _group_by_pair
+    nnz = np.bincount(inv.ravel(), weights=val, minlength=len(pair)).astype(np.int64)
+    t_dst, t_src = kept[pair // max(n_kept, 1)], kept[pair % max(n_kept, 1)]
+    return _SpeciesCounts(t_dst.astype(np.int32), t_src.astype(np.int32), nnz, dims[t_dst])
 
 
 def _species_tables(

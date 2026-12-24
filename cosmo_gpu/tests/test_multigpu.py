@@ -235,8 +235,7 @@ def test_more_ranks_than_blocks_with_work_is_refused_on_every_rank(comm, monkeyp
     from dataclasses import replace
 
     from cosmo_gpu import distributed_cuda as dc
-
-    real = dc.hamiltonian_counts
+    from cosmo_gpu.operator_tables import hamiltonian_counts as real
 
     def few(basis, inter):  # the blocks are dealt by the counted costs
         c = real(basis, inter)

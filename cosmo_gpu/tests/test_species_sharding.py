@@ -117,3 +117,17 @@ def test_plan_sizes_each_ranks_own_build():
     assert one.host_bytes == host_build_bytes(h)
     assert eight.host_bytes < one.host_bytes / 5
     assert eight.table_bytes.max() < one.table_bytes[0] / 5
+
+
+@pytest.mark.parametrize("case", CASES[2:], ids=[c[0] + "-" + c[1] for c in CASES[2:]])
+def test_counts_in_small_batches_equal_one_batch(case, monkeypatch):
+    """Counting a few chunks at a time (bounded memory: only the nonzero pairs are kept
+    between batches) gives the very counts of one batch."""
+    import cosmo_gpu.operator_tables as ot
+
+    s = _system(case)
+    one = hamiltonian_counts(s.basis, s.inter)
+    monkeypatch.setattr(ot, "COUNT_BATCH_BYTES", 1)  # one chunk per batch
+    many = hamiltonian_counts(s.basis, s.inter)
+    for name in ("ss_species", "ss_dst_sub", "ss_rows", "ss_nnz", "block_cost", "block_tasks"):
+        np.testing.assert_array_equal(getattr(many, name), getattr(one, name), err_msg=name)

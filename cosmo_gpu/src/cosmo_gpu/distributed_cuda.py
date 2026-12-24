@@ -81,6 +81,7 @@ from cosmo_gpu.onthefly import j_expectation, jplus_operator
 from cosmo_gpu.onthefly_cuda import CudaOperator
 from cosmo_gpu.operator_tables import (
     OperatorTables,
+    block_costs,
     expand_to_csr,
     hamiltonian_counts,
     hamiltonian_tables,
@@ -280,6 +281,11 @@ def _dealt_tables(
     """
 
     def build() -> tuple[OperatorTables, NDArray[np.int64], NDArray[np.int64], NDArray[np.float64]]:
+        if comm.size == 1:  # one rank owns everything: the full tables, no counting first
+            th = hamiltonian_tables(basis, inter)
+            cost = block_costs(th)
+            order, bounds = deal_order(cost, 1)
+            return permute_tables(th, order), order, bounds, cost
         cost = hamiltonian_counts(basis, inter).block_cost
         order, bounds = deal_order(cost, comm.size)  # every ring step balanced (see dealt_order)
         own = own_blocks(order, bounds, comm.rank)
