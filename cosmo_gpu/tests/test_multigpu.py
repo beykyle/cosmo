@@ -154,7 +154,9 @@ def test_checkpoint_resume(comm, tmp_path_factory):
     assert again.n_matvec <= full.n_matvec + 40  # it did not start over
 
 
-KSHELL_LARGE = ["24Mg_1-3hw-", "52Fe_kb3g", "54Fe_kb3g"]  # too large for the CPU tests
+# too large for the CPU tests; the Sn cases (nn only, 41 and 120 GB of same-species tables)
+# run on per-rank tables: H200s with about 100 GB of host memory per rank (`plan`)
+KSHELL_LARGE = ["24Mg_1-3hw-", "52Fe_kb3g", "54Fe_kb3g", "112Sn_sn100pn", "116Sn_sn100pn"]
 
 
 @pytest.mark.slow
@@ -230,14 +232,19 @@ def test_basis_that_does_not_fit_fails_early_on_every_rank(comm):
 def test_more_ranks_than_blocks_with_work_is_refused_on_every_rank(comm, monkeypatch):
     """A run whose GPUs outnumber the blocks with work stops on every rank with one message
     (here the cost model is patched to leave one block too few with work)."""
+    from dataclasses import replace
+
     from cosmo_gpu import distributed_cuda as dc
 
-    def few(t):
-        cost = np.zeros(t.dst.n_blocks)
-        cost[: comm.size - 1] = 1.0
-        return cost
+    real = dc.hamiltonian_counts
 
-    monkeypatch.setattr(dc, "block_costs", few)
+    def few(basis, inter):  # the blocks are dealt by the counted costs
+        c = real(basis, inter)
+        cost = np.zeros(c.dst.n_blocks)
+        cost[: comm.size - 1] = 1.0
+        return replace(c, block_cost=cost)
+
+    monkeypatch.setattr(dc, "hamiltonian_counts", few)
     basis, inter = _system(MG24)
     with pytest.raises(
         RuntimeError, match=f"{comm.size} GPUs for {comm.size - 1} blocks with work"
