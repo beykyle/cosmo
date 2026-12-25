@@ -380,8 +380,9 @@ def solve_sharded(
     ``keep_h`` keeps H's device tables (else they are freed before J is measured);
     ``idle_ok`` allows ranks without blocks (a basis with fewer blocks than GPUs).
     ``compact`` copies the eigenvector rows out of the Lanczos basis and frees the basis, for
-    callers that keep the vectors through later work (``transfer``); the copy needs ``nev``
-    more vectors of device memory at the end of the solve. ``solve_distributed`` (levels)
+    callers that keep the vectors through later work (``transfer``); the copy is made on the
+    device when ``nev`` more vectors fit there, else through the host (``_detached``: host
+    memory for the ``nev`` rows of this rank meanwhile). ``solve_distributed`` (levels)
     returns the levels only and skips it: the shards are then a view of the basis.
     """
     opts = opts or SolverOptions()

@@ -906,8 +906,21 @@ def test_shards_compacted_through_the_host_when_the_copy_does_not_fit(comm, monk
     ops = [e2(su.space, 1.5, 0.5), m1(su.space, 1.0, 5.586, 0.0, -3.826)]
     opts = SolverOptions(tol=TIGHT)
     dev = dc.solve_with_observables(su.basis, su.inter, 6, ops, opts, comm=comm)
-    monkeypatch.setattr(dc, "_copy_fits", lambda nbytes: False)
+    asked: list[int] = []
+
+    def no_room(nbytes: int) -> bool:
+        asked.append(nbytes)
+        return False
+
+    monkeypatch.setattr(dc, "_copy_fits", no_room)
     host = dc.solve_with_observables(su.basis, su.inter, 6, ops, opts, comm=comm)
+    assert asked  # the host route was taken
+    sol = dc.solve_sharded(su.basis, su.inter, 6, opts, comm=comm)
+    width = sol.layout.width(comm.rank)
+    assert sol.vectors.shape == (6, width)
+    assert sol.vectors.dtype == np.float64
+    assert sol.vectors.flags.c_contiguous
+    assert sol.vectors.base is None  # its own memory, not a view of the Lanczos basis
     assert dev.reduced is not None
     assert host.reduced is not None
     for a, b in zip(dev.reduced, host.reduced, strict=True):
