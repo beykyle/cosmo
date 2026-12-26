@@ -1,0 +1,293 @@
+{
+ "source": {
+  "citation": "M. Honma, T. Otsuka, T. Mizusaki, M. Hjorth-Jensen, \"New effective interaction for f5pg9-shell nuclei\", Phys. Rev. C 80, 064323 (2009)",
+  "doi": "10.1103/PhysRevC.80.064323",
+  "verified": "Crossref (api.crossref.org/works/10.1103/PhysRevC.80.064323), INSPIRE recid 842306, publisher PDF (journals.aps.org/prc/pdf/10.1103/PhysRevC.80.064323); no arXiv version",
+  "table": "TABLE III (magnetic dipole moments, pp. 064323-7 to -9): columns Ex Cal. (MeV), mu_th^free, mu_th^eff (mu_N)",
+  "hamiltonian": "JUN45 (TABLE I; TBME times (A/58)^-0.3), the catalogue f5pg9/jun45, full f5pg9 space (exact diagonalization, p. 3)",
+  "g_factors": "free: gs = 5.586, gl = 1 (protons), gs = -3.826, gl = 0 (neutrons); eff: gs = 0.7 gs(free), gl free (p. 7)",
+  "ex": "Ex Cal. relative to the lowest state of the nucleus (both parities); a J pi with index k is the k-th state of that J pi",
+  "printed": "values kept as printed strings (3 decimals); the test compares our values rounded to the printed digits"
+ },
+ "g_free": {
+  "gl_p": 1.0,
+  "gs_p": 5.586,
+  "gl_n": 0.0,
+  "gs_n": -3.826
+ },
+ "gs_quench": 0.7,
+ "levels": [
+  {
+   "nucleus": "57Ni",
+   "jpi": "3/2-",
+   "index": 1,
+   "ex_cal": "0.000",
+   "mu_free": "-1.913",
+   "mu_eff": "-1.339"
+  },
+  {
+   "nucleus": "58Ni",
+   "jpi": "2+",
+   "index": 1,
+   "ex_cal": "1.298",
+   "mu_free": "-0.703",
+   "mu_eff": "-0.492"
+  },
+  {
+   "nucleus": "59Ni",
+   "jpi": "5/2-",
+   "index": 1,
+   "ex_cal": "0.542",
+   "mu_free": "1.132",
+   "mu_eff": "0.792"
+  },
+  {
+   "nucleus": "60Ni",
+   "jpi": "2+",
+   "index": 1,
+   "ex_cal": "1.635",
+   "mu_free": "-0.270",
+   "mu_eff": "-0.189"
+  },
+  {
+   "nucleus": "61Ni",
+   "jpi": "3/2-",
+   "index": 1,
+   "ex_cal": "0.080",
+   "mu_free": "-1.308",
+   "mu_eff": "-0.916"
+  },
+  {
+   "nucleus": "61Ni",
+   "jpi": "5/2-",
+   "index": 1,
+   "ex_cal": "0.000",
+   "mu_free": "1.055",
+   "mu_eff": "0.739"
+  },
+  {
+   "nucleus": "62Ni",
+   "jpi": "2+",
+   "index": 1,
+   "ex_cal": "1.820",
+   "mu_free": "0.108",
+   "mu_eff": "0.076"
+  },
+  {
+   "nucleus": "63Ni",
+   "jpi": "5/2-",
+   "index": 1,
+   "ex_cal": "0.000",
+   "mu_free": "1.197",
+   "mu_eff": "0.838"
+  },
+  {
+   "nucleus": "64Ni",
+   "jpi": "2+",
+   "index": 1,
+   "ex_cal": "1.637",
+   "mu_free": "0.109",
+   "mu_eff": "0.077"
+  },
+  {
+   "nucleus": "65Ni",
+   "jpi": "5/2-",
+   "index": 1,
+   "ex_cal": "0.008",
+   "mu_free": "1.226",
+   "mu_eff": "0.858"
+  },
+  {
+   "nucleus": "65Ni",
+   "jpi": "9/2+",
+   "index": 1,
+   "ex_cal": "0.667",
+   "mu_free": "-1.876",
+   "mu_eff": "-1.313"
+  },
+  {
+   "nucleus": "57Cu",
+   "jpi": "3/2-",
+   "index": 1,
+   "ex_cal": "0.000",
+   "mu_free": "3.793",
+   "mu_eff": "2.955"
+  },
+  {
+   "nucleus": "59Cu",
+   "jpi": "3/2-",
+   "index": 1,
+   "ex_cal": "0.000",
+   "mu_free": "3.010",
+   "mu_eff": "2.263"
+  },
+  {
+   "nucleus": "60Cu",
+   "jpi": "2+",
+   "index": 1,
+   "ex_cal": "0.000",
+   "mu_free": "2.785",
+   "mu_eff": "2.057"
+  },
+  {
+   "nucleus": "61Cu",
+   "jpi": "3/2-",
+   "index": 1,
+   "ex_cal": "0.000",
+   "mu_free": "3.179",
+   "mu_eff": "2.422"
+  },
+  {
+   "nucleus": "62Cu",
+   "jpi": "1+",
+   "index": 1,
+   "ex_cal": "0.159",
+   "mu_free": "-1.110",
+   "mu_eff": "-0.841"
+  },
+  {
+   "nucleus": "62Cu",
+   "jpi": "2+",
+   "index": 1,
+   "ex_cal": "0.000",
+   "mu_free": "2.324",
+   "mu_eff": "1.724"
+  },
+  {
+   "nucleus": "62Cu",
+   "jpi": "4+",
+   "index": 1,
+   "ex_cal": "0.239",
+   "mu_free": "4.392",
+   "mu_eff": "3.338"
+  },
+  {
+   "nucleus": "63Cu",
+   "jpi": "3/2-",
+   "index": 1,
+   "ex_cal": "0.000",
+   "mu_free": "3.247",
+   "mu_eff": "2.490"
+  },
+  {
+   "nucleus": "63Cu",
+   "jpi": "17/2+",
+   "index": 1,
+   "ex_cal": "4.144",
+   "mu_free": "2.561",
+   "mu_eff": "2.057"
+  },
+  {
+   "nucleus": "64Cu",
+   "jpi": "1+",
+   "index": 1,
+   "ex_cal": "0.031",
+   "mu_free": "-0.763",
+   "mu_eff": "-0.592"
+  },
+  {
+   "nucleus": "64Cu",
+   "jpi": "6-",
+   "index": 1,
+   "ex_cal": "1.409",
+   "mu_free": "1.358",
+   "mu_eff": "1.158"
+  },
+  {
+   "nucleus": "65Cu",
+   "jpi": "3/2-",
+   "index": 1,
+   "ex_cal": "0.000",
+   "mu_free": "3.292",
+   "mu_eff": "2.535"
+  },
+  {
+   "nucleus": "65Cu",
+   "jpi": "5/2-",
+   "index": 1,
+   "ex_cal": "1.569",
+   "mu_free": "1.787",
+   "mu_eff": "1.491"
+  },
+  {
+   "nucleus": "62Zn",
+   "jpi": "2+",
+   "index": 1,
+   "ex_cal": "0.939",
+   "mu_free": "0.869",
+   "mu_eff": "0.840"
+  },
+  {
+   "nucleus": "63Zn",
+   "jpi": "3/2-",
+   "index": 1,
+   "ex_cal": "0.000",
+   "mu_free": "-0.441",
+   "mu_eff": "-0.256"
+  },
+  {
+   "nucleus": "64Zn",
+   "jpi": "2+",
+   "index": 1,
+   "ex_cal": "0.942",
+   "mu_free": "0.842",
+   "mu_eff": "0.804"
+  },
+  {
+   "nucleus": "64Zn",
+   "jpi": "4+",
+   "index": 1,
+   "ex_cal": "2.188",
+   "mu_free": "1.390",
+   "mu_eff": "1.298"
+  },
+  {
+   "nucleus": "64Zn",
+   "jpi": "3-",
+   "index": 1,
+   "ex_cal": "3.717",
+   "mu_free": "-1.341",
+   "mu_eff": "-0.953"
+  },
+  {
+   "nucleus": "64Zn",
+   "jpi": "7-",
+   "index": 1,
+   "ex_cal": "4.172",
+   "mu_free": "0.006",
+   "mu_eff": "0.145"
+  },
+  {
+   "nucleus": "65Zn",
+   "jpi": "5/2-",
+   "index": 1,
+   "ex_cal": "0.000",
+   "mu_free": "1.263",
+   "mu_eff": "0.938"
+  },
+  {
+   "nucleus": "65Zn",
+   "jpi": "3/2-",
+   "index": 1,
+   "ex_cal": "0.174",
+   "mu_free": "-0.242",
+   "mu_eff": "-0.126"
+  },
+  {
+   "nucleus": "65Zn",
+   "jpi": "3/2-",
+   "index": 2,
+   "ex_cal": "0.377",
+   "mu_free": "0.028",
+   "mu_eff": "0.072"
+  },
+  {
+   "nucleus": "65Zn",
+   "jpi": "9/2+",
+   "index": 1,
+   "ex_cal": "1.066",
+   "mu_free": "-1.648",
+   "mu_eff": "-1.125"
+  }
+ ]
+}

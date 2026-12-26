@@ -1,0 +1,42 @@
+<svg class="cg-diagram" role="img" aria-label="Worked pn gather: three proton jumps times two neutron jumps give the six nonzeros of one row of H." viewBox="0 0 900 400" xmlns="http://www.w3.org/2000/svg">
+<text x="58" y="34" font-weight="600">Source block v<tspan baseline-shift="sub" font-size="11">B</tspan></text>
+<text x="58" y="54" class="t-small">rows: proton dets i · columns: neutron dets j</text>
+<g>
+<rect x="58" y="92" width="28" height="28" class="band"/><rect x="86" y="92" width="28" height="28" class="hit"/><rect x="114" y="92" width="28" height="28" class="band"/><rect x="142" y="92" width="28" height="28" class="band"/><rect x="170" y="92" width="28" height="28" class="hit"/><rect x="198" y="92" width="28" height="28" class="band"/><rect x="226" y="92" width="28" height="28" class="band"/>
+<rect x="58" y="120" width="28" height="28" class="cell"/><rect x="86" y="120" width="28" height="28" class="band"/><rect x="114" y="120" width="28" height="28" class="cell"/><rect x="142" y="120" width="28" height="28" class="cell"/><rect x="170" y="120" width="28" height="28" class="band"/><rect x="198" y="120" width="28" height="28" class="cell"/><rect x="226" y="120" width="28" height="28" class="cell"/>
+<rect x="58" y="148" width="28" height="28" class="band"/><rect x="86" y="148" width="28" height="28" class="hit"/><rect x="114" y="148" width="28" height="28" class="band"/><rect x="142" y="148" width="28" height="28" class="band"/><rect x="170" y="148" width="28" height="28" class="hit"/><rect x="198" y="148" width="28" height="28" class="band"/><rect x="226" y="148" width="28" height="28" class="band"/>
+<rect x="58" y="176" width="28" height="28" class="band"/><rect x="86" y="176" width="28" height="28" class="hit"/><rect x="114" y="176" width="28" height="28" class="band"/><rect x="142" y="176" width="28" height="28" class="band"/><rect x="170" y="176" width="28" height="28" class="hit"/><rect x="198" y="176" width="28" height="28" class="band"/><rect x="226" y="176" width="28" height="28" class="band"/>
+<rect x="58" y="204" width="28" height="28" class="cell"/><rect x="86" y="204" width="28" height="28" class="band"/><rect x="114" y="204" width="28" height="28" class="cell"/><rect x="142" y="204" width="28" height="28" class="cell"/><rect x="170" y="204" width="28" height="28" class="band"/><rect x="198" y="204" width="28" height="28" class="cell"/><rect x="226" y="204" width="28" height="28" class="cell"/>
+<rect x="58" y="232" width="28" height="28" class="cell"/><rect x="86" y="232" width="28" height="28" class="band"/><rect x="114" y="232" width="28" height="28" class="cell"/><rect x="142" y="232" width="28" height="28" class="cell"/><rect x="170" y="232" width="28" height="28" class="band"/><rect x="198" y="232" width="28" height="28" class="cell"/><rect x="226" y="232" width="28" height="28" class="cell"/>
+</g>
+<text x="50" y="110" text-anchor="end" class="t-mono t-dim">1</text><text x="50" y="138" text-anchor="end" class="t-mono t-dim">2</text><text x="50" y="166" text-anchor="end" class="t-mono t-dim">3</text><text x="50" y="194" text-anchor="end" class="t-mono t-dim">4</text><text x="50" y="222" text-anchor="end" class="t-mono t-dim">5</text><text x="50" y="250" text-anchor="end" class="t-mono t-dim">6</text>
+<text x="72" y="84" text-anchor="middle" class="t-mono t-dim">1</text><text x="100" y="84" text-anchor="middle" class="t-mono t-dim">2</text><text x="128" y="84" text-anchor="middle" class="t-mono t-dim">3</text><text x="156" y="84" text-anchor="middle" class="t-mono t-dim">4</text><text x="184" y="84" text-anchor="middle" class="t-mono t-dim">5</text><text x="212" y="84" text-anchor="middle" class="t-mono t-dim">6</text><text x="240" y="84" text-anchor="middle" class="t-mono t-dim">7</text>
+<text x="660" y="34" font-weight="600">Output block w<tspan baseline-shift="sub" font-size="11">B′</tspan></text>
+<text x="660" y="54" class="t-small">one amplitude: i′ = 2, j′ = 3</text>
+<g>
+<rect x="660" y="92" width="196" height="168" class="cell"/>
+<rect x="716" y="120" width="28" height="28" class="target"/>
+</g>
+<text x="652" y="138" text-anchor="end" class="t-mono t-dim">2</text>
+<text x="730" y="84" text-anchor="middle" class="t-mono t-dim">3</text>
+<rect x="300" y="74" width="300" height="84" rx="8" class="box-new"/>
+<text x="314" y="96" font-weight="600">Proton jump table, row i′ = 2</text>
+<text x="314" y="117" class="t-mono">i = 1   q = 3   sign +</text>
+<text x="314" y="133" class="t-mono">i = 3   q = 7   sign −</text>
+<text x="314" y="149" class="t-mono">i = 4   q = 9   sign +</text>
+<rect x="300" y="168" width="300" height="68" rx="8" class="box-new"/>
+<text x="314" y="190" font-weight="600">Neutron jump table, row j′ = 3</text>
+<text x="314" y="211" class="t-mono">j = 2   r = 4   sign +</text>
+<text x="314" y="227" class="t-mono">j = 5   r = 8   sign −</text>
+<rect x="300" y="246" width="300" height="48" rx="8" class="box-plain"/>
+<text x="314" y="266" font-weight="600">Coupling table V[q, r]</text>
+<text x="314" y="284" class="t-small">6 entries: q ∈ {3, 7, 9} × r ∈ {4, 8}</text>
+<defs><marker id="ahn2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head-new"/></marker></defs>
+<path d="M260 176 H294" class="arrow-new" marker-end="url(#ahn2)"/>
+<text x="277" y="168" text-anchor="middle" class="t-mono">×6</text>
+<path d="M606 134 H638" class="arrow-new" marker-end="url(#ahn2)"/>
+<text x="621" y="126" text-anchor="middle" class="t-mono">Σ</text>
+<line x1="20" y1="322" x2="880" y2="322" class="divider"/>
+<text x="450" y="350" text-anchor="middle" class="t-mono">w[2,3] += Σ over 3 proton jumps × 2 neutron jumps of  s · t · V[q,r] · v[i,j]</text>
+<text x="450" y="374" text-anchor="middle" class="t-small">6 terms = the 6 nonzeros of row (i′, j′) of H, recomputed on every multiply and never stored</text>
+</svg>

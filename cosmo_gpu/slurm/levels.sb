@@ -1,0 +1,33 @@
+#!/bin/bash
+# Multi-GPU levels run (one task per GPU) with checkpoints; resubmit the same command to
+# continue after a time limit (it resumes from CKPT_DIR when a state is there). Submit from
+# cosmo_gpu/ (.venv-gpu must exist: run slurm/gpu_tests.sb once), e.g.
+#   sbatch --gpus-per-node=8 --ntasks-per-node=8 slurm/levels.sb CKPT_DIR \
+#     56Ni fp gx1a -n 10 --max-restarts 20000
+# The arguments after CKPT_DIR go to cosmo-gpu levels. Useful options: --ncv, --n-keep,
+# --criterion {residual,eigenvalue}, --vectors DIR, --checkpoint-every SECONDS.
+#SBATCH --job-name=levels-mgpu
+#SBATCH --nodes=1
+#SBATCH --ntasks-per-node=4
+#SBATCH --gpus-per-node=4
+#SBATCH --cpus-per-task=16
+#SBATCH --time=4:00:00
+#SBATCH --output=logs/%x-%j.out
+#
+# Site-specific lines (partition, account, constraints, memory): add yours here, e.g.
+#   #SBATCH --partition=...
+#   #SBATCH --account=...
+#   #SBATCH --mem-per-cpu=10G
+set -uo pipefail
+ckpt=$1; shift
+nvidia-smi --query-gpu=name --format=csv,noheader | sort | uniq -c
+export NCCL_DEBUG=${NCCL_DEBUG:-WARN}
+export UV_PROJECT_ENVIRONMENT=.venv-gpu NUMBA_NUM_THREADS=$SLURM_CPUS_PER_TASK
+export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK OPENBLAS_NUM_THREADS=$SLURM_CPUS_PER_TASK  # host-side Numba and BLAS
+echo "ranks $SLURM_NTASKS on $SLURM_JOB_NUM_NODES node(s): $SLURM_JOB_NODELIST  checkpoint $ckpt"
+date
+srun --label --kill-on-bad-exit=1 --gpu-bind=none env -u CUDA_VISIBLE_DEVICES uv run --no-sync cosmo-gpu levels "$@" \
+  --matvec gpu --checkpoint "$ckpt" --resume 2>&1 | grep --line-buffered -v -i "numbawarning\|warnings.warn\|tbb"
+rc=${PIPESTATUS[0]}  # srun's status (rank 0 exits 1 when unconverged), not grep's
+date
+exit "$rc"

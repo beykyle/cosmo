@@ -1,0 +1,21 @@
+#!/bin/bash
+# A CPU run on one node. Submit from cosmo_gpu/; the arguments are the command run by
+# `uv run --locked`, e.g.
+#   sbatch --cpus-per-task=32 slurm/cpu_job.sb cosmo-gpu levels 28Si sd usdb -n 10
+#   sbatch slurm/cpu_job.sb pytest -m slow
+#SBATCH --job-name=cpu-job
+#SBATCH --nodes=1
+#SBATCH --ntasks-per-node=1
+#SBATCH --cpus-per-task=16
+#SBATCH --time=4:00:00
+#SBATCH --output=logs/%x-%j.out
+#
+# Site-specific lines (partition, account, constraints, memory): add yours here, e.g.
+#   #SBATCH --partition=...
+#   #SBATCH --account=...
+#   #SBATCH --mem=64G
+set -uo pipefail
+threads=${SLURM_CPUS_PER_TASK:-1}
+export NUMBA_NUM_THREADS=$threads OMP_NUM_THREADS=$threads OPENBLAS_NUM_THREADS=$threads
+uv run --locked "$@" 2>&1 | grep --line-buffered -v -i "numbawarning\|warnings.warn\|tbb"
+exit "${PIPESTATUS[0]}"  # the run's status, not grep's
